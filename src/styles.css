@@ -990,8 +990,20 @@ body,
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
-.topbar-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.topbar-name { font-size: var(--fs-base); font-weight: 500; }
+.topbar-title { display: flex; align-items: center; min-width: 0; flex: 1; }
+.topbar-name {
+  min-width: 0;
+  max-width: min(680px, 70vw);
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: clamp(16px, 1.8vw, 19px);
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
 .tag {
   padding: 1.5px 9px;
   border: 1px solid var(--border);

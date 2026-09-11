@@ -879,6 +879,9 @@ export default function App() {
   const needKey = Boolean(
     settings && settings.presets[settings.provider]?.requiresKey && !settings.hasApiKey,
   )
+  const currentConversationTitle = convId
+    ? (convList.find((item) => item.id === convId)?.title || '新会话')
+    : '新建聊天'
 
   /* ---------------- 发送 ---------------- */
   const send = async () => {
@@ -1978,8 +1981,7 @@ export default function App() {
             <IconPanelLeft size={16} />
           </button>
           <div className="topbar-title">
-            <span className="topbar-name">{agent.name}</span>
-            <span className="tag">{agent.desc}</span>
+            <h1 className="topbar-name" title={currentConversationTitle}>{currentConversationTitle}</h1>
           </div>
           <div className="topbar-right">
             {/* 只在「需要你处理」时才提示，平时不占地方。
