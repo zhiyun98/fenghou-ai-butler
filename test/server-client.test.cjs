@@ -7,12 +7,18 @@ const { FenghouServerClient, normalizeBaseUrl } = require('../app/server-client.
 
 let server
 let baseUrl
+let lastRequest
 
 before(async () => {
   server = http.createServer((request, response) => {
     response.setHeader('content-type', 'application/json')
     if (request.url === '/api/v1/platform/health') {
       response.end(JSON.stringify({ code: 'OK', data: { status: 'UP' } }))
+      return
+    }
+    if (request.url === '/api/v1/devices/device-1/tasks/claim' && request.method === 'POST') {
+      lastRequest = { url: request.url, authorization: request.headers.authorization }
+      response.end(JSON.stringify({ code: 'OK', data: { claimed: false } }))
       return
     }
     response.statusCode = 404
@@ -40,4 +46,15 @@ test('reads the platform health contract', async () => {
   const result = await new FenghouServerClient({ baseUrl }).health()
   assert.equal(result.code, 'OK')
   assert.equal(result.data.status, 'UP')
+})
+
+test('claims a task using the authenticated device route', async () => {
+  const client = new FenghouServerClient({ baseUrl })
+  client.setAccessToken('access-token')
+  const result = await client.claimTask('device-1')
+  assert.equal(result.data.claimed, false)
+  assert.deepEqual(lastRequest, {
+    url: '/api/v1/devices/device-1/tasks/claim',
+    authorization: 'Bearer access-token',
+  })
 })

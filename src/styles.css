@@ -2092,6 +2092,27 @@ body,
 .platform-row:last-child { border-bottom: 0; }
 .platform-row small { color: var(--text-muted); }
 .platform-row > span:last-child { display: flex; align-items: center; gap: 8px; }
+.task-center-panel { width: min(780px, calc(100vw - 32px)); }
+.task-create { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.task-create select, .task-create textarea { border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; color: var(--text); background: var(--surface); font: inherit; }
+.task-create textarea { grid-column: 1 / -1; min-height: 88px; resize: vertical; }
+.task-create .platform-actions { grid-column: 1 / -1; margin: 0; }
+.task-safety { margin: 0 0 12px; color: var(--text-muted); font-size: 12px; }
+.task-list { display: grid; overflow: visible; }
+.task-card { padding: 12px; border-bottom: 1px solid var(--border); }
+.task-card:last-child { border-bottom: 0; }
+.task-card-head, .task-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.task-card p { margin: 8px 0; white-space: pre-wrap; color: var(--text); }
+.task-status { padding: 3px 8px; border-radius: 999px; background: var(--surface-2); font-size: 11px; }
+.task-status.succeeded { color: #16855b; background: rgba(22, 133, 91, .1); }
+.task-status.failed, .task-status.cancelled { color: #c43b35; background: rgba(196, 59, 53, .1); }
+.task-status.running, .task-status.dispatched { color: var(--accent); background: var(--accent-soft); }
+.task-result, .task-error { margin: 8px 0; padding: 9px 10px; border-radius: 8px; font-size: 12px; white-space: pre-wrap; max-height: 160px; overflow: auto; }
+.task-result { background: rgba(22, 133, 91, .08); }
+.task-error { background: rgba(196, 59, 53, .08); color: #c43b35; }
+.task-meta { color: var(--text-muted); font-size: 11px; }
+.task-empty { padding: 28px; text-align: center; color: var(--text-muted); }
+@media (max-width: 680px) { .task-create { grid-template-columns: 1fr; } .task-create textarea, .task-create .platform-actions { grid-column: 1; } }
 .link-btn { border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 12px; }
 .link-btn.danger { color: var(--danger); }
 .agent-panel { width: min(720px, calc(100vw - 32px)); max-height: min(800px, calc(100vh - 32px)); overflow: auto; }

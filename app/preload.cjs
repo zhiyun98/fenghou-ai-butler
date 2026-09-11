@@ -32,6 +32,10 @@ const api = {
   platformUpdateAgent: (agentId, payload) => ipcRenderer.invoke('platform:updateAgent', agentId, payload),
   platformPublishAgent: (agentId) => ipcRenderer.invoke('platform:publishAgent', agentId),
   platformArchiveAgent: (agentId) => ipcRenderer.invoke('platform:archiveAgent', agentId),
+  platformTasks: (limit) => ipcRenderer.invoke('platform:tasks', limit),
+  platformCreateTask: (payload) => ipcRenderer.invoke('platform:createTask', payload),
+  platformCancelTask: (taskId) => ipcRenderer.invoke('platform:cancelTask', taskId),
+  platformExecuteNextTask: () => ipcRenderer.invoke('platform:executeNextTask'),
 
   /* ---------------- 账户 ----------------
    * 这是**本地账户**：没有服务器参与校验，账户数据就在本机。

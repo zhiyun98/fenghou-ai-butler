@@ -100,6 +100,33 @@ class FenghouServerClient {
   }
   publishAgent(agentId) { return this.post(`/api/v1/agents/${encodeURIComponent(agentId)}/publish`, {}) }
   archiveAgent(agentId) { return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }) }
+  tasks(limit = 50) { return this.request(`/api/v1/tasks?limit=${encodeURIComponent(limit)}`) }
+  createTask(payload, idempotencyKey) {
+    return this.request('/api/v1/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+      body: JSON.stringify(payload),
+    })
+  }
+  cancelTask(taskId) { return this.post(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {}) }
+  claimTask(deviceId) { return this.post(`/api/v1/devices/${encodeURIComponent(deviceId)}/tasks/claim`, {}) }
+  startTask(taskId, leaseToken) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/start`, {
+      method: 'POST', headers: { 'x-task-lease': leaseToken },
+    })
+  }
+  completeTask(taskId, leaseToken, result) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/complete`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-task-lease': leaseToken },
+      body: JSON.stringify({ result }),
+    })
+  }
+  failTask(taskId, leaseToken, errorCode, result) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/fail`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-task-lease': leaseToken },
+      body: JSON.stringify({ errorCode, result }),
+    })
+  }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }

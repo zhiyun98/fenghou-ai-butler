@@ -6,6 +6,7 @@ import {
   IconChevronDown,
   IconCpu,
   IconKey,
+  IconListChecks,
   IconLogOut,
   IconMonitor,
   IconMoon,
@@ -35,6 +36,7 @@ export function UserDock({
   onOpenSettings,
   onOpenChannel,
   onOpenPlatform,
+  onOpenTasks,
   onLogout,
   onNotice,
   onAuthChange,
@@ -50,6 +52,7 @@ export function UserDock({
   onOpenSettings: () => void
   onOpenChannel: () => void
   onOpenPlatform: () => void
+  onOpenTasks: () => void
   onLogout: () => void
   onNotice: (msg: string) => void
   onAuthChange: (s: AuthStatus) => void
@@ -165,6 +168,10 @@ export function UserDock({
               {!localOnly && <button className="dock-item" onClick={() => { setOpen(false); onOpenPlatform() }}>
                 <IconMonitor size={16} />
                 平台管理
+              </button>}
+              {!localOnly && <button className="dock-item" onClick={() => { setOpen(false); onOpenTasks() }}>
+                <IconListChecks size={16} />
+                执行中心
               </button>}
               <button
                 className="dock-item"

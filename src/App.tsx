@@ -8,6 +8,7 @@ import { UserDock } from './UserDock'
 import { PlatformPanel } from './PlatformPanel'
 import { AgentPanel } from './AgentPanel'
 import type { PlatformAgent } from './AgentPanel'
+import { TaskCenterPanel } from './TaskCenterPanel'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, groupByDay } from './time'
@@ -307,6 +308,10 @@ interface FenghouApi {
   platformUpdateAgent: (agentId: string, payload: Record<string, unknown>) => Promise<unknown>
   platformPublishAgent: (agentId: string) => Promise<unknown>
   platformArchiveAgent: (agentId: string) => Promise<unknown>
+  platformTasks: (limit?: number) => Promise<unknown>
+  platformCreateTask: (payload: { agentId: string; deviceId: string; input: Record<string, unknown> }) => Promise<unknown>
+  platformCancelTask: (taskId: string) => Promise<unknown>
+  platformExecuteNextTask: () => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -647,6 +652,7 @@ export default function App() {
   const [channelOpen, setChannelOpen] = useState(false)
   const [platformOpen, setPlatformOpen] = useState(false)
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
+  const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [platformAgents, setPlatformAgents] = useState<PlatformAgent[]>([])
 
   useEffect(() => {
@@ -1874,6 +1880,7 @@ export default function App() {
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenChannel={() => setChannelOpen(true)}
           onOpenPlatform={() => setPlatformOpen(true)}
+          onOpenTasks={() => setTaskCenterOpen(true)}
           onLogout={() => void doLogout()}
           onNotice={setNotice}
           onAuthChange={setAuth}
@@ -2175,6 +2182,7 @@ export default function App() {
       )}
       {platformOpen && !auth.localOnly && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
       {agentPanelOpen && !auth.localOnly && <AgentPanel onClose={() => setAgentPanelOpen(false)} onChanged={setPlatformAgents} />}
+      {taskCenterOpen && !auth.localOnly && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}
     </div>
   )
 }
