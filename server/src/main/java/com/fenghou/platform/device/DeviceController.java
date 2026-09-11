@@ -14,6 +14,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -52,7 +53,7 @@ public class DeviceController {
         UUID tenant = UUID.fromString(jwt.getClaimAsString("tenant_id"));
         UUID user = UUID.fromString(jwt.getSubject());
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        int updated = jdbc.update("UPDATE device SET status='ONLINE',last_seen_at=?,updated_at=? WHERE id=? AND tenant_id=? AND owner_user_id=?",
+        int updated = jdbc.update("UPDATE device SET status='ONLINE',last_seen_at=?,updated_at=? WHERE id=? AND tenant_id=? AND owner_user_id=? AND status<>'REVOKED'",
                 now, now, deviceId, tenant, user);
         if (updated == 0) throw new com.fenghou.platform.common.ApiException(
                 org.springframework.http.HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "设备不存在");
@@ -60,9 +61,29 @@ public class DeviceController {
                 (rs, row) -> deviceView(rs), deviceId, tenant));
     }
 
+    @DeleteMapping("/{deviceId}")
+    @Transactional
+    ApiResponse<java.util.Map<String, Boolean>> revoke(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID deviceId) {
+        UUID tenant = UUID.fromString(jwt.getClaimAsString("tenant_id"));
+        UUID user = UUID.fromString(jwt.getSubject());
+        boolean owner = "OWNER".equals(jwt.getClaimAsString("role"));
+        int updated = owner
+                ? jdbc.update("UPDATE device SET status='REVOKED',updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status<>'REVOKED'",
+                        OffsetDateTime.now(ZoneOffset.UTC), deviceId, tenant)
+                : jdbc.update("UPDATE device SET status='REVOKED',updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND owner_user_id=? AND status<>'REVOKED'",
+                        OffsetDateTime.now(ZoneOffset.UTC), deviceId, tenant, user);
+        if (updated == 0) throw new com.fenghou.platform.common.ApiException(
+                org.springframework.http.HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "设备不存在或无权注销");
+        jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,device_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID(), tenant, "USER", user.toString(), deviceId, "DEVICE_REVOKE", "DEVICE", deviceId.toString(), "SUCCESS", OffsetDateTime.now(ZoneOffset.UTC));
+        return ApiResponse.ok(java.util.Map.of("revoked", true));
+    }
+
     private DeviceView deviceView(java.sql.ResultSet rs) throws java.sql.SQLException {
         OffsetDateTime lastSeen = rs.getObject("last_seen_at", OffsetDateTime.class);
-        String status = lastSeen != null && lastSeen.toInstant().isAfter(Instant.now().minusSeconds(120)) ? "ONLINE" : "OFFLINE";
+        String storedStatus = rs.getString("status");
+        String status = "REVOKED".equals(storedStatus) ? "REVOKED"
+                : lastSeen != null && lastSeen.toInstant().isAfter(Instant.now().minusSeconds(120)) ? "ONLINE" : "OFFLINE";
         return new DeviceView(rs.getObject("id", UUID.class), rs.getString("name"), status,
                 lastSeen, rs.getObject("created_at", OffsetDateTime.class));
     }

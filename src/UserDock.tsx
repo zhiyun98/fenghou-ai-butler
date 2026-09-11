@@ -92,8 +92,11 @@ export function UserDock({
     }
     setBusy(true)
     try {
-      const r = await api.changePassword({ oldPassword: oldPwd, newPassword: newPwd })
-      if (!r.ok) {
+      const r = localOnly
+        ? await api.changePassword({ oldPassword: oldPwd, newPassword: newPwd })
+        : await api.platformChangePassword({ currentPassword: oldPwd, newPassword: newPwd }) as { code?: string; message?: string }
+      const succeeded = localOnly ? 'ok' in r && r.ok : 'code' in r && r.code === 'OK'
+      if (!succeeded) {
         setErr(r.message || '修改失败')
         return
       }
@@ -136,7 +139,7 @@ export function UserDock({
                 </span>
               </div>
 
-              {localOnly && <button
+              <button
                 className="dock-item"
                 onClick={() => {
                   setOpen(false)
@@ -145,7 +148,7 @@ export function UserDock({
               >
                 <IconSliders size={16} />
                 设置
-              </button>}
+              </button>
               <button
                 className="dock-item"
                 onClick={() => {

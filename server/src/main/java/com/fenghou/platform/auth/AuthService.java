@@ -96,6 +96,26 @@ public class AuthService {
         }
     }
 
+    @Transactional
+    public void changePassword(UUID userId, String currentPassword, String newPassword) {
+        String hash;
+        try {
+            hash = jdbc.queryForObject("SELECT password_hash FROM platform_user WHERE id=? AND status='ACTIVE'", String.class, userId);
+        } catch (EmptyResultDataAccessException missing) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "用户不存在");
+        }
+        if (!passwords.matches(currentPassword, hash)) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "当前密码错误");
+        }
+        if (passwords.matches(newPassword, hash)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PASSWORD_UNCHANGED", "新密码不能与当前密码相同");
+        }
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        jdbc.update("UPDATE platform_user SET password_hash=?,updated_at=?,version=version+1 WHERE id=?",
+                passwords.encode(newPassword), now, userId);
+        jdbc.update("UPDATE refresh_token SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now, userId);
+    }
+
     private AuthResult issue(UUID userId, UUID tenantId, String username, String displayName, String role) {
         String refresh = tokens.newRefreshToken();
         jdbc.update("INSERT INTO refresh_token(id,user_id,tenant_id,token_hash,expires_at,created_at) VALUES (?,?,?,?,?,?)",

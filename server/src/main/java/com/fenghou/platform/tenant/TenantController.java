@@ -20,6 +20,9 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -79,6 +82,38 @@ public class TenantController {
         jdbc.update("UPDATE tenant_invitation SET status='ACCEPTED',accepted_by=?,accepted_at=? WHERE id=? AND status='PENDING'",
                 user, OffsetDateTime.now(ZoneOffset.UTC), invitation.id());
         return ApiResponse.ok(new MembershipView(invitation.tenantId(), invitation.role()));
+    }
+
+    @PatchMapping("/members/{userId}/role")
+    @Transactional
+    ApiResponse<MembershipView> changeRole(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID userId,
+            @Valid @RequestBody InviteRequest request) {
+        requireOwner(jwt);
+        UUID tenant = tenant(jwt);
+        int updated = jdbc.update("UPDATE tenant_member SET role=? WHERE tenant_id=? AND user_id=? AND role<>'OWNER' AND status='ACTIVE'",
+                request.role(), tenant, userId);
+        if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND", "成员不存在或不能修改所有者角色");
+        audit(tenant, UUID.fromString(jwt.getSubject()), "MEMBER_ROLE_CHANGE", userId);
+        return ApiResponse.ok(new MembershipView(tenant, request.role()));
+    }
+
+    @DeleteMapping("/members/{userId}")
+    @Transactional
+    ApiResponse<java.util.Map<String, Boolean>> removeMember(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID userId) {
+        requireOwner(jwt);
+        UUID tenant = tenant(jwt);
+        int updated = jdbc.update("UPDATE tenant_member SET status='REMOVED' WHERE tenant_id=? AND user_id=? AND role<>'OWNER' AND status='ACTIVE'",
+                tenant, userId);
+        if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND", "成员不存在或不能移除空间所有者");
+        jdbc.update("UPDATE refresh_token SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL",
+                OffsetDateTime.now(ZoneOffset.UTC), tenant, userId);
+        audit(tenant, UUID.fromString(jwt.getSubject()), "MEMBER_REMOVE", userId);
+        return ApiResponse.ok(java.util.Map.of("removed", true));
+    }
+
+    private void audit(UUID tenant, UUID actor, String action, UUID target) {
+        jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID(), tenant, "USER", actor.toString(), action, "TENANT_MEMBER", target.toString(), "SUCCESS", OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     private UUID tenant(Jwt jwt) { return UUID.fromString(jwt.getClaimAsString("tenant_id")); }

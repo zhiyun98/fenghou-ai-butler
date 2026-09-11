@@ -43,6 +43,12 @@ public class AuthController {
             @Valid @RequestBody SwitchTenantRequest request) {
         return ApiResponse.ok(auth.switchTenant(UUID.fromString(jwt.getSubject()), request.tenantId()));
     }
+    @PostMapping("/change-password")
+    ApiResponse<Map<String, Boolean>> changePassword(@AuthenticationPrincipal Jwt jwt,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        auth.changePassword(UUID.fromString(jwt.getSubject()), request.currentPassword(), request.newPassword());
+        return ApiResponse.ok(Map.of("sessionsRevoked", true));
+    }
 
     public record RegisterRequest(
             @NotBlank @Pattern(regexp = "[A-Za-z0-9_.-]{3,40}") String username,
@@ -52,4 +58,6 @@ public class AuthController {
     public record LoginRequest(@NotBlank String username, @NotBlank String password) {}
     public record RefreshRequest(@NotBlank String refreshToken) {}
     public record SwitchTenantRequest(@jakarta.validation.constraints.NotNull UUID tenantId) {}
+    public record ChangePasswordRequest(@NotBlank String currentPassword,
+            @NotBlank @Size(min = 8, max = 72) String newPassword) {}
 }

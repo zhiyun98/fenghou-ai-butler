@@ -295,6 +295,10 @@ interface FenghouApi {
   platformAcceptInvitation: (code: string) => Promise<unknown>
   platformSwitchTenant: (tenantId: string) => Promise<unknown>
   platformAuditEvents: (limit?: number, offset?: number) => Promise<unknown>
+  platformChangePassword: (p: { currentPassword: string; newPassword: string }) => Promise<unknown>
+  platformChangeMemberRole: (userId: string, role: 'ADMIN' | 'MEMBER') => Promise<unknown>
+  platformRemoveMember: (userId: string) => Promise<unknown>
+  platformRevokeDevice: (deviceId: string) => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>

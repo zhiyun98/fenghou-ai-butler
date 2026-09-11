@@ -2091,3 +2091,6 @@ body,
 .platform-row { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .platform-row:last-child { border-bottom: 0; }
 .platform-row small { color: var(--text-muted); }
+.platform-row > span:last-child { display: flex; align-items: center; gap: 8px; }
+.link-btn { border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 12px; }
+.link-btn.danger { color: var(--danger); }

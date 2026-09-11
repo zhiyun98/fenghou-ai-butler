@@ -2090,6 +2090,14 @@ ipcMain.handle('platform:switchTenant', async (_event, tenantId) => withPlatform
 }))
 ipcMain.handle('platform:auditEvents', async (_event, limit, offset) =>
   withPlatformSession(() => platformClient.auditEvents(Math.min(Math.max(Number(limit) || 50, 1), 100), Math.max(Number(offset) || 0, 0))))
+ipcMain.handle('platform:changePassword', async (_event, payload) => withPlatformSession(() =>
+  platformClient.changePassword(String(payload?.currentPassword || ''), String(payload?.newPassword || ''))))
+ipcMain.handle('platform:changeMemberRole', async (_event, userId, role) => withPlatformSession(() =>
+  platformClient.changeMemberRole(String(userId || ''), role === 'ADMIN' ? 'ADMIN' : 'MEMBER')))
+ipcMain.handle('platform:removeMember', async (_event, userId) => withPlatformSession(() =>
+  platformClient.removeMember(String(userId || ''))))
+ipcMain.handle('platform:revokeDevice', async (_event, deviceId) => withPlatformSession(() =>
+  platformClient.revokeDevice(String(deviceId || ''))))
 
 ipcMain.handle('workspace:pick', async () => {
   requireUser()

@@ -1,6 +1,8 @@
 package com.fenghou.platform.auth;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -54,12 +56,18 @@ class IdentityFlowTest {
                         .content("{\"username\":\"guest01\",\"password\":\"correct-horse-42\",\"displayName\":\"Guest\",\"tenantName\":\"Guest Home\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String guestAccess = json.readTree(guestBody).get("data").get("accessToken").asText();
+        String guestUserId = json.readTree(guestBody).get("data").get("user").get("id").asText();
         mockMvc.perform(post("/api/v1/tenant/invitations/accept").header("Authorization", "Bearer " + guestAccess)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"" + inviteCode + "\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.tenantId").value(tenantId));
         mockMvc.perform(post("/api/v1/auth/switch-tenant").header("Authorization", "Bearer " + guestAccess)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"tenantId\":\"" + tenantId + "\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.tenant.role").value("MEMBER"));
+        mockMvc.perform(patch("/api/v1/tenant/members/" + guestUserId + "/role").header("Authorization", "Bearer " + access)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.role").value("ADMIN"));
+        mockMvc.perform(delete("/api/v1/tenant/members/" + guestUserId).header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.removed").value(true));
 
         mockMvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + refresh + "\"}"))
@@ -76,5 +84,25 @@ class IdentityFlowTest {
         mockMvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON).content(registration))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("USERNAME_EXISTS"));
         mockMvc.perform(get("/api/v1/devices")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void changesPasswordAndRevokesExistingRefreshSessions() throws Exception {
+        String body = mockMvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"password-user\",\"password\":\"old-password-42\",\"displayName\":\"Password User\",\"tenantName\":\"Home\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        JsonNode data = json.readTree(body).get("data");
+        String access = data.get("accessToken").asText();
+        String refresh = data.get("refreshToken").asText();
+        mockMvc.perform(post("/api/v1/auth/change-password").header("Authorization", "Bearer " + access)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"old-password-42\",\"newPassword\":\"new-password-84\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.sessionsRevoked").value(true));
+        mockMvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refresh + "\"}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"password-user\",\"password\":\"new-password-84\"}"))
+                .andExpect(status().isOk());
     }
 }

@@ -76,6 +76,20 @@ class FenghouServerClient {
   auditEvents(limit = 50, offset = 0) {
     return this.request(`/api/v1/audit-events?limit=${encodeURIComponent(limit)}&offset=${encodeURIComponent(offset)}`)
   }
+  changePassword(currentPassword, newPassword) {
+    return this.post('/api/v1/auth/change-password', { currentPassword, newPassword })
+  }
+  changeMemberRole(userId, role) {
+    return this.request(`/api/v1/tenant/members/${encodeURIComponent(userId)}/role`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role }),
+    })
+  }
+  removeMember(userId) {
+    return this.request(`/api/v1/tenant/members/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+  }
+  revokeDevice(deviceId) {
+    return this.request(`/api/v1/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' })
+  }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }

@@ -22,6 +22,10 @@ const api = {
   platformAcceptInvitation: (code) => ipcRenderer.invoke('platform:acceptInvitation', code),
   platformSwitchTenant: (tenantId) => ipcRenderer.invoke('platform:switchTenant', tenantId),
   platformAuditEvents: (limit, offset) => ipcRenderer.invoke('platform:auditEvents', limit, offset),
+  platformChangePassword: (payload) => ipcRenderer.invoke('platform:changePassword', payload),
+  platformChangeMemberRole: (userId, role) => ipcRenderer.invoke('platform:changeMemberRole', userId, role),
+  platformRemoveMember: (userId) => ipcRenderer.invoke('platform:removeMember', userId),
+  platformRevokeDevice: (deviceId) => ipcRenderer.invoke('platform:revokeDevice', deviceId),
 
   /* ---------------- 账户 ----------------
    * 这是**本地账户**：没有服务器参与校验，账户数据就在本机。

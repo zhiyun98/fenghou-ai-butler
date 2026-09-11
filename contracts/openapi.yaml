@@ -58,6 +58,15 @@ paths:
       responses:
         "200":
           description: 切换成功
+  /api/v1/auth/change-password:
+    post:
+      operationId: changePlatformPassword
+      summary: 修改密码并撤销全部刷新会话
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 密码已修改
   /api/v1/me:
     get:
       operationId: getCurrentPrincipal
@@ -102,6 +111,15 @@ paths:
           description: 心跳成功
         "404":
           description: 设备不存在或不属于当前主体
+  /api/v1/devices/{deviceId}:
+    delete:
+      operationId: revokeDevice
+      summary: 注销本人设备，OWNER 可注销租户内任意设备
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 注销成功
   /api/v1/tenant/members:
     get:
       operationId: listTenantMembers
@@ -111,6 +129,24 @@ paths:
       responses:
         "200":
           description: 成员列表
+  /api/v1/tenant/members/{userId}/role:
+    patch:
+      operationId: changeTenantMemberRole
+      summary: OWNER 调整成员角色
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 调整成功
+  /api/v1/tenant/members/{userId}:
+    delete:
+      operationId: removeTenantMember
+      summary: OWNER 移除成员并撤销其当前租户会话
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 移除成功
   /api/v1/tenant/invitations:
     post:
       operationId: createTenantInvitation
