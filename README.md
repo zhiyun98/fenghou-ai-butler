@@ -2,7 +2,7 @@
 
 > 面向公开服务的 AI 智能体管家 —— 由云端平台统一治理，桌面执行节点安全完成本机任务。
 
-[![Status](https://img.shields.io/badge/status-v0.2.0-blue)](#)
+[![Status](https://img.shields.io/badge/status-v0.3.0--alpha-orange)](#)
 [![Stack](https://img.shields.io/badge/stack-Electron%20%2B%20React%20%2B%20TS%20%2B%20Vite-3178c6)](#)
 [![License](https://img.shields.io/badge/license-Private-lightgrey)](#)
 
@@ -14,7 +14,7 @@
 
 ## 功能特性
 
-### 已可用（v0.2.0）
+### 已可用（v0.3.0-alpha）
 
 每一项都有自动化断言守着，不只是「写完就算」：
 

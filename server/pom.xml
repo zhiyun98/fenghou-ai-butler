@@ -13,7 +13,7 @@
 
   <groupId>com.fenghou</groupId>
   <artifactId>fenghou-server</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.3.0-alpha</version>
   <name>fenghou-server</name>
   <description>风候 AI 智能体管家平台服务端</description>
 

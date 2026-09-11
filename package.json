@@ -2,7 +2,7 @@
   "name": "fenghou",
   "productName": "风候",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0-alpha",
   "type": "module",
   "description": "风候 - AI 智能体管家桌面客户端",
   "main": "app/main.cjs",

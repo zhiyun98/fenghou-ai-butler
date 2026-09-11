@@ -32,7 +32,7 @@ management:
       show-details: never
 
 fenghou:
-  version: 0.1.0
+  version: 0.3.0-alpha
   security:
     jwt-secret: ${FENGHOU_JWT_SECRET}
     access-token-minutes: ${FENGHOU_ACCESS_TOKEN_MINUTES:15}
