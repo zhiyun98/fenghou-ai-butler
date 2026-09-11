@@ -49,6 +49,15 @@ paths:
       responses:
         "200":
           description: 返回新的令牌对，旧刷新令牌立即失效
+  /api/v1/auth/switch-tenant:
+    post:
+      operationId: switchTenant
+      summary: 切换当前租户并签发新的租户级令牌
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 切换成功
   /api/v1/me:
     get:
       operationId: getCurrentPrincipal
@@ -93,6 +102,44 @@ paths:
           description: 心跳成功
         "404":
           description: 设备不存在或不属于当前主体
+  /api/v1/tenant/members:
+    get:
+      operationId: listTenantMembers
+      summary: 查询当前租户成员
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 成员列表
+  /api/v1/tenant/invitations:
+    post:
+      operationId: createTenantInvitation
+      summary: OWNER 创建七天有效的一次性邀请
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 返回一次性邀请码
+  /api/v1/tenant/invitations/accept:
+    post:
+      operationId: acceptTenantInvitation
+      summary: 当前用户接受邀请并加入租户
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 加入成功
+  /api/v1/audit-events:
+    get:
+      operationId: listAuditEvents
+      summary: OWNER 分页查询当前租户审计事件
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 审计事件列表
+        "403":
+          description: 当前角色无权限
 components:
   securitySchemes:
     bearerAuth:

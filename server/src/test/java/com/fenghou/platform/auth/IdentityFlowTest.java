@@ -42,6 +42,24 @@ class IdentityFlowTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(deviceId));
         mockMvc.perform(get("/api/v1/devices").header("Authorization", "Bearer " + access))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1));
+        mockMvc.perform(get("/api/v1/audit-events").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].action").value("DEVICE_REGISTER"));
+
+        String inviteBody = mockMvc.perform(post("/api/v1/tenant/invitations").header("Authorization", "Bearer " + access)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"MEMBER\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String inviteCode = json.readTree(inviteBody).get("data").get("code").asText();
+        String tenantId = data.get("tenant").get("id").asText();
+        String guestBody = mockMvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"guest01\",\"password\":\"correct-horse-42\",\"displayName\":\"Guest\",\"tenantName\":\"Guest Home\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String guestAccess = json.readTree(guestBody).get("data").get("accessToken").asText();
+        mockMvc.perform(post("/api/v1/tenant/invitations/accept").header("Authorization", "Bearer " + guestAccess)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"" + inviteCode + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.tenantId").value(tenantId));
+        mockMvc.perform(post("/api/v1/auth/switch-tenant").header("Authorization", "Bearer " + guestAccess)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"tenantId\":\"" + tenantId + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.tenant.role").value("MEMBER"));
 
         mockMvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + refresh + "\"}"))

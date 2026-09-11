@@ -23,3 +23,5 @@ fenghou:
     jwt-secret: test-secret-that-is-longer-than-thirty-two-bytes
     access-token-minutes: 15
     refresh-token-days: 30
+    login-rate-limit:
+      enabled: false

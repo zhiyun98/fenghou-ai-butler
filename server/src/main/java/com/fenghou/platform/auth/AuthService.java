@@ -22,9 +22,10 @@ public class AuthService {
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwords;
     private final TokenService tokens;
+    private final LoginRateLimiter loginRateLimiter;
 
-    public AuthService(JdbcTemplate jdbc, PasswordEncoder passwords, TokenService tokens) {
-        this.jdbc = jdbc; this.passwords = passwords; this.tokens = tokens;
+    public AuthService(JdbcTemplate jdbc, PasswordEncoder passwords, TokenService tokens, LoginRateLimiter loginRateLimiter) {
+        this.jdbc = jdbc; this.passwords = passwords; this.tokens = tokens; this.loginRateLimiter = loginRateLimiter;
     }
 
     @Transactional
@@ -47,7 +48,9 @@ public class AuthService {
     }
 
     @Transactional
-    public AuthResult login(String username, String password) {
+    public AuthResult login(String username, String password, String clientAddress) {
+        String rateKey = clientAddress + ":" + username.trim().toLowerCase();
+        loginRateLimiter.check(rateKey);
         Account account;
         try {
             account = jdbc.queryForObject("SELECT u.id,u.username,u.password_hash,u.display_name,m.tenant_id,m.role FROM platform_user u JOIN tenant_member m ON m.user_id=u.id WHERE u.username=? AND u.status='ACTIVE' AND m.status='ACTIVE' ORDER BY m.created_at FETCH FIRST 1 ROW ONLY",
@@ -56,6 +59,7 @@ public class AuthService {
             throw invalidCredentials();
         }
         if (!passwords.matches(password, account.passwordHash())) throw invalidCredentials();
+        loginRateLimiter.success(rateKey);
         audit(account.tenantId(), account.userId(), "AUTH_LOGIN", "SUCCESS");
         return issue(account.userId(), account.tenantId(), account.username(), account.displayName(), account.role());
     }
@@ -78,6 +82,18 @@ public class AuthService {
     public void logout(String refreshToken) {
         jdbc.update("UPDATE refresh_token SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
                 OffsetDateTime.now(ZoneOffset.UTC), tokens.hash(refreshToken));
+    }
+
+    @Transactional
+    public AuthResult switchTenant(UUID userId, UUID tenantId) {
+        try {
+            Account account = jdbc.queryForObject("SELECT u.id,u.username,u.password_hash,u.display_name,m.tenant_id,m.role FROM platform_user u JOIN tenant_member m ON m.user_id=u.id WHERE u.id=? AND m.tenant_id=? AND u.status='ACTIVE' AND m.status='ACTIVE'",
+                    (rs, row) -> account(rs), userId, tenantId);
+            audit(tenantId, userId, "TENANT_SWITCH", "SUCCESS");
+            return issue(account.userId(), account.tenantId(), account.username(), account.displayName(), account.role());
+        } catch (EmptyResultDataAccessException missing) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "TENANT_ACCESS_DENIED", "无权访问该空间");
+        }
     }
 
     private AuthResult issue(UUID userId, UUID tenantId, String username, String displayName, String role) {
