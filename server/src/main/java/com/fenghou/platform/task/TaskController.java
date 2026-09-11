@@ -57,8 +57,8 @@ public class TaskController {
         }
         UUID id = UUID.randomUUID(), user = UUID.fromString(jwt.getSubject());
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        jdbc.update("INSERT INTO agent_task(id,tenant_id,agent_id,agent_version,requested_by,assigned_device_id,status,input_json,idempotency_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                id, tenant, request.agentId(), agentVersion, user, request.deviceId(), "QUEUED", encode(request.input()), idempotencyKey, now, now);
+        jdbc.update("INSERT INTO agent_task(id,tenant_id,agent_id,agent_version,requested_by,assigned_device_id,status,input_json,idempotency_key,created_at,updated_at,required_capabilities_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                id, tenant, request.agentId(), agentVersion, user, request.deviceId(), "QUEUED", encode(request.input()), idempotencyKey, now, now, encode(request.requiredCapabilities()));
         audit(tenant, user, "TASK_CREATE", id);
         return ApiResponse.ok(getTask(tenant, id));
     }
@@ -122,6 +122,7 @@ public class TaskController {
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("started_at", OffsetDateTime.class), rs.getObject("completed_at", OffsetDateTime.class));
     }
     private String encode(JsonNode value) { try { return json.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
+    private String encode(List<String> values) { try { return json.writeValueAsString(values == null ? List.of() : values.stream().map(String::trim).filter(v -> v.matches("[A-Za-z0-9_.-]{1,40}")).distinct().limit(50).toList()); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
     private JsonNode decode(String value) { try { return json.readTree(value); } catch (JsonProcessingException e) { throw new IllegalStateException(e); } }
     private JsonNode decodeNullable(String value) { return value == null ? null : decode(value); }
     private UUID tenant(Jwt jwt) { return UUID.fromString(jwt.getClaimAsString("tenant_id")); }
@@ -129,7 +130,9 @@ public class TaskController {
         jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(), tenant, "USER", actor.toString(), action, "TASK", task.toString(), "SUCCESS", OffsetDateTime.now(ZoneOffset.UTC));
     }
-    public record CreateTaskRequest(@NotNull UUID agentId, UUID deviceId, @NotNull JsonNode input) {}
+    public record CreateTaskRequest(@NotNull UUID agentId, UUID deviceId, @NotNull JsonNode input, List<String> requiredCapabilities) {
+        public CreateTaskRequest { if (requiredCapabilities == null) requiredCapabilities = List.of(); }
+    }
     public record TaskView(UUID id, UUID agentId, int agentVersion, UUID deviceId, String status, JsonNode input,
             JsonNode result, String errorCode, String idempotencyKey, OffsetDateTime createdAt,
             OffsetDateTime startedAt, OffsetDateTime completedAt) {}

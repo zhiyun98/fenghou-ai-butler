@@ -17,6 +17,8 @@ import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.Set;
+import java.util.HashSet;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -55,7 +57,10 @@ public class TaskDispatchController {
         List<UUID> candidates = jdbc.query(
                 "SELECT t.id FROM agent_task t LEFT JOIN device d ON d.id=t.assigned_device_id AND d.tenant_id=t.tenant_id JOIN device current_device ON current_device.id=? AND current_device.tenant_id=t.tenant_id WHERE t.tenant_id=? AND t.status='QUEUED' AND (t.next_attempt_at IS NULL OR t.next_attempt_at<=?) AND (t.assigned_device_id IS NULL OR t.assigned_device_id=? OR d.status='REVOKED' OR d.last_seen_at<?) AND NOT EXISTS (SELECT 1 FROM device preferred WHERE preferred.tenant_id=t.tenant_id AND preferred.status<>'REVOKED' AND preferred.priority>current_device.priority AND preferred.last_seen_at>=?) ORDER BY t.created_at LIMIT 20",
                 (rs, row) -> rs.getObject("id", UUID.class), deviceId, tenant, now, deviceId, now.minusSeconds(120), now.minusSeconds(120));
+        Set<String> deviceCapabilities = capabilities(jdbc.queryForObject("SELECT capabilities_json FROM device WHERE id=? AND tenant_id=?", String.class, deviceId, tenant));
         for (UUID taskId : candidates) {
+            Set<String> required = capabilities(jdbc.queryForObject("SELECT required_capabilities_json FROM agent_task WHERE id=? AND tenant_id=?", String.class, taskId, tenant));
+            if (!deviceCapabilities.containsAll(required)) continue;
             String lease = UUID.randomUUID() + "." + UUID.randomUUID();
             int updated = jdbc.update("UPDATE agent_task SET assigned_device_id=?,status='DISPATCHED',lease_token_hash=?,lease_expires_at=?,updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status='QUEUED'",
                     deviceId, hash(lease), now.plusMinutes(LEASE_MINUTES), now, taskId, tenant);
@@ -166,6 +171,7 @@ public class TaskDispatchController {
     private OffsetDateTime now() { return OffsetDateTime.now(ZoneOffset.UTC); }
     private UUID tenant(Jwt jwt) { return UUID.fromString(jwt.getClaimAsString("tenant_id")); }
     private String encode(JsonNode value) { try { return json.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
+    private Set<String> capabilities(String value) { try { Set<String> out = new HashSet<>(); JsonNode node = json.readTree(value == null ? "[]" : value); if (node != null && node.isArray()) node.forEach(n -> { if (n.isTextual()) out.add(n.asText()); }); return out; } catch (JsonProcessingException e) { return Set.of(); } }
     private JsonNode decode(String value) { try { return json.readTree(value); } catch (JsonProcessingException e) { throw new IllegalStateException(e); } }
     private JsonNode decodeNullable(String value) { return value == null ? null : decode(value); }
     private String hash(String value) {

@@ -9,6 +9,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -25,7 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/devices")
 public class DeviceController {
     private final JdbcTemplate jdbc;
-    public DeviceController(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    private final ObjectMapper json;
+    public DeviceController(JdbcTemplate jdbc, ObjectMapper json) { this.jdbc = jdbc; this.json = json; }
 
     @GetMapping
     ApiResponse<List<DeviceView>> list(@AuthenticationPrincipal Jwt jwt) {
@@ -41,8 +44,8 @@ public class DeviceController {
         UUID user = UUID.fromString(jwt.getSubject());
         UUID id = UUID.randomUUID();
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        jdbc.update("INSERT INTO device(id,tenant_id,owner_user_id,name,public_key,status,last_seen_at,created_at,updated_at,priority) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                id, tenant, user, request.name().trim(), request.publicKey(), "ONLINE", now, now, now, request.priority());
+        jdbc.update("INSERT INTO device(id,tenant_id,owner_user_id,name,public_key,status,last_seen_at,created_at,updated_at,priority,capabilities_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                id, tenant, user, request.name().trim(), request.publicKey(), "ONLINE", now, now, now, request.priority(), encode(request.capabilities()));
         jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,device_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(), tenant, "USER", user.toString(), id, "DEVICE_REGISTER", "DEVICE", id.toString(), "SUCCESS", now);
         return ApiResponse.ok(new DeviceView(id, request.name().trim(), "ONLINE", now, now, request.priority()));
@@ -88,8 +91,9 @@ public class DeviceController {
                 lastSeen, rs.getObject("created_at", OffsetDateTime.class), rs.getInt("priority"));
     }
 
+    private String encode(List<String> values) { try { return json.writeValueAsString(values == null ? List.of() : values.stream().map(String::trim).filter(v -> v.matches("[A-Za-z0-9_.-]{1,40}")).distinct().limit(50).toList()); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
     public record RegisterDevice(@NotBlank @Size(max = 120) String name, @Size(max = 8000) String publicKey,
-            @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(1000) Integer priority) {
+            @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(1000) Integer priority, List<String> capabilities) {
         public RegisterDevice { if (priority == null) priority = 100; }
     }
     public record DeviceView(UUID id, String name, String status, OffsetDateTime lastSeenAt, OffsetDateTime createdAt, int priority) {}
