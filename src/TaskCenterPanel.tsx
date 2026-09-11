@@ -190,7 +190,7 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
         <p>{task.input?.prompt || '无任务说明'}</p>
         {task.result?.text && <div className="task-result">{task.result.text}</div>}
         {task.errorCode && <div className="task-error">{task.errorCode}：{task.result?.message || '执行失败'}</div>}
-        <div className="task-meta"><span>{new Date(task.createdAt).toLocaleString()}</span><span><button className="link-btn" onClick={() => void toggleEvents(task.id)}>{expandedTask === task.id ? '收起过程' : '执行过程'}</button>{task.status === 'FAILED' && <button className="link-btn" disabled={busy} onClick={() => void retry(task)}>重新执行</button>}{['QUEUED', 'DISPATCHED'].includes(task.status) && <button className="link-btn danger" onClick={() => void cancel(task)}>取消</button>}</span></div>
+        <div className="task-meta"><span>{new Date(task.createdAt).toLocaleString()}</span><span><button className="link-btn" onClick={() => void toggleEvents(task.id)}>{expandedTask === task.id ? '收起过程' : '执行过程'}</button>{task.status === 'FAILED' && <button className="link-btn" disabled={busy} onClick={() => void retry(task)}>重新执行</button>}{['QUEUED', 'DISPATCHED', 'RUNNING'].includes(task.status) && <button className="link-btn danger" disabled={busy} onClick={() => void cancel(task)}>{task.status === 'RUNNING' ? '终止执行' : '取消'}</button>}</span></div>
         {expandedTask === task.id && <div className="task-timeline">{(taskEvents[task.id] || []).length === 0
           ? <div className="task-empty">暂无执行事件</div>
           : (taskEvents[task.id] || []).map((event) => <div className="task-event" key={event.id}>

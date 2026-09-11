@@ -89,8 +89,11 @@ public class TaskController {
     @Transactional
     ApiResponse<TaskView> cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId) {
         UUID tenant = tenant(jwt), user = UUID.fromString(jwt.getSubject());
-        int updated = jdbc.update("UPDATE agent_task SET status='CANCELLED',completed_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status IN ('QUEUED','DISPATCHED')",
-                OffsetDateTime.now(ZoneOffset.UTC), taskId, tenant);
+        Integer allowed = jdbc.queryForObject("SELECT COUNT(*) FROM agent_task t JOIN tenant_member m ON m.tenant_id=t.tenant_id AND m.user_id=? AND m.status='ACTIVE' WHERE t.id=? AND t.tenant_id=? AND (t.requested_by=? OR m.role IN ('OWNER','ADMIN'))", Integer.class, user, taskId, tenant, user);
+        if (allowed == null || allowed == 0) throw new ApiException(HttpStatus.FORBIDDEN, "TASK_CANCEL_FORBIDDEN", "没有取消该任务的权限");
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        int updated = jdbc.update("UPDATE agent_task SET status='CANCELLED',completed_at=?,lease_token_hash=NULL,lease_expires_at=NULL,updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status IN ('QUEUED','DISPATCHED','RUNNING')",
+                now, now, taskId, tenant);
         if (updated == 0) throw new ApiException(HttpStatus.CONFLICT, "TASK_NOT_CANCELLABLE", "任务不存在或当前状态不能取消");
         audit(tenant, user, "TASK_CANCEL", taskId);
         return ApiResponse.ok(getTask(tenant, taskId));

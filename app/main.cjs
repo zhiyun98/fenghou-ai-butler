@@ -66,6 +66,7 @@ const platformClient = new FenghouServerClient({
 let platformHeartbeatTimer = null
 let platformExecutorTimer = null
 let platformExecutionPromise = null
+const activePlatformControllers = new Map()
 
 // 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
 if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
@@ -2327,8 +2328,12 @@ ipcMain.handle('platform:createTask', async (_event, payload) => withPlatformSes
   const deviceId = p.deviceId || await ensurePlatformDevice()
   return platformClient.createTask({ agentId: String(p.agentId), deviceId: String(deviceId), input: p.input }, crypto.randomUUID())
 }))
-ipcMain.handle('platform:cancelTask', async (_event, taskId) =>
-  withPlatformSession(() => platformClient.cancelTask(String(taskId || ''))))
+ipcMain.handle('platform:cancelTask', async (_event, taskId) => withPlatformSession(async () => {
+  const id = String(taskId || '')
+  const result = await platformClient.cancelTask(id)
+  activePlatformControllers.get(id)?.abort()
+  return result
+}))
 ipcMain.handle('platform:retryTask', async (_event, taskId) =>
   withPlatformSession(() => platformClient.retryTask(String(taskId || ''))))
 ipcMain.handle('platform:approvals', async (_event, status, limit) => withPlatformSession(() =>
@@ -2349,6 +2354,7 @@ async function executeNextPlatformTask() {
   const task = claimed.data.task
   await platformClient.startTask(task.id, leaseToken)
   const controller = new AbortController()
+  activePlatformControllers.set(String(task.id), controller)
   // 模型请求通常只允许 2 分钟，但高风险工具需要给用户留出审批时间。
   const timer = setTimeout(() => controller.abort(), APPROVAL_WAIT_MS + REQUEST_TIMEOUT_MS)
   try {
@@ -2375,6 +2381,7 @@ async function executeNextPlatformTask() {
     throw new Error(message)
   } finally {
     clearTimeout(timer)
+    activePlatformControllers.delete(String(task.id))
   }
 }
 
