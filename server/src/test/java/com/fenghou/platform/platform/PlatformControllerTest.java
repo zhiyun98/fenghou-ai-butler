@@ -32,6 +32,6 @@ class PlatformControllerTest {
     @Test
     void unknownEndpointIsNotPublic() throws Exception {
         mockMvc.perform(get("/api/v1/private"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
     }
 }

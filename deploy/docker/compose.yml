@@ -7,6 +7,7 @@ services:
       FENGHOU_DB_USER: fenghou
       FENGHOU_DB_PASSWORD: ${FENGHOU_DB_PASSWORD:-fenghou_dev_only}
       FENGHOU_REDIS_HOST: redis
+      FENGHOU_JWT_SECRET: ${FENGHOU_JWT_SECRET:?Set FENGHOU_JWT_SECRET to at least 32 random bytes}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:

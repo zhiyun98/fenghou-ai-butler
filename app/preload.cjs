@@ -12,6 +12,11 @@ const api = {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
   /** 平台服务状态；网络访问只发生在主进程，渲染层不持有服务端凭据 */
   platformHealth: () => ipcRenderer.invoke('platform:health'),
+  platformRegister: (payload) => ipcRenderer.invoke('platform:register', payload),
+  platformLogin: (payload) => ipcRenderer.invoke('platform:login', payload),
+  platformMe: () => ipcRenderer.invoke('platform:me'),
+  platformRegisterDevice: (payload) => ipcRenderer.invoke('platform:registerDevice', payload),
+  platformDevices: () => ipcRenderer.invoke('platform:devices'),
 
   /* ---------------- 账户 ----------------
    * 这是**本地账户**：没有服务器参与校验，账户数据就在本机。

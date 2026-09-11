@@ -280,6 +280,15 @@ interface FenghouApi {
       data: { service: string; status: 'UP'; version: string; serverTime: string }
     }
   }>
+  platformRegister: (p: {
+    username: string; password: string; displayName: string; tenantName: string
+  }) => Promise<{ ok: boolean; user: unknown; tenant: unknown }>
+  platformLogin: (p: { username: string; password: string }) => Promise<{
+    ok: boolean; user: unknown; tenant: unknown
+  }>
+  platformMe: () => Promise<unknown>
+  platformRegisterDevice: (p: { name: string; publicKey?: string }) => Promise<unknown>
+  platformDevices: () => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>

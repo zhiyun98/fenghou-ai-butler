@@ -1979,6 +1979,58 @@ ipcMain.handle('platform:health', async () => {
   }
 })
 
+const platformSessionFile = () => path.join(USER_ROOT(), 'platform-session.bin')
+
+function savePlatformSession(data) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全存储不可用，无法保存平台登录态')
+  const session = {
+    accessToken: String(data.accessToken || ''),
+    refreshToken: String(data.refreshToken || ''),
+    user: data.user,
+    tenant: data.tenant,
+  }
+  fs.mkdirSync(path.dirname(platformSessionFile()), { recursive: true })
+  fs.writeFileSync(platformSessionFile(), safeStorage.encryptString(JSON.stringify(session)))
+  platformClient.setAccessToken(session.accessToken)
+  return { user: session.user, tenant: session.tenant }
+}
+
+function loadPlatformSession() {
+  try {
+    const session = JSON.parse(safeStorage.decryptString(fs.readFileSync(platformSessionFile())))
+    platformClient.setAccessToken(session.accessToken)
+    return session
+  } catch {
+    return null
+  }
+}
+
+async function withPlatformSession(operation) {
+  const session = loadPlatformSession()
+  if (!session) throw new Error('尚未登录风候平台')
+  try {
+    return await operation()
+  } catch (error) {
+    if (!/401|令牌|Unauthorized/i.test(String(error && error.message))) throw error
+    const refreshed = await platformClient.refresh(session.refreshToken)
+    savePlatformSession(refreshed.data)
+    return operation()
+  }
+}
+
+ipcMain.handle('platform:register', async (_event, payload) => {
+  const result = await platformClient.register(payload || {})
+  return { ok: true, ...savePlatformSession(result.data) }
+})
+ipcMain.handle('platform:login', async (_event, payload) => {
+  const result = await platformClient.login(payload || {})
+  return { ok: true, ...savePlatformSession(result.data) }
+})
+ipcMain.handle('platform:me', async () => withPlatformSession(() => platformClient.me()))
+ipcMain.handle('platform:registerDevice', async (_event, payload) =>
+  withPlatformSession(() => platformClient.registerDevice(payload || {})))
+ipcMain.handle('platform:devices', async () => withPlatformSession(() => platformClient.devices()))
+
 ipcMain.handle('workspace:pick', async () => {
   requireUser()
   const opts = {

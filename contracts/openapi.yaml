@@ -19,8 +19,86 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PlatformHealthResponse"
+  /api/v1/auth/register:
+    post:
+      operationId: registerPlatformAccount
+      summary: 注册用户并创建首个租户
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "200":
+          description: 注册成功
+  /api/v1/auth/login:
+    post:
+      operationId: loginPlatformAccount
+      summary: 登录平台账户
+      security: []
+      responses:
+        "200":
+          description: 登录成功并返回访问与刷新令牌
+  /api/v1/auth/refresh:
+    post:
+      operationId: refreshPlatformToken
+      summary: 旋转刷新令牌
+      security: []
+      responses:
+        "200":
+          description: 返回新的令牌对，旧刷新令牌立即失效
+  /api/v1/me:
+    get:
+      operationId: getCurrentPrincipal
+      summary: 获取当前用户、租户和角色
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 当前身份
+  /api/v1/devices:
+    get:
+      operationId: listTenantDevices
+      summary: 查询当前租户设备
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 设备列表
+    post:
+      operationId: registerDevice
+      summary: 将桌面执行节点登记到当前租户
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 登记成功
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
+    RegisterRequest:
+      type: object
+      required: [username, password, displayName, tenantName]
+      properties:
+        username:
+          type: string
+          pattern: "^[A-Za-z0-9_.-]{3,40}$"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+        displayName:
+          type: string
+          maxLength: 120
+        tenantName:
+          type: string
+          maxLength: 120
     PlatformHealth:
       type: object
       required: [service, status, version, serverTime]

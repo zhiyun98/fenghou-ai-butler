@@ -16,6 +16,11 @@ class FenghouServerClient {
   constructor(options = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
     this.timeoutMs = Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS
+    this.accessToken = ''
+  }
+
+  setAccessToken(token) {
+    this.accessToken = String(token || '')
   }
 
   async request(pathname, options = {}) {
@@ -26,6 +31,7 @@ class FenghouServerClient {
         ...options,
         headers: {
           accept: 'application/json',
+          ...(this.accessToken ? { authorization: `Bearer ${this.accessToken}` } : {}),
           ...(options.headers || {}),
         },
         signal: controller.signal,
@@ -46,6 +52,22 @@ class FenghouServerClient {
   async health() {
     return this.request('/api/v1/platform/health')
   }
+
+  async post(pathname, payload) {
+    return this.request(pathname, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  register(payload) { return this.post('/api/v1/auth/register', payload) }
+  login(payload) { return this.post('/api/v1/auth/login', payload) }
+  refresh(refreshToken) { return this.post('/api/v1/auth/refresh', { refreshToken }) }
+  logout(refreshToken) { return this.post('/api/v1/auth/logout', { refreshToken }) }
+  me() { return this.request('/api/v1/me') }
+  registerDevice(payload) { return this.post('/api/v1/devices', payload) }
+  devices() { return this.request('/api/v1/devices') }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }
