@@ -30,7 +30,7 @@ public class DeviceController {
     @GetMapping
     ApiResponse<List<DeviceView>> list(@AuthenticationPrincipal Jwt jwt) {
         UUID tenant = UUID.fromString(jwt.getClaimAsString("tenant_id"));
-        return ApiResponse.ok(jdbc.query("SELECT id,name,status,last_seen_at,created_at FROM device WHERE tenant_id=? ORDER BY created_at DESC",
+        return ApiResponse.ok(jdbc.query("SELECT id,name,status,last_seen_at,created_at,priority FROM device WHERE tenant_id=? ORDER BY priority DESC,created_at DESC",
                 (rs, row) -> deviceView(rs), tenant));
     }
 
@@ -41,11 +41,11 @@ public class DeviceController {
         UUID user = UUID.fromString(jwt.getSubject());
         UUID id = UUID.randomUUID();
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        jdbc.update("INSERT INTO device(id,tenant_id,owner_user_id,name,public_key,status,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                id, tenant, user, request.name().trim(), request.publicKey(), "ONLINE", now, now, now);
+        jdbc.update("INSERT INTO device(id,tenant_id,owner_user_id,name,public_key,status,last_seen_at,created_at,updated_at,priority) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                id, tenant, user, request.name().trim(), request.publicKey(), "ONLINE", now, now, now, request.priority());
         jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,device_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(), tenant, "USER", user.toString(), id, "DEVICE_REGISTER", "DEVICE", id.toString(), "SUCCESS", now);
-        return ApiResponse.ok(new DeviceView(id, request.name().trim(), "ONLINE", now, now));
+        return ApiResponse.ok(new DeviceView(id, request.name().trim(), "ONLINE", now, now, request.priority()));
     }
 
     @PostMapping("/{deviceId}/heartbeat")
@@ -57,7 +57,7 @@ public class DeviceController {
                 now, now, deviceId, tenant, user);
         if (updated == 0) throw new com.fenghou.platform.common.ApiException(
                 org.springframework.http.HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "设备不存在");
-        return ApiResponse.ok(jdbc.queryForObject("SELECT id,name,status,last_seen_at,created_at FROM device WHERE id=? AND tenant_id=?",
+        return ApiResponse.ok(jdbc.queryForObject("SELECT id,name,status,last_seen_at,created_at,priority FROM device WHERE id=? AND tenant_id=?",
                 (rs, row) -> deviceView(rs), deviceId, tenant));
     }
 
@@ -85,9 +85,12 @@ public class DeviceController {
         String status = "REVOKED".equals(storedStatus) ? "REVOKED"
                 : lastSeen != null && lastSeen.toInstant().isAfter(Instant.now().minusSeconds(120)) ? "ONLINE" : "OFFLINE";
         return new DeviceView(rs.getObject("id", UUID.class), rs.getString("name"), status,
-                lastSeen, rs.getObject("created_at", OffsetDateTime.class));
+                lastSeen, rs.getObject("created_at", OffsetDateTime.class), rs.getInt("priority"));
     }
 
-    public record RegisterDevice(@NotBlank @Size(max = 120) String name, @Size(max = 8000) String publicKey) {}
-    public record DeviceView(UUID id, String name, String status, OffsetDateTime lastSeenAt, OffsetDateTime createdAt) {}
+    public record RegisterDevice(@NotBlank @Size(max = 120) String name, @Size(max = 8000) String publicKey,
+            @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(1000) Integer priority) {
+        public RegisterDevice { if (priority == null) priority = 100; }
+    }
+    public record DeviceView(UUID id, String name, String status, OffsetDateTime lastSeenAt, OffsetDateTime createdAt, int priority) {}
 }
