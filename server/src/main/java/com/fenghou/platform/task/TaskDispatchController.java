@@ -50,7 +50,7 @@ public class TaskDispatchController {
         OffsetDateTime now = now();
         // 客户端崩溃、断网或被强制关闭后，过期租约不能永久占住任务。
         // 回收时保留任务输入与历史结果，只清掉本次执行凭据；达到上限的任务转为失败，等待人工处理。
-        jdbc.update("UPDATE agent_task SET status=CASE WHEN retry_count<max_retries THEN 'QUEUED' ELSE 'FAILED' END,error_code='TASK_LEASE_EXPIRED',assigned_device_id=CASE WHEN retry_count<max_retries THEN assigned_device_id ELSE assigned_device_id END,lease_token_hash=NULL,lease_expires_at=NULL,next_attempt_at=NULL,updated_at=?,completed_at=CASE WHEN retry_count<max_retries THEN NULL ELSE ? END,retry_count=retry_count+1,version=version+1 WHERE tenant_id=? AND status IN ('DISPATCHED','RUNNING') AND lease_expires_at<=?",
+        jdbc.update("UPDATE agent_task SET status=CASE WHEN retry_count<max_retries THEN 'QUEUED' ELSE 'FAILED' END,error_code='TASK_LEASE_EXPIRED',lease_token_hash=NULL,lease_expires_at=NULL,next_attempt_at=NULL,updated_at=?,completed_at=CASE WHEN retry_count<max_retries THEN NULL ELSE ? END,retry_count=retry_count+1,version=version+1 WHERE tenant_id=? AND status IN ('DISPATCHED','RUNNING') AND lease_expires_at<=?",
                 now, now, tenant, now);
         List<UUID> candidates = jdbc.query(
                 "SELECT id FROM agent_task WHERE tenant_id=? AND status='QUEUED' AND (next_attempt_at IS NULL OR next_attempt_at<=?) AND (assigned_device_id IS NULL OR assigned_device_id=?) ORDER BY created_at LIMIT 20",
