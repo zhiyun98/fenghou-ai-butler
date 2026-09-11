@@ -133,6 +133,15 @@ class FenghouServerClient {
   decideApproval(approvalId, decision, note) {
     return this.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, { decision, note })
   }
+  requestApproval(taskId, payload, idempotencyKey) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/approvals`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+      body: JSON.stringify(payload),
+    })
+  }
+  consumeApproval(approvalId, actionType, args) {
+    return this.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/consume`, { actionType, arguments: args })
+  }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }

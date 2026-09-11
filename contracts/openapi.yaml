@@ -369,7 +369,7 @@ paths:
       parameters:
         - name: status
           in: query
-          schema: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED], default: PENDING }
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED, CONSUMED], default: PENDING }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
@@ -394,6 +394,30 @@ paths:
       responses:
         "200": { description: 审批已处理 }
         "409": { description: 审批已处理或过期 }
+  /api/v1/approvals/{approvalId}/consume:
+    post:
+      operationId: consumeActionApproval
+      summary: 执行节点按原始工具名称和参数一次性消费已批准审批
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: approvalId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actionType, arguments]
+              properties:
+                actionType: { type: string, maxLength: 120 }
+                arguments: {}
+      responses:
+        "200": { description: 审批已消费，不能再次使用 }
+        "409": { description: 参数不匹配、审批无效或已消费 }
 components:
   parameters:
     TaskId:

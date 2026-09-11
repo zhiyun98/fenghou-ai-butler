@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 export type PlatformAgent = { id: string; name: string; description: string; status: string; currentVersion?: number }
 type Envelope<T> = { data: T }
+type ToolDefinition = { name: string; description: string; risk: string; requiresApproval: boolean }
 
 export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChanged: (items: PlatformAgent[]) => void }) {
   const api = window.fenghou
@@ -9,7 +10,8 @@ export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChan
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [systemPrompt, setSystemPrompt] = useState('你是一个可靠、务实的 AI 智能体。')
-  const [tools, setTools] = useState('workspace.read')
+  const [tools, setTools] = useState<string[]>(['workspace.read'])
+  const [toolCatalog, setToolCatalog] = useState<ToolDefinition[]>([])
   const [knowledge, setKnowledge] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -19,7 +21,13 @@ export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChan
     const next = result?.data || []
     setItems(next); onChanged(next)
   }
-  useEffect(() => { void reload().catch((e) => setError(String(e))) }, [])
+  useEffect(() => {
+    void reload().catch((e) => setError(String(e)))
+    api?.platformToolCatalog().then((result) => {
+      const value = result as { tools?: ToolDefinition[] }
+      setToolCatalog(value.tools || [])
+    }).catch((e) => setError(String(e)))
+  }, [])
 
   const create = async () => {
     if (!name.trim() || busy) return
@@ -28,7 +36,7 @@ export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChan
       await api?.platformCreateAgent({
         name: name.trim(), description: description.trim(), systemPrompt,
         modelConfig: { provider: 'default', model: 'default' },
-        toolGrants: tools.split(',').map((v) => v.trim()).filter(Boolean),
+        toolGrants: tools,
         knowledgeBindings: knowledge.split(',').map((v) => v.trim()).filter(Boolean),
       })
       setName(''); setDescription(''); await reload()
@@ -49,7 +57,13 @@ export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChan
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="智能体名称" maxLength={120} />
         <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="用途说明" maxLength={500} />
         <textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="系统提示词" />
-        <input value={tools} onChange={(e) => setTools(e.target.value)} placeholder="工具授权，逗号分隔" />
+        <div className="agent-tool-picker">
+          <strong>工具授权</strong>
+          {toolCatalog.map((tool) => <label key={tool.name}>
+            <input type="checkbox" checked={tools.includes(tool.name)} onChange={(e) => setTools((current) => e.target.checked ? [...new Set([...current, tool.name])] : current.filter((name) => name !== tool.name))} />
+            <span><b>{tool.name}</b><small>{tool.description} · {tool.risk === 'READ' ? '只读' : `需审批 ${tool.risk}`}</small></span>
+          </label>)}
+        </div>
         <input value={knowledge} onChange={(e) => setKnowledge(e.target.value)} placeholder="知识库授权 ID，逗号分隔" />
         <button className="send-btn sm" disabled={busy || !name.trim()} onClick={() => void create()}>{busy ? '创建中…' : '创建草稿'}</button>
       </div>

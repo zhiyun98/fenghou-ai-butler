@@ -38,6 +38,7 @@ const { extractText, isSupported: isExtractable } = require('./extract.cjs')
 const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
 const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
 const { ControlledWriter } = require('./writer.cjs')
+const { ToolRegistry } = require('./tool-registry.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL } = require('./server-client.cjs')
@@ -866,6 +867,47 @@ function assertInside(root, target) {
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error('越界访问已被拒绝：目标不在授权目录内')
   }
+}
+
+let taskToolRegistry = null
+function getTaskToolRegistry() {
+  if (taskToolRegistry) return taskToolRegistry
+  const registry = new ToolRegistry()
+  registry.register({
+    name: 'workspace.list', risk: 'READ', description: '列出用户已授权资料目录中的文件',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, additionalProperties: false },
+  }, async (args) => {
+    const relDir = String(args.path || '.')
+    const dir = resolveInWorkspace(relDir)
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    return { path: relDir, entries: entries.slice(0, MAX_LIST_ENTRIES).map((entry) => ({
+      name: entry.name, isDirectory: entry.isDirectory(), denied: entry.isFile() && isSensitive(path.join(dir, entry.name)),
+    })), truncated: entries.length > MAX_LIST_ENTRIES }
+  })
+  registry.register({
+    name: 'workspace.read', risk: 'READ', description: '读取用户已授权目录中的非敏感文本文件',
+    inputSchema: { type: 'object', required: ['path'], properties: { path: { type: 'string' } }, additionalProperties: false },
+  }, async (args) => {
+    const rel = String(args.path || '')
+    const abs = resolveInWorkspace(rel)
+    if (isSensitive(abs)) throw new Error('已拒绝读取可能包含密钥或口令的文件')
+    const stat = await fs.promises.stat(abs)
+    if (!stat.isFile()) throw new Error('目标不是文件')
+    if (stat.size > MAX_FILE_BYTES) throw new Error('文件超过工具读取上限')
+    const content = await fs.promises.readFile(abs)
+    if (content.includes(0)) throw new Error('二进制文件不允许通过文本工具读取')
+    return { path: rel, size: stat.size, content: content.toString('utf8') }
+  })
+  registry.register({
+    name: 'knowledge.search', risk: 'READ', description: '检索当前已建立的本地资料库索引',
+    inputSchema: { type: 'object', required: ['query'], properties: { query: { type: 'string' } }, additionalProperties: false },
+  }, async (args) => {
+    if (!kbIndex) throw new Error('尚未建立资料库索引')
+    const hits = searchIndex(kbIndex, String(args.query || ''), { topK: RETRIEVAL_TOP_K, maxPerFile: RETRIEVAL_MAX_PER_FILE })
+    return { items: hits.map((hit) => ({ rel: hit.rel, score: Number(hit.score.toFixed(3)), text: hit.text })) }
+  })
+  taskToolRegistry = registry
+  return registry
 }
 
 /** Node 的文件操作会跟随符号链接 / Windows Junction，因此仅做 path.relative
@@ -2122,6 +2164,10 @@ ipcMain.handle('platform:cancelTask', async (_event, taskId) =>
   withPlatformSession(() => platformClient.cancelTask(String(taskId || ''))))
 ipcMain.handle('platform:approvals', async (_event, status, limit) => withPlatformSession(() =>
   platformClient.approvals(String(status || 'PENDING'), Math.min(Math.max(Number(limit) || 50, 1), 100))))
+ipcMain.handle('platform:toolCatalog', () => {
+  requireUser()
+  return { tools: getTaskToolRegistry().catalog() }
+})
 ipcMain.handle('platform:decideApproval', async (_event, approvalId, decision, note) => withPlatformSession(() =>
   platformClient.decideApproval(String(approvalId || ''), decision === 'APPROVE' ? 'APPROVE' : 'REJECT', String(note || ''))))
 

@@ -9,8 +9,13 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -60,9 +65,10 @@ public class ActionApprovalController {
         }
         OffsetDateTime now = now();
         UUID id = UUID.randomUUID();
-        jdbc.update("INSERT INTO action_approval(id,tenant_id,task_id,device_id,requested_by,action_type,risk_level,description,arguments_json,status,idempotency_key,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        String argumentHash = fingerprint(request.actionType().trim(), request.arguments());
+        jdbc.update("INSERT INTO action_approval(id,tenant_id,task_id,device_id,requested_by,action_type,risk_level,description,arguments_json,status,idempotency_key,expires_at,created_at,argument_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 id, tenant, taskId, device, user, request.actionType().trim(), risk, request.description().trim(),
-                encode(request.arguments()), "PENDING", idempotencyKey, now.plusMinutes(APPROVAL_MINUTES), now);
+                encode(request.arguments()), "PENDING", idempotencyKey, now.plusMinutes(APPROVAL_MINUTES), now, argumentHash);
         audit(tenant, "DEVICE", device.toString(), device, "APPROVAL_REQUEST", id, "SUCCESS");
         return ApiResponse.ok(find(tenant, id));
     }
@@ -73,7 +79,7 @@ public class ActionApprovalController {
             @RequestParam(defaultValue="PENDING") String status, @RequestParam(defaultValue="50") int limit) {
         UUID tenant = tenant(jwt);
         expire(tenant);
-        String normalized = enumValue(status, List.of("PENDING", "APPROVED", "REJECTED", "EXPIRED"), "APPROVAL_STATUS_INVALID");
+        String normalized = enumValue(status, List.of("PENDING", "APPROVED", "REJECTED", "EXPIRED", "CONSUMED"), "APPROVAL_STATUS_INVALID");
         return ApiResponse.ok(jdbc.query("SELECT * FROM action_approval WHERE tenant_id=? AND status=? ORDER BY created_at DESC LIMIT ?",
                 (rs, row) -> view(rs), tenant, normalized, Math.max(1, Math.min(limit, 100))));
     }
@@ -99,6 +105,23 @@ public class ActionApprovalController {
         return ApiResponse.ok(find(tenant, approvalId));
     }
 
+    @PostMapping("/approvals/{approvalId}/consume")
+    @Transactional
+    ApiResponse<ApprovalView> consume(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID approvalId,
+            @Valid @RequestBody ConsumeRequest request) {
+        UUID tenant = tenant(jwt), user = user(jwt);
+        expire(tenant);
+        OffsetDateTime now = now();
+        String expectedHash = fingerprint(request.actionType().trim(), request.arguments());
+        int updated = jdbc.update("UPDATE action_approval a SET status='CONSUMED',consumed_at=?,version=version+1 WHERE a.id=? AND a.tenant_id=? AND a.status='APPROVED' AND a.expires_at>? AND a.argument_hash=? AND EXISTS (SELECT 1 FROM agent_task t JOIN device d ON d.id=t.assigned_device_id AND d.tenant_id=t.tenant_id WHERE t.id=a.task_id AND t.tenant_id=a.tenant_id AND t.status='RUNNING' AND d.id=a.device_id AND d.owner_user_id=? AND d.status<>'REVOKED')",
+                now, approvalId, tenant, now, expectedHash, user);
+        if (updated != 1) throw new ApiException(HttpStatus.CONFLICT, "APPROVAL_CONSUME_INVALID",
+                "审批未获批准、已消费、已过期，或动作参数发生变化");
+        ApprovalView approval = find(tenant, approvalId);
+        audit(tenant, "DEVICE", approval.deviceId().toString(), approval.deviceId(), "APPROVAL_CONSUME", approvalId, "SUCCESS");
+        return ApiResponse.ok(approval);
+    }
+
     private void expire(UUID tenant) {
         jdbc.update("UPDATE action_approval SET status='EXPIRED',version=version+1 WHERE tenant_id=? AND status='PENDING' AND expires_at<=?", tenant, now());
     }
@@ -111,7 +134,8 @@ public class ActionApprovalController {
                 rs.getObject("device_id", UUID.class), rs.getString("action_type"), rs.getString("risk_level"),
                 rs.getString("description"), decode(rs.getString("arguments_json")), rs.getString("status"),
                 rs.getObject("expires_at", OffsetDateTime.class), rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("decided_at", OffsetDateTime.class), rs.getString("decision_note"));
+                rs.getObject("decided_at", OffsetDateTime.class), rs.getObject("consumed_at", OffsetDateTime.class),
+                rs.getString("decision_note"));
     }
     private String enumValue(String raw, List<String> allowed, String code) {
         String value = String.valueOf(raw).trim().toUpperCase(Locale.ROOT);
@@ -121,6 +145,30 @@ public class ActionApprovalController {
     private String trimNullable(String value) { return value == null || value.isBlank() ? null : value.trim(); }
     private String encode(JsonNode value) { try { return json.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
     private JsonNode decode(String value) { try { return json.readTree(value); } catch (JsonProcessingException e) { throw new IllegalStateException(e); } }
+    private String fingerprint(String actionType, JsonNode arguments) {
+        try {
+            String material = actionType + "\n" + canonical(arguments);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(material.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+    private String canonical(JsonNode node) {
+        if (node == null || node.isNull()) return "null";
+        if (node.isArray()) {
+            List<String> values = new ArrayList<>();
+            node.forEach(value -> values.add(canonical(value)));
+            return "[" + String.join(",", values) + "]";
+        }
+        if (node.isObject()) {
+            List<String> names = new ArrayList<>();
+            node.fieldNames().forEachRemaining(names::add);
+            names.sort(String::compareTo);
+            List<String> fields = new ArrayList<>();
+            for (String name : names) fields.add(quote(name) + ":" + canonical(node.get(name)));
+            return "{" + String.join(",", fields) + "}";
+        }
+        return node.toString();
+    }
+    private String quote(String value) { try { return json.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
     private UUID tenant(Jwt jwt) { return UUID.fromString(jwt.getClaimAsString("tenant_id")); }
     private UUID user(Jwt jwt) { return UUID.fromString(jwt.getSubject()); }
     private OffsetDateTime now() { return OffsetDateTime.now(ZoneOffset.UTC); }
@@ -133,7 +181,8 @@ public class ActionApprovalController {
             @NotBlank @Size(max=16) String riskLevel, @NotBlank @Size(max=500) String description,
             @NotNull JsonNode arguments) {}
     public record DecisionRequest(@NotBlank @Size(max=16) String decision, @Size(max=500) String note) {}
+    public record ConsumeRequest(@NotBlank @Size(max=120) String actionType, @NotNull JsonNode arguments) {}
     public record ApprovalView(UUID id, UUID taskId, UUID deviceId, String actionType, String riskLevel,
             String description, JsonNode arguments, String status, OffsetDateTime expiresAt,
-            OffsetDateTime createdAt, OffsetDateTime decidedAt, String decisionNote) {}
+            OffsetDateTime createdAt, OffsetDateTime decidedAt, OffsetDateTime consumedAt, String decisionNote) {}
 }

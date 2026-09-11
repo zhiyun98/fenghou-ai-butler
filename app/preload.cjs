@@ -38,6 +38,7 @@ const api = {
   platformExecuteNextTask: () => ipcRenderer.invoke('platform:executeNextTask'),
   platformApprovals: (status, limit) => ipcRenderer.invoke('platform:approvals', status, limit),
   platformDecideApproval: (approvalId, decision, note) => ipcRenderer.invoke('platform:decideApproval', approvalId, decision, note),
+  platformToolCatalog: () => ipcRenderer.invoke('platform:toolCatalog'),
 
   /* ---------------- 账户 ----------------
    * 这是**本地账户**：没有服务器参与校验，账户数据就在本机。
