@@ -26,6 +26,16 @@ before(async () => {
       response.end(JSON.stringify({ code: 'OK', data: { status: 'RUNNING' } }))
       return
     }
+    if (request.url === '/api/v1/tasks/task-1/events' && request.method === 'POST') {
+      lastRequest = { url: request.url, lease: request.headers['x-task-lease'] }
+      response.end(JSON.stringify({ code: 'OK', data: { id: 'event-1' } }))
+      return
+    }
+    if (request.url === '/api/v1/tasks/task-1/events?limit=25' && request.method === 'GET') {
+      lastRequest = { url: request.url, authorization: request.headers.authorization }
+      response.end(JSON.stringify({ code: 'OK', data: [{ id: 'event-1', eventType: 'MODEL_STARTED' }] }))
+      return
+    }
     response.statusCode = 404
     response.end(JSON.stringify({ message: 'not found' }))
   })
@@ -72,5 +82,19 @@ test('renews a running task lease with the lease token', async () => {
   assert.deepEqual(lastRequest, {
     url: '/api/v1/tasks/task-1/lease/renew',
     lease: 'lease-token',
+  })
+})
+
+test('reports and reads task execution events', async () => {
+  const client = new FenghouServerClient({ baseUrl })
+  client.setAccessToken('access-token')
+  const reported = await client.reportTaskEvent('task-1', 'lease-token', 'MODEL_STARTED', '开始', null)
+  assert.equal(reported.data.id, 'event-1')
+  assert.deepEqual(lastRequest, { url: '/api/v1/tasks/task-1/events', lease: 'lease-token' })
+  const events = await client.taskEvents('task-1', 25)
+  assert.equal(events.data[0].eventType, 'MODEL_STARTED')
+  assert.deepEqual(lastRequest, {
+    url: '/api/v1/tasks/task-1/events?limit=25',
+    authorization: 'Bearer access-token',
   })
 })

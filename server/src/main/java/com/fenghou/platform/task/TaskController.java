@@ -74,6 +74,17 @@ public class TaskController {
         return ApiResponse.ok(getTask(tenant(jwt), taskId));
     }
 
+    @GetMapping("/{taskId}/events")
+    ApiResponse<List<TaskEventView>> events(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
+            @RequestParam(defaultValue="100") int limit) {
+        UUID tenant = tenant(jwt);
+        getTask(tenant, taskId);
+        return ApiResponse.ok(jdbc.query("SELECT * FROM task_execution_event WHERE tenant_id=? AND task_id=? ORDER BY occurred_at LIMIT ?",
+                (rs, row) -> new TaskEventView(rs.getObject("id", UUID.class), rs.getString("event_type"),
+                        rs.getString("summary"), decodeNullable(rs.getString("details_json")),
+                        rs.getObject("occurred_at", OffsetDateTime.class)), tenant, taskId, Math.max(1, Math.min(limit, 200))));
+    }
+
     @PostMapping("/{taskId}/cancel")
     @Transactional
     ApiResponse<TaskView> cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId) {
@@ -107,4 +118,5 @@ public class TaskController {
     public record TaskView(UUID id, UUID agentId, int agentVersion, UUID deviceId, String status, JsonNode input,
             JsonNode result, String errorCode, String idempotencyKey, OffsetDateTime createdAt,
             OffsetDateTime startedAt, OffsetDateTime completedAt) {}
+    public record TaskEventView(UUID id, String eventType, String summary, JsonNode details, OffsetDateTime occurredAt) {}
 }

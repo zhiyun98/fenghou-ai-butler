@@ -309,6 +309,7 @@ interface FenghouApi {
   platformPublishAgent: (agentId: string) => Promise<unknown>
   platformArchiveAgent: (agentId: string) => Promise<unknown>
   platformTasks: (limit?: number) => Promise<unknown>
+  platformTaskEvents: (taskId: string, limit?: number) => Promise<unknown>
   platformCreateTask: (payload: { agentId: string; deviceId: string; input: Record<string, unknown> }) => Promise<unknown>
   platformCancelTask: (taskId: string) => Promise<unknown>
   platformExecuteNextTask: () => Promise<unknown>

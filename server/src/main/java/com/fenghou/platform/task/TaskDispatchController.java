@@ -105,6 +105,26 @@ public class TaskDispatchController {
         return ApiResponse.ok(task);
     }
 
+    @PostMapping("/tasks/{taskId}/events")
+    @Transactional
+    ApiResponse<EventAccepted> event(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
+            @RequestHeader("X-Task-Lease") String lease, @Valid @RequestBody EventRequest request) {
+        UUID tenant = tenant(jwt);
+        String type = request.eventType().trim().toUpperCase();
+        if (!List.of("MODEL_STARTED", "TOOL_REQUESTED", "APPROVAL_WAITING", "APPROVAL_GRANTED",
+                "TOOL_SUCCEEDED", "TOOL_FAILED", "MODEL_COMPLETED").contains(type)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "TASK_EVENT_INVALID", "任务事件类型不受支持");
+        }
+        UUID device = jdbc.query("SELECT assigned_device_id FROM agent_task WHERE id=? AND tenant_id=? AND status='RUNNING' AND lease_token_hash=? AND lease_expires_at>?",
+                rs -> rs.next() ? rs.getObject(1, UUID.class) : null, taskId, tenant, hash(lease), now());
+        if (device == null) throw transitionError();
+        UUID eventId = UUID.randomUUID();
+        jdbc.update("INSERT INTO task_execution_event(id,tenant_id,task_id,device_id,event_type,summary,details_json,occurred_at) VALUES (?,?,?,?,?,?,?,?)",
+                eventId, tenant, taskId, device, type, request.summary().trim(),
+                request.details() == null ? null : encode(request.details()), now());
+        return ApiResponse.ok(new EventAccepted(eventId));
+    }
+
     @PostMapping("/tasks/{taskId}/fail")
     @Transactional
     ApiResponse<ExecutionTask> fail(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
@@ -157,6 +177,9 @@ public class TaskDispatchController {
     public record ClaimResult(boolean claimed, String leaseToken, ExecutionTask task) {}
     public record CompleteRequest(@NotNull JsonNode result) {}
     public record FailRequest(@NotBlank @Size(max=80) String errorCode, JsonNode result) {}
+    public record EventRequest(@NotBlank @Size(max=40) String eventType,
+            @NotBlank @Size(max=300) String summary, JsonNode details) {}
+    public record EventAccepted(UUID id) {}
     public record ExecutionTask(UUID id, UUID agentId, int agentVersion, UUID deviceId, String status, JsonNode input,
             String systemPrompt, JsonNode modelConfig, JsonNode toolGrants, JsonNode knowledgeBindings,
             JsonNode result, String errorCode, OffsetDateTime startedAt, OffsetDateTime completedAt) {}

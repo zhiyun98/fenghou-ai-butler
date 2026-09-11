@@ -33,6 +33,7 @@ const api = {
   platformPublishAgent: (agentId) => ipcRenderer.invoke('platform:publishAgent', agentId),
   platformArchiveAgent: (agentId) => ipcRenderer.invoke('platform:archiveAgent', agentId),
   platformTasks: (limit) => ipcRenderer.invoke('platform:tasks', limit),
+  platformTaskEvents: (taskId, limit) => ipcRenderer.invoke('platform:taskEvents', taskId, limit),
   platformCreateTask: (payload) => ipcRenderer.invoke('platform:createTask', payload),
   platformCancelTask: (taskId) => ipcRenderer.invoke('platform:cancelTask', taskId),
   platformExecuteNextTask: () => ipcRenderer.invoke('platform:executeNextTask'),

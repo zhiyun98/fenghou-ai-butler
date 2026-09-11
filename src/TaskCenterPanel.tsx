@@ -28,6 +28,7 @@ type Approval = {
   expiresAt: string
   createdAt: string
 }
+type TaskEvent = { id: string; eventType: string; summary: string; details?: unknown; occurredAt: string }
 
 const STATUS: Record<string, string> = {
   QUEUED: '待领取', DISPATCHED: '已派发', RUNNING: '执行中',
@@ -40,6 +41,8 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
   const [agents, setAgents] = useState<Agent[]>([])
   const [devices, setDevices] = useState<Device[]>([])
   const [approvals, setApprovals] = useState<Approval[]>([])
+  const [expandedTask, setExpandedTask] = useState('')
+  const [taskEvents, setTaskEvents] = useState<Record<string, TaskEvent[]>>({})
   const [agentId, setAgentId] = useState('')
   const [deviceId, setDeviceId] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -65,11 +68,32 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
     setDeviceId((current) => current || nextDevices[0]?.id || '')
   }
 
+  const toggleEvents = async (taskId: string) => {
+    if (!api) return
+    if (expandedTask === taskId) { setExpandedTask(''); return }
+    setExpandedTask(taskId)
+    try {
+      const result = await api.platformTaskEvents(taskId, 100) as Envelope<TaskEvent[]>
+      setTaskEvents((current) => ({ ...current, [taskId]: result.data || [] }))
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+
   useEffect(() => {
     void reload().catch((e) => setError(e instanceof Error ? e.message : String(e)))
     const timer = window.setInterval(() => void reload().catch(() => {}), 10_000)
     return () => window.clearInterval(timer)
   }, [])
+
+  useEffect(() => {
+    if (!api || !expandedTask) return
+    const refreshEvents = async () => {
+      const result = await api.platformTaskEvents(expandedTask, 100) as Envelope<TaskEvent[]>
+      setTaskEvents((current) => ({ ...current, [expandedTask]: result.data || [] }))
+    }
+    void refreshEvents().catch(() => {})
+    const timer = window.setInterval(() => void refreshEvents().catch(() => {}), 3_000)
+    return () => window.clearInterval(timer)
+  }, [api, expandedTask])
 
   const create = async () => {
     if (!api || !agentId || !deviceId || !prompt.trim() || busy) return
@@ -143,7 +167,12 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
         <p>{task.input?.prompt || '无任务说明'}</p>
         {task.result?.text && <div className="task-result">{task.result.text}</div>}
         {task.errorCode && <div className="task-error">{task.errorCode}：{task.result?.message || '执行失败'}</div>}
-        <div className="task-meta"><span>{new Date(task.createdAt).toLocaleString()}</span>{['QUEUED', 'DISPATCHED'].includes(task.status) && <button className="link-btn danger" onClick={() => void cancel(task)}>取消</button>}</div>
+        <div className="task-meta"><span>{new Date(task.createdAt).toLocaleString()}</span><span><button className="link-btn" onClick={() => void toggleEvents(task.id)}>{expandedTask === task.id ? '收起过程' : '执行过程'}</button>{['QUEUED', 'DISPATCHED'].includes(task.status) && <button className="link-btn danger" onClick={() => void cancel(task)}>取消</button>}</span></div>
+        {expandedTask === task.id && <div className="task-timeline">{(taskEvents[task.id] || []).length === 0
+          ? <div className="task-empty">暂无执行事件</div>
+          : (taskEvents[task.id] || []).map((event) => <div className="task-event" key={event.id}>
+            <i /><div><strong>{event.summary}</strong><span>{new Date(event.occurredAt).toLocaleTimeString()}</span></div>
+          </div>)}</div>}
       </div>)}</div>
     </section>
   </div>

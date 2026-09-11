@@ -983,7 +983,17 @@ function waitDelay(ms, signal) {
 
 async function executeTaskToolWithApproval({ registry, task, leaseToken, grants, name, args, signal }) {
   const tool = registry.get(name)
-  if (!tool.requiresApproval) return registry.execute(name, args, { grants })
+  await reportTaskEventSafe(task.id, leaseToken, 'TOOL_REQUESTED', `请求调用 ${name}`, { tool: name, risk: tool.risk })
+  if (!tool.requiresApproval) {
+    try {
+      const result = await registry.execute(name, args, { grants })
+      await reportTaskEventSafe(task.id, leaseToken, 'TOOL_SUCCEEDED', `${name} 执行成功`, { tool: name })
+      return result
+    } catch (error) {
+      await reportTaskEventSafe(task.id, leaseToken, 'TOOL_FAILED', `${name} 执行失败`, { tool: name, message: String(error && error.message || error) })
+      throw error
+    }
+  }
   const fingerprint = actionFingerprint(name, args)
   // 每次模型工具调用都是独立审批；同一任务可用相同参数合法执行多次。
   // 本次轮询始终复用该 key，既防重试重复建单，也不会复用上一次已消费审批。
@@ -991,6 +1001,7 @@ async function executeTaskToolWithApproval({ registry, task, leaseToken, grants,
   const deadline = Date.now() + APPROVAL_WAIT_MS
   let renewAt = Date.now() + 2 * 60 * 1000
   let approval
+  let waitingReported = false
   while (Date.now() < deadline) {
     if (Date.now() >= renewAt) {
       await platformClient.renewTaskLease(task.id, leaseToken)
@@ -1008,11 +1019,27 @@ async function executeTaskToolWithApproval({ registry, task, leaseToken, grants,
     if (approval.status === 'REJECTED') throw new Error(`用户已拒绝工具动作：${name}`)
     if (approval.status === 'EXPIRED') throw new Error(`工具动作审批已过期：${name}`)
     if (approval.status === 'CONSUMED') throw new Error(`工具动作审批已被消费：${name}`)
+    if (!waitingReported) {
+      await reportTaskEventSafe(task.id, leaseToken, 'APPROVAL_WAITING', `${name} 等待用户审批`, { tool: name, risk: tool.risk, approvalId: approval.id })
+      waitingReported = true
+    }
     await waitDelay(APPROVAL_POLL_MS, signal)
   }
   if (!approval || approval.status !== 'APPROVED') throw new Error(`等待工具审批超时：${name}`)
   await platformClient.consumeApproval(approval.id, name, args)
-  return registry.execute(name, args, { grants, approval: { fingerprint, consumed: true } })
+  await reportTaskEventSafe(task.id, leaseToken, 'APPROVAL_GRANTED', `${name} 已获批准`, { tool: name, approvalId: approval.id })
+  try {
+    const result = await registry.execute(name, args, { grants, approval: { fingerprint, consumed: true } })
+    await reportTaskEventSafe(task.id, leaseToken, 'TOOL_SUCCEEDED', `${name} 执行成功`, { tool: name })
+    return result
+  } catch (error) {
+    await reportTaskEventSafe(task.id, leaseToken, 'TOOL_FAILED', `${name} 执行失败`, { tool: name, message: String(error && error.message || error) })
+    throw error
+  }
+}
+
+async function reportTaskEventSafe(taskId, leaseToken, eventType, summary, details) {
+  await platformClient.reportTaskEvent(taskId, leaseToken, eventType, summary, details).catch(() => {})
 }
 
 /** Node 的文件操作会跟随符号链接 / Windows Junction，因此仅做 path.relative
@@ -2259,6 +2286,8 @@ ipcMain.handle('platform:archiveAgent', async (_event, agentId) => withPlatformS
   platformClient.archiveAgent(String(agentId || ''))))
 ipcMain.handle('platform:tasks', async (_event, limit) =>
   withPlatformSession(() => platformClient.tasks(Math.min(Math.max(Number(limit) || 50, 1), 100))))
+ipcMain.handle('platform:taskEvents', async (_event, taskId, limit) => withPlatformSession(() =>
+  platformClient.taskEvents(String(taskId || ''), Math.min(Math.max(Number(limit) || 100, 1), 200))))
 ipcMain.handle('platform:createTask', async (_event, payload) => withPlatformSession(async () => {
   const p = payload || {}
   if (!p.agentId || !p.input || typeof p.input !== 'object') throw new Error('任务参数不完整')
@@ -2288,6 +2317,7 @@ ipcMain.handle('platform:executeNextTask', async () => withPlatformSession(async
   // 模型请求通常只允许 2 分钟，但高风险工具需要给用户留出审批时间。
   const timer = setTimeout(() => controller.abort(), APPROVAL_WAIT_MS + REQUEST_TIMEOUT_MS)
   try {
+    await reportTaskEventSafe(task.id, leaseToken, 'MODEL_STARTED', '智能体开始处理任务', null)
     const rawInput = task.input || {}
     const prompt = typeof rawInput.prompt === 'string' ? rawInput.prompt : JSON.stringify(rawInput)
     const messages = []
@@ -2301,6 +2331,7 @@ ipcMain.handle('platform:executeNextTask', async () => withPlatformSession(async
       messages, signal: controller.signal, tools, maxToolRounds: 5,
       executeTool: (name, args) => executeTaskToolWithApproval({ registry, task, leaseToken, grants, name, args, signal: controller.signal }),
     })
+    await reportTaskEventSafe(task.id, leaseToken, 'MODEL_COMPLETED', '智能体已生成最终结果', null)
     const completed = await platformClient.completeTask(task.id, leaseToken, { text })
     return { ok: true, claimed: true, task: completed.data }
   } catch (error) {

@@ -101,6 +101,9 @@ class FenghouServerClient {
   publishAgent(agentId) { return this.post(`/api/v1/agents/${encodeURIComponent(agentId)}/publish`, {}) }
   archiveAgent(agentId) { return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }) }
   tasks(limit = 50) { return this.request(`/api/v1/tasks?limit=${encodeURIComponent(limit)}`) }
+  taskEvents(taskId, limit = 100) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/events?limit=${encodeURIComponent(limit)}`)
+  }
   createTask(payload, idempotencyKey) {
     return this.request('/api/v1/tasks', {
       method: 'POST',
@@ -118,6 +121,12 @@ class FenghouServerClient {
   renewTaskLease(taskId, leaseToken) {
     return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/lease/renew`, {
       method: 'POST', headers: { 'x-task-lease': leaseToken },
+    })
+  }
+  reportTaskEvent(taskId, leaseToken, eventType, summary, details) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/events`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-task-lease': leaseToken },
+      body: JSON.stringify({ eventType, summary, details }),
     })
   }
   completeTask(taskId, leaseToken, result) {

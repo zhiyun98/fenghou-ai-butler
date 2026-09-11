@@ -1,6 +1,7 @@
 package com.fenghou.platform.task;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -54,6 +55,17 @@ class TaskDispatchFlowTest {
         mockMvc.perform(post("/api/v1/tasks/" + task + "/lease/renew").header("Authorization", "Bearer " + token)
                         .header("X-Task-Lease", lease))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("RUNNING"));
+        mockMvc.perform(post("/api/v1/tasks/" + task + "/events").header("Authorization", "Bearer " + token)
+                        .header("X-Task-Lease", lease).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"eventType\":\"TOOL_REQUESTED\",\"summary\":\"请求读取文件\",\"details\":{\"tool\":\"workspace.read\"}}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").isNotEmpty());
+        mockMvc.perform(post("/api/v1/tasks/" + task + "/events").header("Authorization", "Bearer " + token)
+                        .header("X-Task-Lease", "wrong").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"eventType\":\"MODEL_COMPLETED\",\"summary\":\"伪造完成\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TASK_LEASE_INVALID"));
+        mockMvc.perform(get("/api/v1/tasks/" + task + "/events").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].eventType").value("TOOL_REQUESTED"))
+                .andExpect(jsonPath("$.data[0].details.tool").value("workspace.read"));
         mockMvc.perform(post("/api/v1/tasks/" + task + "/complete").header("Authorization", "Bearer " + token)
                         .header("X-Task-Lease", lease).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"result\":{\"answer\":\"done\"}}"))
