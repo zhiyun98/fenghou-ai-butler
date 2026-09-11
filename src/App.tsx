@@ -5,6 +5,7 @@ import type { ChannelStatus } from './ChannelPanel'
 import { AuthScreen } from './AuthScreen'
 import type { AuthStatus, AuthResult, AuthUser } from './AuthScreen'
 import { UserDock } from './UserDock'
+import { PlatformPanel } from './PlatformPanel'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, groupByDay } from './time'
@@ -289,6 +290,11 @@ interface FenghouApi {
   platformMe: () => Promise<unknown>
   platformRegisterDevice: (p: { name: string; publicKey?: string }) => Promise<unknown>
   platformDevices: () => Promise<unknown>
+  platformMembers: () => Promise<unknown>
+  platformCreateInvitation: (role: 'ADMIN' | 'MEMBER') => Promise<unknown>
+  platformAcceptInvitation: (code: string) => Promise<unknown>
+  platformSwitchTenant: (tenantId: string) => Promise<unknown>
+  platformAuditEvents: (limit?: number, offset?: number) => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -626,6 +632,7 @@ export default function App() {
 
   // 远控通道
   const [channelOpen, setChannelOpen] = useState(false)
+  const [platformOpen, setPlatformOpen] = useState(false)
   const [chStatus, setChStatus] = useState<ChannelStatus | null>(null)
 
   // 受控写入
@@ -1827,6 +1834,7 @@ export default function App() {
           onThemeChange={setThemeMode}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenChannel={() => setChannelOpen(true)}
+          onOpenPlatform={() => setPlatformOpen(true)}
           onLogout={() => void doLogout()}
           onNotice={setNotice}
           onAuthChange={setAuth}
@@ -2126,6 +2134,7 @@ export default function App() {
       {channelOpen && chStatus && (
         <ChannelPanel status={chStatus} onStatus={setChStatus} onClose={() => setChannelOpen(false)} />
       )}
+      {platformOpen && !auth.localOnly && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
     </div>
   )
 }

@@ -34,6 +34,7 @@ export function UserDock({
   onThemeChange,
   onOpenSettings,
   onOpenChannel,
+  onOpenPlatform,
   onLogout,
   onNotice,
   onAuthChange,
@@ -48,6 +49,7 @@ export function UserDock({
   onThemeChange: (m: ThemeMode) => void
   onOpenSettings: () => void
   onOpenChannel: () => void
+  onOpenPlatform: () => void
   onLogout: () => void
   onNotice: (msg: string) => void
   onAuthChange: (s: AuthStatus) => void
@@ -157,6 +159,10 @@ export function UserDock({
                   {channelOn ? '已开启' : '未开启'}
                 </span>
               </button>
+              {!localOnly && <button className="dock-item" onClick={() => { setOpen(false); onOpenPlatform() }}>
+                <IconMonitor size={16} />
+                平台管理
+              </button>}
               <button
                 className="dock-item"
                 onClick={() => {

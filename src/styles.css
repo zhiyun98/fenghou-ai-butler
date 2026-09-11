@@ -2084,3 +2084,10 @@ body,
     transition-duration: 0.01ms !important;
   }
 }
+.platform-panel { width: min(680px, calc(100vw - 32px)); max-height: min(760px, calc(100vh - 32px)); overflow: auto; }
+.platform-panel h3 { margin: 20px 0 8px; font-size: 13px; }
+.platform-actions { display: flex; gap: 8px; margin: 4px 0 12px; }
+.platform-list { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.platform-row { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.platform-row:last-child { border-bottom: 0; }
+.platform-row small { color: var(--text-muted); }

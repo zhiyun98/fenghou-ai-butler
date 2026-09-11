@@ -2078,6 +2078,18 @@ ipcMain.handle('platform:me', async () => withPlatformSession(() => platformClie
 ipcMain.handle('platform:registerDevice', async (_event, payload) =>
   withPlatformSession(() => platformClient.registerDevice(payload || {})))
 ipcMain.handle('platform:devices', async () => withPlatformSession(() => platformClient.devices()))
+ipcMain.handle('platform:members', async () => withPlatformSession(() => platformClient.members()))
+ipcMain.handle('platform:createInvitation', async (_event, role) =>
+  withPlatformSession(() => platformClient.createInvitation(role === 'ADMIN' ? 'ADMIN' : 'MEMBER')))
+ipcMain.handle('platform:acceptInvitation', async (_event, code) =>
+  withPlatformSession(() => platformClient.acceptInvitation(String(code || '').trim())))
+ipcMain.handle('platform:switchTenant', async (_event, tenantId) => withPlatformSession(async () => {
+  const result = await platformClient.switchTenant(String(tenantId || ''))
+  savePlatformSession(result.data)
+  return { ok: true, user: result.data.user, tenant: result.data.tenant }
+}))
+ipcMain.handle('platform:auditEvents', async (_event, limit, offset) =>
+  withPlatformSession(() => platformClient.auditEvents(Math.min(Math.max(Number(limit) || 50, 1), 100), Math.max(Number(offset) || 0, 0))))
 
 ipcMain.handle('workspace:pick', async () => {
   requireUser()

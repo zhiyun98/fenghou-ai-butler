@@ -69,6 +69,13 @@ class FenghouServerClient {
   registerDevice(payload) { return this.post('/api/v1/devices', payload) }
   heartbeatDevice(deviceId) { return this.post(`/api/v1/devices/${encodeURIComponent(deviceId)}/heartbeat`, {}) }
   devices() { return this.request('/api/v1/devices') }
+  members() { return this.request('/api/v1/tenant/members') }
+  createInvitation(role) { return this.post('/api/v1/tenant/invitations', { role }) }
+  acceptInvitation(code) { return this.post('/api/v1/tenant/invitations/accept', { code }) }
+  switchTenant(tenantId) { return this.post('/api/v1/auth/switch-tenant', { tenantId }) }
+  auditEvents(limit = 50, offset = 0) {
+    return this.request(`/api/v1/audit-events?limit=${encodeURIComponent(limit)}&offset=${encodeURIComponent(offset)}`)
+  }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }
