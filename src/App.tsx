@@ -664,6 +664,7 @@ export default function App() {
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [confirmBatchDel, setConfirmBatchDel] = useState(false)
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
 
   // 本地资料
   const [wsRoot, setWsRoot] = useState<string | null>(null)
@@ -1012,6 +1013,26 @@ export default function App() {
     target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     target.classList.remove('anchor-flash')
     requestAnimationFrame(() => target.classList.add('anchor-flash'))
+  }
+
+  const copyMessage = async (messageId: string, content: string) => {
+    if (!content.trim()) return
+    try {
+      await navigator.clipboard.writeText(content)
+    } catch {
+      // Electron/browser preview fallback for environments without Clipboard API.
+      const area = document.createElement('textarea')
+      area.value = content
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      document.execCommand('copy')
+      area.remove()
+    }
+    setCopiedMessageId(messageId)
+    window.setTimeout(() => setCopiedMessageId((current) => (current === messageId ? null : current)), 1600)
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2188,6 +2209,17 @@ export default function App() {
                         onClick={() => jumpToInstruction(instruction.id)}
                       >
                         {m.role === 'user' ? '#' : '↑ 指令'}
+                      </button>
+                    )}
+                    {m.role === 'assistant' && display.content && !m.streaming && (
+                      <button
+                        className="message-copy"
+                        type="button"
+                        title="复制回复"
+                        aria-label="复制回复"
+                        onClick={() => void copyMessage(m.id, display.content)}
+                      >
+                        {copiedMessageId === m.id ? '已复制' : '复制'}
                       </button>
                     )}
                   </div>
