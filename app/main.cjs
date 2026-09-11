@@ -61,6 +61,7 @@ const isSmokeTest = process.argv.includes('--smoke-test')
 const platformClient = new FenghouServerClient({
   baseUrl: process.env.FENGHOU_SERVER_URL || DEFAULT_SERVER_URL,
 })
+let platformHeartbeatTimer = null
 
 // 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
 if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
@@ -338,7 +339,7 @@ async function activateUser(user) {
   remotePipeline = null
   fallbackToken = null
 
-  currentUser = { id: user.id, name: user.name }
+  currentUser = { id: user.id, name: user.name, mode: user.mode || 'local' }
 
   conversations.useDir(path.join(userDir(), 'conversations'))
 
@@ -351,6 +352,16 @@ async function activateUser(user) {
 
 /** 启动时按「记住我」恢复登录态。放在 whenReady 里调用，确保各模块已就绪 */
 async function restoreSessionNow() {
+  const platformSession = loadPlatformSession()
+  if (platformSession && platformSession.user) {
+    await activateUser({
+      id: String(platformSession.user.id),
+      name: String(platformSession.user.displayName || platformSession.user.username),
+      mode: 'platform',
+    })
+    startPlatformHeartbeat()
+    return currentUser
+  }
   const s = readSession()
   if (!s) return null
   const acc = accounts.list().find((a) => a.id === s.userId)
@@ -2005,6 +2016,33 @@ function loadPlatformSession() {
   }
 }
 
+const platformDeviceFile = () => path.join(USER_ROOT(), 'platform-device.json')
+
+async function ensurePlatformDevice() {
+  let deviceId = ''
+  try { deviceId = String(JSON.parse(fs.readFileSync(platformDeviceFile(), 'utf8')).id || '') } catch { /* first enrollment */ }
+  if (deviceId) {
+    try {
+      await platformClient.heartbeatDevice(deviceId)
+      return deviceId
+    } catch { /* device was removed server-side; enroll again */ }
+  }
+  const result = await platformClient.registerDevice({ name: os.hostname() || 'Fenghou Desktop' })
+  deviceId = String(result.data.id)
+  fs.writeFileSync(platformDeviceFile(), JSON.stringify({ id: deviceId }), 'utf8')
+  return deviceId
+}
+
+function startPlatformHeartbeat() {
+  if (platformHeartbeatTimer) clearInterval(platformHeartbeatTimer)
+  platformHeartbeatTimer = setInterval(() => {
+    if (!currentUser || currentUser.mode !== 'platform') return
+    withPlatformSession(() => ensurePlatformDevice()).catch((error) =>
+      console.warn('[平台] 设备心跳失败：', error && error.message))
+  }, 60_000)
+  platformHeartbeatTimer.unref?.()
+}
+
 async function withPlatformSession(operation) {
   const session = loadPlatformSession()
   if (!session) throw new Error('尚未登录风候平台')
@@ -2020,11 +2058,21 @@ async function withPlatformSession(operation) {
 
 ipcMain.handle('platform:register', async (_event, payload) => {
   const result = await platformClient.register(payload || {})
-  return { ok: true, ...savePlatformSession(result.data) }
+  const identity = savePlatformSession(result.data)
+  await activateUser({ id: String(identity.user.id), name: identity.user.displayName, mode: 'platform' })
+  await ensurePlatformDevice()
+  startPlatformHeartbeat()
+  clearSession()
+  return { ok: true, ...identity, status: authStatusNow() }
 })
 ipcMain.handle('platform:login', async (_event, payload) => {
   const result = await platformClient.login(payload || {})
-  return { ok: true, ...savePlatformSession(result.data) }
+  const identity = savePlatformSession(result.data)
+  await activateUser({ id: String(identity.user.id), name: identity.user.displayName, mode: 'platform' })
+  await ensurePlatformDevice()
+  startPlatformHeartbeat()
+  clearSession()
+  return { ok: true, ...identity, status: authStatusNow() }
 })
 ipcMain.handle('platform:me', async () => withPlatformSession(() => platformClient.me()))
 ipcMain.handle('platform:registerDevice', async (_event, payload) =>
@@ -2473,7 +2521,7 @@ ipcMain.handle('auth:status', () => {
     // 这是本地应用 —— 账户文件本来就摆在本机，回传名字不额外泄漏什么。
     accounts: accounts.list().map((a) => ({ id: a.id, name: a.name })),
     // 如实告知账户性质，界面必须显示，不要让用户误以为是联网账号
-    localOnly: true,
+    localOnly: !u || u.mode !== 'platform',
     dataDir: USER_ROOT(),
   }
 })
@@ -2508,6 +2556,7 @@ ipcMain.handle('auth:login', async (_e, payload) => {
 
 ipcMain.handle('auth:logout', async () => {
   // 退出前把所有「跟随用户的能力」关掉，否则登出后通道还在监听
+  const wasPlatform = currentUser && currentUser.mode === 'platform'
   await stopLocalChannel()
   currentUser = null
   conversations.useDir(null)
@@ -2517,6 +2566,14 @@ ipcMain.handle('auth:logout', async () => {
   if (remotePipeline) remotePipeline.reset()
   remotePipeline = null
   fallbackToken = null
+  if (wasPlatform) {
+    if (platformHeartbeatTimer) clearInterval(platformHeartbeatTimer)
+    platformHeartbeatTimer = null
+    const session = loadPlatformSession()
+    if (session) platformClient.logout(session.refreshToken).catch(() => {})
+    try { fs.unlinkSync(platformSessionFile()) } catch { /* already absent */ }
+    platformClient.setAccessToken('')
+  }
   clearSession()
   return { ok: true, status: authStatusNow() }
 })
@@ -2524,6 +2581,7 @@ ipcMain.handle('auth:logout', async () => {
 ipcMain.handle('auth:changePassword', (_e, payload) => {
   const p = payload || {}
   const u = requireUser()
+  if (u.mode === 'platform') return { ok: false, message: '平台账户修改密码功能将在账户中心开放' }
   return accounts.changePassword(u.id, p.oldPassword, p.newPassword)
 })
 
@@ -2534,7 +2592,7 @@ function authStatusNow() {
     user: u ? { id: u.id, name: u.name } : null,
     hasAnyAccount: accounts.hasAny(),
     accounts: accounts.list().map((a) => ({ id: a.id, name: a.name })),
-    localOnly: true,
+    localOnly: !u || u.mode !== 'platform',
     dataDir: USER_ROOT(),
   }
 }

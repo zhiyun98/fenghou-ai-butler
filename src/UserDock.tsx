@@ -26,6 +26,7 @@ import {
 
 export function UserDock({
   user,
+  localOnly,
   modelLine,
   keyState,
   channelOn,
@@ -38,6 +39,7 @@ export function UserDock({
   onAuthChange,
 }: {
   user: AuthUser
+  localOnly: boolean
   /** 例如「DeepSeek · deepseek-chat」 */
   modelLine: string
   keyState: 'ok' | 'warn' | 'local'
@@ -132,7 +134,7 @@ export function UserDock({
                 </span>
               </div>
 
-              <button
+              {localOnly && <button
                 className="dock-item"
                 onClick={() => {
                   setOpen(false)
@@ -141,7 +143,7 @@ export function UserDock({
               >
                 <IconSliders size={16} />
                 设置
-              </button>
+              </button>}
               <button
                 className="dock-item"
                 onClick={() => {
@@ -253,7 +255,7 @@ export function UserDock({
         <span className="dock-avatar">{initial}</span>
         <span className="dock-meta">
           <span className="dock-name">{user.name}</span>
-          <span className="dock-sub">本机账户</span>
+          <span className="dock-sub">{localOnly ? '本机账户' : '平台账户'}</span>
         </span>
         <span className="dock-caret">
           <IconChevronDown

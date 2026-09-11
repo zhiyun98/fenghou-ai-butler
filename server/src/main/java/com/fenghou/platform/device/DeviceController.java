@@ -5,6 +5,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
@@ -14,6 +15,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,8 +30,7 @@ public class DeviceController {
     ApiResponse<List<DeviceView>> list(@AuthenticationPrincipal Jwt jwt) {
         UUID tenant = UUID.fromString(jwt.getClaimAsString("tenant_id"));
         return ApiResponse.ok(jdbc.query("SELECT id,name,status,last_seen_at,created_at FROM device WHERE tenant_id=? ORDER BY created_at DESC",
-                (rs, row) -> new DeviceView(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("status"),
-                        rs.getObject("last_seen_at", OffsetDateTime.class), rs.getObject("created_at", OffsetDateTime.class)), tenant));
+                (rs, row) -> deviceView(rs), tenant));
     }
 
     @PostMapping
@@ -44,6 +45,26 @@ public class DeviceController {
         jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,device_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(), tenant, "USER", user.toString(), id, "DEVICE_REGISTER", "DEVICE", id.toString(), "SUCCESS", now);
         return ApiResponse.ok(new DeviceView(id, request.name().trim(), "ONLINE", now, now));
+    }
+
+    @PostMapping("/{deviceId}/heartbeat")
+    ApiResponse<DeviceView> heartbeat(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID deviceId) {
+        UUID tenant = UUID.fromString(jwt.getClaimAsString("tenant_id"));
+        UUID user = UUID.fromString(jwt.getSubject());
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        int updated = jdbc.update("UPDATE device SET status='ONLINE',last_seen_at=?,updated_at=? WHERE id=? AND tenant_id=? AND owner_user_id=?",
+                now, now, deviceId, tenant, user);
+        if (updated == 0) throw new com.fenghou.platform.common.ApiException(
+                org.springframework.http.HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "设备不存在");
+        return ApiResponse.ok(jdbc.queryForObject("SELECT id,name,status,last_seen_at,created_at FROM device WHERE id=? AND tenant_id=?",
+                (rs, row) -> deviceView(rs), deviceId, tenant));
+    }
+
+    private DeviceView deviceView(java.sql.ResultSet rs) throws java.sql.SQLException {
+        OffsetDateTime lastSeen = rs.getObject("last_seen_at", OffsetDateTime.class);
+        String status = lastSeen != null && lastSeen.toInstant().isAfter(Instant.now().minusSeconds(120)) ? "ONLINE" : "OFFLINE";
+        return new DeviceView(rs.getObject("id", UUID.class), rs.getString("name"), status,
+                lastSeen, rs.getObject("created_at", OffsetDateTime.class));
     }
 
     public record RegisterDevice(@NotBlank @Size(max = 120) String name, @Size(max = 8000) String publicKey) {}

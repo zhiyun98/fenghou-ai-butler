@@ -1,12 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { IconInfo, IconLogIn, IconUserPlus } from './icons'
 
 /* ============================================================
  * 登录 / 注册
  *
- * ⚠️ 界面必须如实说明这是**本地账户**：没有服务器参与校验，
- *    账户数据就在这台机器上。它解决的是「多个使用者之间不串数据」，
- *    不是「挡住攻击者」。把它写清楚，比让用户误以为是联网账号更负责。
+ * 平台可用时默认使用联网账户；服务不可达时仍允许进入离线本机模式。
  * ============================================================ */
 
 export interface AuthUser {
@@ -46,10 +44,23 @@ export function AuthScreen({
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [remember, setRemember] = useState(true)
+  const [accountKind, setAccountKind] = useState<'platform' | 'local'>('local')
+  const [platformAvailable, setPlatformAvailable] = useState(false)
+  const [displayName, setDisplayName] = useState('')
+  const [tenantName, setTenantName] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
   const api = window.fenghou
+
+  useEffect(() => {
+    api?.platformHealth().then((result) => {
+      if (result.ok) {
+        setPlatformAvailable(true)
+        setAccountKind('platform')
+      }
+    }).catch(() => {})
+  }, [api])
 
   const submit = async () => {
     if (!api || busy) return
@@ -64,8 +75,16 @@ export function AuthScreen({
 
     setBusy(true)
     try {
-      const r: AuthResult =
-        mode === 'register'
+      const r: AuthResult = accountKind === 'platform'
+        ? mode === 'register'
+          ? await api.platformRegister({
+              username: name,
+              password,
+              displayName: displayName || name,
+              tenantName: tenantName || `${displayName || name}的空间`,
+            })
+          : await api.platformLogin({ username: name, password })
+        : mode === 'register'
           ? await api.register({ name, password, remember })
           : await api.login({ name, password, remember })
 
@@ -98,7 +117,19 @@ export function AuthScreen({
           </div>
         </div>
 
-        {status.accounts.length > 0 && (
+        <div className="auth-tabs">
+          <button className={`auth-tab ${accountKind === 'platform' ? 'active' : ''}`}
+            disabled={!platformAvailable}
+            onClick={() => setAccountKind('platform')}>
+            平台账户
+          </button>
+          <button className={`auth-tab ${accountKind === 'local' ? 'active' : ''}`}
+            onClick={() => setAccountKind('local')}>
+            离线本机
+          </button>
+        </div>
+
+        {(status.accounts.length > 0 || accountKind === 'platform') && (
           <div className="auth-tabs">
             <button
               className={`auth-tab ${mode === 'login' ? 'active' : ''}`}
@@ -123,7 +154,7 @@ export function AuthScreen({
           </div>
         )}
 
-        {isFirstEver && (
+        {isFirstEver && accountKind === 'local' && (
           <div className="auth-hint-strong">
             这是第一次使用，先创建一个本机账户。
           </div>
@@ -141,6 +172,19 @@ export function AuthScreen({
               spellCheck={false}
             />
           </label>
+
+          {mode === 'register' && accountKind === 'platform' && (
+            <>
+              <label className="field">
+                <span className="field-label">显示名称</span>
+                <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="你的称呼" />
+              </label>
+              <label className="field">
+                <span className="field-label">团队或空间名称</span>
+                <input value={tenantName} onChange={(e) => setTenantName(e.target.value)} placeholder="例如：我的工作室" />
+              </label>
+            </>
+          )}
 
           <label className="field">
             <span className="field-label">密码</span>
@@ -167,7 +211,7 @@ export function AuthScreen({
             </label>
           )}
 
-          {status.accounts.length > 1 && mode === 'login' && (
+          {accountKind === 'local' && status.accounts.length > 1 && mode === 'login' && (
             <div className="auth-accounts">
               <span className="field-label">本机已有账户</span>
               <div className="auth-account-row">
@@ -184,14 +228,14 @@ export function AuthScreen({
             </div>
           )}
 
-          <label className="auth-remember">
+          {accountKind === 'local' && <label className="auth-remember">
             <input
               type="checkbox"
               checked={remember}
               onChange={(e) => setRemember(e.target.checked)}
             />
             <span>记住我（下次打开直接进入）</span>
-          </label>
+          </label>}
 
           {err && <div className="test-result err">{err}</div>}
 
@@ -210,12 +254,11 @@ export function AuthScreen({
             <IconInfo size={14} />
           </span>
           <div className="auth-note-body">
-          <strong>这是本机账户，不是联网账号。</strong>
-          账户与密码只保存在这台电脑上，没有服务器参与校验。它的作用是让不同的使用者
-          各自拥有独立的会话、设置与密钥；它<strong>不提供</strong>对攻击者的防护 ——
-          任何能登录该操作系统账户的人都能读到这些文件。
-          <br />
-          密码只以加盐哈希形式保存，明文不会被写入磁盘。
+          {accountKind === 'platform' ? (
+            <>平台账户可跨设备管理身份、租户和执行节点；登录令牌由系统安全存储加密保存。</>
+          ) : (
+            <><strong>离线本机账户不会同步。</strong>账户数据只保存在这台电脑上，仅用于本地数据隔离。</>
+          )}
           </div>
         </div>
       </div>

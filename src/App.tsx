@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { ChannelPanel } from './ChannelPanel'
 import type { ChannelStatus } from './ChannelPanel'
 import { AuthScreen } from './AuthScreen'
-import type { AuthStatus, AuthResult } from './AuthScreen'
+import type { AuthStatus, AuthResult, AuthUser } from './AuthScreen'
 import { UserDock } from './UserDock'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -282,9 +282,9 @@ interface FenghouApi {
   }>
   platformRegister: (p: {
     username: string; password: string; displayName: string; tenantName: string
-  }) => Promise<{ ok: boolean; user: unknown; tenant: unknown }>
+  }) => Promise<{ ok: boolean; user: AuthUser; tenant: unknown; status: AuthStatus }>
   platformLogin: (p: { username: string; password: string }) => Promise<{
-    ok: boolean; user: unknown; tenant: unknown
+    ok: boolean; user: AuthUser; tenant: unknown; status: AuthStatus
   }>
   platformMe: () => Promise<unknown>
   platformRegisterDevice: (p: { name: string; publicKey?: string }) => Promise<unknown>
@@ -1805,6 +1805,7 @@ export default function App() {
 
         <UserDock
           user={auth.user as { id: string; name: string }}
+          localOnly={auth.localOnly}
           modelLine={
             settings
               ? (settings.presets[settings.provider]?.label ?? settings.provider) +

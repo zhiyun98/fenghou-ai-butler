@@ -75,6 +75,24 @@ paths:
       responses:
         "200":
           description: 登记成功
+  /api/v1/devices/{deviceId}/heartbeat:
+    post:
+      operationId: heartbeatDevice
+      summary: 更新当前用户所属执行节点的在线时间
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: 心跳成功
+        "404":
+          description: 设备不存在或不属于当前主体
 components:
   securitySchemes:
     bearerAuth:

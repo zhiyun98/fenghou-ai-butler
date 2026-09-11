@@ -67,6 +67,7 @@ class FenghouServerClient {
   logout(refreshToken) { return this.post('/api/v1/auth/logout', { refreshToken }) }
   me() { return this.request('/api/v1/me') }
   registerDevice(payload) { return this.post('/api/v1/devices', payload) }
+  heartbeatDevice(deviceId) { return this.post(`/api/v1/devices/${encodeURIComponent(deviceId)}/heartbeat`, {}) }
   devices() { return this.request('/api/v1/devices') }
 }
 

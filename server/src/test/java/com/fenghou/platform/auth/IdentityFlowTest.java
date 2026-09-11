@@ -32,9 +32,14 @@ class IdentityFlowTest {
 
         mockMvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + access))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.role").value("OWNER"));
-        mockMvc.perform(post("/api/v1/devices").header("Authorization", "Bearer " + access)
+        String deviceBody = mockMvc.perform(post("/api/v1/devices").header("Authorization", "Bearer " + access)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Office PC\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ONLINE"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ONLINE"))
+                .andReturn().getResponse().getContentAsString();
+        String deviceId = json.readTree(deviceBody).get("data").get("id").asText();
+        mockMvc.perform(post("/api/v1/devices/" + deviceId + "/heartbeat")
+                        .header("Authorization", "Bearer " + access).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(deviceId));
         mockMvc.perform(get("/api/v1/devices").header("Authorization", "Bearer " + access))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1));
 
