@@ -2120,6 +2120,10 @@ ipcMain.handle('platform:createTask', async (_event, payload) => withPlatformSes
 }))
 ipcMain.handle('platform:cancelTask', async (_event, taskId) =>
   withPlatformSession(() => platformClient.cancelTask(String(taskId || ''))))
+ipcMain.handle('platform:approvals', async (_event, status, limit) => withPlatformSession(() =>
+  platformClient.approvals(String(status || 'PENDING'), Math.min(Math.max(Number(limit) || 50, 1), 100))))
+ipcMain.handle('platform:decideApproval', async (_event, approvalId, decision, note) => withPlatformSession(() =>
+  platformClient.decideApproval(String(approvalId || ''), decision === 'APPROVE' ? 'APPROVE' : 'REJECT', String(note || ''))))
 
 /** 用户明确点击后才执行；审批状态机完成前，云端任务禁止调用本机工具。 */
 ipcMain.handle('platform:executeNextTask', async () => withPlatformSession(async () => {

@@ -16,6 +16,18 @@ type Task = {
   startedAt?: string
   completedAt?: string
 }
+type Approval = {
+  id: string
+  taskId: string
+  deviceId: string
+  actionType: string
+  riskLevel: 'MEDIUM' | 'HIGH' | 'CRITICAL'
+  description: string
+  arguments: unknown
+  status: string
+  expiresAt: string
+  createdAt: string
+}
 
 const STATUS: Record<string, string> = {
   QUEUED: '待领取', DISPATCHED: '已派发', RUNNING: '执行中',
@@ -27,6 +39,7 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
   const [devices, setDevices] = useState<Device[]>([])
+  const [approvals, setApprovals] = useState<Approval[]>([])
   const [agentId, setAgentId] = useState('')
   const [deviceId, setDeviceId] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -38,14 +51,15 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
 
   const reload = async () => {
     if (!api) return
-    const [taskResult, agentResult, deviceResult] = await Promise.all([
-      api.platformTasks(100), api.platformAgents(), api.platformDevices(),
-    ]) as [Envelope<Task[]>, Envelope<Agent[]>, Envelope<Device[]>]
+    const [taskResult, agentResult, deviceResult, approvalResult] = await Promise.all([
+      api.platformTasks(100), api.platformAgents(), api.platformDevices(), api.platformApprovals('PENDING', 50),
+    ]) as [Envelope<Task[]>, Envelope<Agent[]>, Envelope<Device[]>, Envelope<Approval[]>]
     const nextAgents = (agentResult.data || []).filter((a) => a.status === 'PUBLISHED')
     const nextDevices = (deviceResult.data || []).filter((d) => d.status !== 'REVOKED')
     setTasks(taskResult.data || [])
     setAgents(nextAgents)
     setDevices(nextDevices)
+    setApprovals(approvalResult.data || [])
     setAgentId((current) => current || nextAgents[0]?.id || '')
     setDeviceId((current) => current || nextDevices[0]?.id || '')
   }
@@ -83,6 +97,18 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
 
+  const decide = async (approval: Approval, decision: 'APPROVE' | 'REJECT') => {
+    if (!api || busy) return
+    const verb = decision === 'APPROVE' ? '批准' : '拒绝'
+    if (!window.confirm(`确认${verb}“${approval.description}”？\n风险等级：${approval.riskLevel}`)) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await api.platformDecideApproval(approval.id, decision, `由桌面执行中心${verb}`)
+      setNotice(`动作申请已${verb}。`); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
   return <div className="overlay" onClick={onClose}>
     <section className="panel platform-panel task-center-panel" onClick={(e) => e.stopPropagation()}>
       <div className="panel-head"><div><h2>执行中心</h2><p>创建任务、在本机确认执行并查看云端结果</p></div><button className="icon-btn" onClick={onClose}>×</button></div>
@@ -103,6 +129,14 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
       <p className="task-safety">当前云端任务只允许模型推理，不会自动读取文件、写入磁盘或执行命令。</p>
       {notice && <div className="test-result ok">{notice}</div>}
       {error && <div className="test-result err">{error}</div>}
+      <h3>待审批动作 <small>（{approvals.length}）</small></h3>
+      <div className="platform-list approval-list">{approvals.length === 0 ? <div className="task-empty">暂无待审批动作</div> : approvals.map((approval) => <div className="approval-card" key={approval.id}>
+        <div className="task-card-head"><strong>{approval.actionType}</strong><b className={`risk-badge ${approval.riskLevel.toLowerCase()}`}>{approval.riskLevel}</b></div>
+        <p>{approval.description}</p>
+        <details><summary>查看动作参数</summary><pre>{JSON.stringify(approval.arguments, null, 2)}</pre></details>
+        <div className="task-meta"><span>有效至 {new Date(approval.expiresAt).toLocaleTimeString()}</span><span><button className="link-btn danger" disabled={busy} onClick={() => void decide(approval, 'REJECT')}>拒绝</button><button className="link-btn" disabled={busy} onClick={() => void decide(approval, 'APPROVE')}>批准</button></span></div>
+      </div>)}</div>
+      <h3>任务记录</h3>
       <div className="platform-list task-list">{tasks.length === 0 ? <div className="task-empty">暂无任务</div> : tasks.map((task) => <div className="task-card" key={task.id}>
         <div className="task-card-head"><strong>{agentNames.get(task.agentId) || '智能体'} · v{task.agentVersion}</strong><b className={`task-status ${task.status.toLowerCase()}`}>{STATUS[task.status] || task.status}</b></div>
         <p>{task.input?.prompt || '无任务说明'}</p>

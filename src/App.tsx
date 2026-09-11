@@ -312,6 +312,8 @@ interface FenghouApi {
   platformCreateTask: (payload: { agentId: string; deviceId: string; input: Record<string, unknown> }) => Promise<unknown>
   platformCancelTask: (taskId: string) => Promise<unknown>
   platformExecuteNextTask: () => Promise<unknown>
+  platformApprovals: (status?: string, limit?: number) => Promise<unknown>
+  platformDecideApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>

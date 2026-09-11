@@ -340,6 +340,60 @@ paths:
       responses:
         "200": { description: 任务已标记失败 }
         "409": { description: 状态或租约无效 }
+  /api/v1/tasks/{taskId}/approvals:
+    post:
+      operationId: requestActionApproval
+      summary: 执行节点为运行中任务提出动作审批
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalRequest" }
+      responses:
+        "200": { description: 审批已创建或返回已有幂等审批 }
+        "409": { description: 任务未在当前用户设备上运行 }
+  /api/v1/approvals:
+    get:
+      operationId: listActionApprovals
+      summary: 查询当前租户的动作审批
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED], default: PENDING }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200": { description: 审批列表 }
+  /api/v1/approvals/{approvalId}/decision:
+    post:
+      operationId: decideActionApproval
+      summary: 批准或拒绝一个尚未过期的动作审批
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: approvalId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalDecision" }
+      responses:
+        "200": { description: 审批已处理 }
+        "409": { description: 审批已处理或过期 }
 components:
   parameters:
     TaskId:
@@ -358,6 +412,20 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    ApprovalRequest:
+      type: object
+      required: [actionType, riskLevel, description, arguments]
+      properties:
+        actionType: { type: string, maxLength: 120 }
+        riskLevel: { type: string, enum: [MEDIUM, HIGH, CRITICAL] }
+        description: { type: string, maxLength: 500 }
+        arguments: {}
+    ApprovalDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [APPROVE, REJECT] }
+        note: { type: string, maxLength: 500 }
     RegisterRequest:
       type: object
       required: [username, password, displayName, tenantName]

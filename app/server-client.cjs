@@ -127,6 +127,12 @@ class FenghouServerClient {
       body: JSON.stringify({ errorCode, result }),
     })
   }
+  approvals(status = 'PENDING', limit = 50) {
+    return this.request(`/api/v1/approvals?status=${encodeURIComponent(status)}&limit=${encodeURIComponent(limit)}`)
+  }
+  decideApproval(approvalId, decision, note) {
+    return this.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, { decision, note })
+  }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }

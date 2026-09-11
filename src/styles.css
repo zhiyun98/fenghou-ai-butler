@@ -2112,6 +2112,15 @@ body,
 .task-error { background: rgba(196, 59, 53, .08); color: #c43b35; }
 .task-meta { color: var(--text-muted); font-size: 11px; }
 .task-empty { padding: 28px; text-align: center; color: var(--text-muted); }
+.approval-list { display: grid; margin-bottom: 14px; }
+.approval-card { padding: 12px; border-bottom: 1px solid var(--border); }
+.approval-card:last-child { border-bottom: 0; }
+.approval-card p { margin: 8px 0; }
+.approval-card details { margin: 8px 0; color: var(--text-muted); font-size: 12px; }
+.approval-card pre { max-height: 140px; overflow: auto; padding: 8px; border-radius: 8px; background: var(--surface-2); white-space: pre-wrap; }
+.risk-badge { padding: 3px 8px; border-radius: 999px; font-size: 11px; color: #9a5a00; background: rgba(205, 132, 0, .12); }
+.risk-badge.high { color: #c43b35; background: rgba(196, 59, 53, .1); }
+.risk-badge.critical { color: #fff; background: #b42318; }
 @media (max-width: 680px) { .task-create { grid-template-columns: 1fr; } .task-create textarea, .task-create .platform-actions { grid-column: 1; } }
 .link-btn { border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 12px; }
 .link-btn.danger { color: var(--danger); }
