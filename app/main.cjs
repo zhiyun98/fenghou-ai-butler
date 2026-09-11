@@ -39,6 +39,7 @@ const { RemotePipeline, createLocalChannel, generateToken } = require('./channel
 const { ControlledWriter } = require('./writer.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { AccountStore } = require('./accounts.cjs')
+const { FenghouServerClient, DEFAULT_SERVER_URL } = require('./server-client.cjs')
 
 /* ------------------------------------------------------------
  * 受限环境兜底：CI / 容器 / 服务账号下 %APPDATA% 可能未定义，
@@ -57,6 +58,9 @@ try {
 const DEV_URL = process.env.FENGHOU_DEV_URL || 'http://127.0.0.1:5180'
 const isDev = !app.isPackaged && !process.argv.includes('--prod')
 const isSmokeTest = process.argv.includes('--smoke-test')
+const platformClient = new FenghouServerClient({
+  baseUrl: process.env.FENGHOU_SERVER_URL || DEFAULT_SERVER_URL,
+})
 
 // 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
 if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
@@ -1961,6 +1965,19 @@ ipcMain.handle('app:info', () => ({
   node: process.versions.node,
   chrome: process.versions.chrome,
 }))
+
+ipcMain.handle('platform:health', async () => {
+  try {
+    const response = await platformClient.health()
+    return { ok: true, response, baseUrl: platformClient.baseUrl }
+  } catch (error) {
+    return {
+      ok: false,
+      baseUrl: platformClient.baseUrl,
+      message: (error && error.message) || '无法连接风候平台',
+    }
+  }
+})
 
 ipcMain.handle('workspace:pick', async () => {
   requireUser()

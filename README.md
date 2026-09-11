@@ -1,18 +1,14 @@
 # 风候（Fenghou）
 
-> AI 智能体管家桌面客户端 —— 把模型、资料库和受控写入装进同一台电脑里。
+> 面向公开服务的 AI 智能体管家 —— 由云端平台统一治理，桌面执行节点安全完成本机任务。
 
 [![Status](https://img.shields.io/badge/status-v0.2.0-blue)](#)
 [![Stack](https://img.shields.io/badge/stack-Electron%20%2B%20React%20%2B%20TS%20%2B%20Vite-3178c6)](#)
 [![License](https://img.shields.io/badge/license-Private-lightgrey)](#)
 
-风候是一款基于 **Electron + React + TypeScript + Vite** 的桌面应用，定位是「个人 AI 智能体管家」：
-所有计算在你的电脑上完成，所有数据留在本机，API Key 由你自备。
+风候正在从单机桌面应用升级为可对外运营的 AI 智能体管家产品。总体形态为 **Java 平台服务 + Electron 桌面执行节点 + React 管理界面**：账号、租户、设备、策略和审计由平台统一管理；本地文件访问与高风险动作仍由用户授权的桌面节点执行。
 
-它不是什么：
-- **不是**又一个云端对话产品（没有服务器、没有账号系统、没有聊天记录上传）
-- **不是**通用 Agent 框架的二次封装（核心场景是「在你授权的资料库里干活」）
-- **不是**面向公开发布的成熟产品（见 [发行与分发说明](./发行与分发说明.md)）
+当前仓库已经加入平台化底座，但仍处于开发阶段，尚不代表已具备公开商用所需的全部安全、运维与合规能力。
 
 ---
 
@@ -56,6 +52,8 @@
 | 打包 | electron-builder 26 | NSIS 安装包、产物签名可控 |
 | 渲染引擎 | 内置 Chromium | 不挑用户电脑 |
 | 解析 | pdfjs-dist / mammoth / exceljs | 三大办公格式原生支持 |
+| 平台服务 | Java 17+ / Spring Boot 3.5 | 统一 API、身份权限、任务治理与审计 |
+| 数据层 | PostgreSQL / Redis / Flyway | 业务持久化、短期状态和版本化迁移 |
 
 完整第三方许可声明见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)（95 个组件，已随安装包分发）。
 
@@ -82,6 +80,10 @@ ai-butler/
 │   ├── main.tsx               # React 入口
 │   └── styles.css             # 全局样式（含 CSS 变量主题）
 ├── scripts/                   # 构建 / 启动 / 自检脚本
+├── server/                    # Java 平台服务与数据库迁移
+├── contracts/                 # OpenAPI 与 WebSocket 事件契约
+├── deploy/docker/             # 本地联调容器编排
+├── docs/architecture/         # 平台架构决策记录
 │   ├── launch.mjs             # 启动入口（含 --smoke 模式）
 │   ├── build-release.mjs      # 打包成安装包
 │   ├── make_icon.py           # 生成图标
@@ -107,6 +109,8 @@ ai-butler/
 ### 环境要求
 
 - **Node.js ≥ 22**（推荐 22.22.2 / 24.14.1）
+- **JDK ≥ 17**（生产镜像使用 JDK 21）
+- **Maven ≥ 3.6.3**，或使用 Docker Compose
 - **Windows 10/11**（开发期可在 macOS / Linux 运行，但发布产物仅针对 Windows）
 - 网络（首次拉依赖与可选的模型 API 调用）
 
@@ -126,6 +130,22 @@ node scripts/launch.mjs --dev
 ```
 
 > `--dev` 会以 Vite dev server + Electron 的方式启动，**保留 DevTools、自动刷新**。
+
+### 启动平台服务
+
+先准备 PostgreSQL 和 Redis，并按需复制 `.env.example` 中的配置，然后执行：
+
+```bash
+mvn -f server/pom.xml spring-boot:run
+```
+
+也可以一次启动平台服务及其依赖：
+
+```bash
+docker compose --env-file .env -f deploy/docker/compose.yml up --build
+```
+
+桌面端默认连接 `http://127.0.0.1:8080`；联调其他环境时设置 `FENGHOU_SERVER_URL`。平台探活接口为 `GET /api/v1/platform/health`。
 
 ### 启动 Web 预览
 

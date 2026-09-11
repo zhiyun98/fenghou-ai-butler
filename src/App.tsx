@@ -269,6 +269,17 @@ interface WriteStatus {
 
 interface FenghouApi {
   getAppInfo: () => Promise<AppInfo>
+  platformHealth: () => Promise<{
+    ok: boolean
+    baseUrl: string
+    message?: string
+    response?: {
+      code: string
+      message: string
+      requestId: string
+      data: { service: string; status: 'UP'; version: string; serverTime: string }
+    }
+  }>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>

@@ -1,0 +1,51 @@
+openapi: 3.1.0
+info:
+  title: 风候平台 API
+  version: 0.1.0
+  description: Electron、Web、手机端与风候 Java 服务端之间的权威 REST 契约。
+servers:
+  - url: http://127.0.0.1:8080
+    description: 本地开发环境
+paths:
+  /api/v1/platform/health:
+    get:
+      operationId: getPlatformHealth
+      summary: 检查平台服务状态
+      security: []
+      responses:
+        "200":
+          description: 服务可用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformHealthResponse"
+components:
+  schemas:
+    PlatformHealth:
+      type: object
+      required: [service, status, version, serverTime]
+      properties:
+        service:
+          type: string
+          const: fenghou-server
+        status:
+          type: string
+          enum: [UP]
+        version:
+          type: string
+        serverTime:
+          type: string
+          format: date-time
+    PlatformHealthResponse:
+      type: object
+      required: [code, message, requestId, data]
+      properties:
+        code:
+          type: string
+          const: OK
+        message:
+          type: string
+        requestId:
+          type: string
+        data:
+          $ref: "#/components/schemas/PlatformHealth"

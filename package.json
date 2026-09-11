@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test:desktop": "node --test test/*.test.cjs",
     "preview": "vite preview",
     "app": "npm run build && node scripts/launch.mjs",
     "app:dev": "node scripts/launch.mjs --dev",

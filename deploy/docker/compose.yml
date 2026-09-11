@@ -1,0 +1,49 @@
+services:
+  server:
+    build:
+      context: ../../server
+    environment:
+      FENGHOU_DB_URL: jdbc:postgresql://postgres:5432/fenghou
+      FENGHOU_DB_USER: fenghou
+      FENGHOU_DB_PASSWORD: ${FENGHOU_DB_PASSWORD:-fenghou_dev_only}
+      FENGHOU_REDIS_HOST: redis
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fenghou
+      POSTGRES_USER: fenghou
+      POSTGRES_PASSWORD: ${FENGHOU_DB_PASSWORD:-fenghou_dev_only}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - fenghou-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fenghou -d fenghou"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - fenghou-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  fenghou-postgres:
+  fenghou-redis:

@@ -5,6 +5,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 build/
+server/target/
 
 # ============================================================
 # 打包输出（NSIS 安装包，单个 122 MB，不入库）
