@@ -1,0 +1,63 @@
+import { useEffect, useState } from 'react'
+
+export type PlatformAgent = { id: string; name: string; description: string; status: string; currentVersion?: number }
+type Envelope<T> = { data: T }
+
+export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChanged: (items: PlatformAgent[]) => void }) {
+  const api = window.fenghou
+  const [items, setItems] = useState<PlatformAgent[]>([])
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [systemPrompt, setSystemPrompt] = useState('你是一个可靠、务实的 AI 智能体。')
+  const [tools, setTools] = useState('workspace.read')
+  const [knowledge, setKnowledge] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const reload = async () => {
+    const result = await api?.platformAgents() as Envelope<PlatformAgent[]> | undefined
+    const next = result?.data || []
+    setItems(next); onChanged(next)
+  }
+  useEffect(() => { void reload().catch((e) => setError(String(e))) }, [])
+
+  const create = async () => {
+    if (!name.trim() || busy) return
+    setBusy(true); setError('')
+    try {
+      await api?.platformCreateAgent({
+        name: name.trim(), description: description.trim(), systemPrompt,
+        modelConfig: { provider: 'default', model: 'default' },
+        toolGrants: tools.split(',').map((v) => v.trim()).filter(Boolean),
+        knowledgeBindings: knowledge.split(',').map((v) => v.trim()).filter(Boolean),
+      })
+      setName(''); setDescription(''); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const publish = async (id: string) => { try { await api?.platformPublishAgent(id); await reload() } catch (e) { setError(String(e)) } }
+  const archive = async (item: PlatformAgent) => {
+    if (!window.confirm(`确认归档智能体“${item.name}”？`)) return
+    try { await api?.platformArchiveAgent(item.id); await reload() } catch (e) { setError(String(e)) }
+  }
+
+  return <div className="overlay" onClick={onClose}>
+    <section className="panel agent-panel" onClick={(e) => e.stopPropagation()}>
+      <div className="panel-head"><div><h2>我的智能体</h2><p>创建、授权并发布可复用的智能体</p></div><button className="icon-btn" onClick={onClose}>×</button></div>
+      <div className="agent-form">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="智能体名称" maxLength={120} />
+        <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="用途说明" maxLength={500} />
+        <textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="系统提示词" />
+        <input value={tools} onChange={(e) => setTools(e.target.value)} placeholder="工具授权，逗号分隔" />
+        <input value={knowledge} onChange={(e) => setKnowledge(e.target.value)} placeholder="知识库授权 ID，逗号分隔" />
+        <button className="send-btn sm" disabled={busy || !name.trim()} onClick={() => void create()}>{busy ? '创建中…' : '创建草稿'}</button>
+      </div>
+      {error && <div className="test-result err">{error}</div>}
+      <div className="platform-list agent-assets">{items.map((item) => <div className="platform-row" key={item.id}>
+        <span><strong>{item.name}</strong><small>{item.description || '暂无说明'}</small></span>
+        <span><b>{item.status === 'PUBLISHED' ? `已发布 v${item.currentVersion}` : '草稿'}</b>{item.status !== 'PUBLISHED' && <button className="link-btn" onClick={() => void publish(item.id)}>发布</button>}<button className="link-btn danger" onClick={() => void archive(item)}>归档</button></span>
+      </div>)}</div>
+    </section>
+  </div>
+}

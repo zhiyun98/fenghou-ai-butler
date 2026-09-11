@@ -176,6 +176,57 @@ paths:
           description: 审计事件列表
         "403":
           description: 当前角色无权限
+  /api/v1/agents:
+    get:
+      operationId: listAgents
+      summary: 查询当前租户智能体资产
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 智能体列表
+    post:
+      operationId: createAgent
+      summary: 创建智能体草稿及首个不可变版本
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 创建成功
+  /api/v1/agents/{agentId}:
+    get:
+      operationId: getAgent
+      summary: 获取智能体及最新版本
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 智能体详情
+    put:
+      operationId: updateAgent
+      summary: 更新配置并创建新的不可变版本
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 更新成功
+    delete:
+      operationId: archiveAgent
+      summary: 归档智能体
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 归档成功
+  /api/v1/agents/{agentId}/publish:
+    post:
+      operationId: publishAgent
+      summary: 发布智能体的最新版本
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 发布成功
 components:
   securitySchemes:
     bearerAuth:

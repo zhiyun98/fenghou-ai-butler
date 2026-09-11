@@ -6,6 +6,8 @@ import { AuthScreen } from './AuthScreen'
 import type { AuthStatus, AuthResult, AuthUser } from './AuthScreen'
 import { UserDock } from './UserDock'
 import { PlatformPanel } from './PlatformPanel'
+import { AgentPanel } from './AgentPanel'
+import type { PlatformAgent } from './AgentPanel'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, groupByDay } from './time'
@@ -299,6 +301,12 @@ interface FenghouApi {
   platformChangeMemberRole: (userId: string, role: 'ADMIN' | 'MEMBER') => Promise<unknown>
   platformRemoveMember: (userId: string) => Promise<unknown>
   platformRevokeDevice: (deviceId: string) => Promise<unknown>
+  platformAgents: () => Promise<unknown>
+  platformAgent: (agentId: string) => Promise<unknown>
+  platformCreateAgent: (payload: Record<string, unknown>) => Promise<unknown>
+  platformUpdateAgent: (agentId: string, payload: Record<string, unknown>) => Promise<unknown>
+  platformPublishAgent: (agentId: string) => Promise<unknown>
+  platformArchiveAgent: (agentId: string) => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -568,6 +576,7 @@ function cleanErr(e: unknown): string {
 
 export default function App() {
   const [agent, setAgent] = useState<Agent>(AGENTS[0])
+  const [agentPrompt, setAgentPrompt] = useState<string | null>(null)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [settings, setSettings] = useState<SettingsState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -637,6 +646,16 @@ export default function App() {
   // 远控通道
   const [channelOpen, setChannelOpen] = useState(false)
   const [platformOpen, setPlatformOpen] = useState(false)
+  const [agentPanelOpen, setAgentPanelOpen] = useState(false)
+  const [platformAgents, setPlatformAgents] = useState<PlatformAgent[]>([])
+
+  useEffect(() => {
+    if (!auth?.loggedIn || auth.localOnly || !window.fenghou) { setPlatformAgents([]); return }
+    window.fenghou.platformAgents().then((result) => {
+      const envelope = result as { data?: PlatformAgent[] }
+      setPlatformAgents(envelope.data || [])
+    }).catch(() => setPlatformAgents([]))
+  }, [auth?.loggedIn, auth?.localOnly])
   const [chStatus, setChStatus] = useState<ChannelStatus | null>(null)
 
   // 受控写入
@@ -876,7 +895,7 @@ export default function App() {
     aiMsgIdRef.current = aiMsg.id
 
     const payload = [
-      ...(settings?.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []),
+      ...((agentPrompt || settings?.systemPrompt) ? [{ role: 'system', content: agentPrompt || settings!.systemPrompt }] : []),
       ...base.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: text + fileContext() },
     ]
@@ -1431,7 +1450,7 @@ export default function App() {
                 className={`agent-item ${a.id === agent.id ? 'active' : ''} ${a.ready ? '' : 'off'}`}
                 onClick={() =>
                   a.ready
-                    ? setAgent(a)
+                    ? (setAgent(a), setAgentPrompt(null))
                     : setNotice('「' + a.name + '」还没有实现，目前只是规划中的入口。')
                 }
               >
@@ -1445,6 +1464,22 @@ export default function App() {
                 {!a.ready && <em className="agent-off">未启用</em>}
               </button>
             ))}
+            {platformAgents.map((a) => (
+              <button key={a.id} className={`agent-item ${a.id === agent.id ? 'active' : ''} ${a.status === 'PUBLISHED' ? '' : 'off'}`}
+                onClick={() => {
+                  if (a.status !== 'PUBLISHED') { setNotice(`“${a.name}”仍是草稿，请先发布。`); setAgentPanelOpen(true); return }
+                  window.fenghou?.platformAgent(a.id).then((result) => {
+                    const detail = result as { data?: { latestVersion?: { systemPrompt?: string } } }
+                    setAgentPrompt(detail.data?.latestVersion?.systemPrompt || null)
+                    setAgent({ id: a.id, name: a.name, desc: a.description, badge: a.name.slice(0, 1), color: '#635bff', ready: true })
+                  }).catch((e) => setNotice(cleanErr(e)))
+                }}>
+                <span className="agent-badge" style={{ background: '#635bff' }}>{a.name.slice(0, 1)}</span>
+                <span className="agent-meta"><span className="agent-name">{a.name}</span><span className="agent-desc">{a.description || a.status}</span></span>
+                {a.status !== 'PUBLISHED' && <em className="agent-off">草稿</em>}
+              </button>
+            ))}
+            {!auth.localOnly && <button className="ghost-btn sm agent-manage" onClick={() => setAgentPanelOpen(true)}><IconPlus size={13} /> 管理智能体</button>}
           </div>
         </SidebarSection>
 
@@ -2139,6 +2174,7 @@ export default function App() {
         <ChannelPanel status={chStatus} onStatus={setChStatus} onClose={() => setChannelOpen(false)} />
       )}
       {platformOpen && !auth.localOnly && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
+      {agentPanelOpen && !auth.localOnly && <AgentPanel onClose={() => setAgentPanelOpen(false)} onChanged={setPlatformAgents} />}
     </div>
   )
 }

@@ -26,6 +26,12 @@ const api = {
   platformChangeMemberRole: (userId, role) => ipcRenderer.invoke('platform:changeMemberRole', userId, role),
   platformRemoveMember: (userId) => ipcRenderer.invoke('platform:removeMember', userId),
   platformRevokeDevice: (deviceId) => ipcRenderer.invoke('platform:revokeDevice', deviceId),
+  platformAgents: () => ipcRenderer.invoke('platform:agents'),
+  platformAgent: (agentId) => ipcRenderer.invoke('platform:agent', agentId),
+  platformCreateAgent: (payload) => ipcRenderer.invoke('platform:createAgent', payload),
+  platformUpdateAgent: (agentId, payload) => ipcRenderer.invoke('platform:updateAgent', agentId, payload),
+  platformPublishAgent: (agentId) => ipcRenderer.invoke('platform:publishAgent', agentId),
+  platformArchiveAgent: (agentId) => ipcRenderer.invoke('platform:archiveAgent', agentId),
 
   /* ---------------- 账户 ----------------
    * 这是**本地账户**：没有服务器参与校验，账户数据就在本机。

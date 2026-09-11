@@ -2098,6 +2098,17 @@ ipcMain.handle('platform:removeMember', async (_event, userId) => withPlatformSe
   platformClient.removeMember(String(userId || ''))))
 ipcMain.handle('platform:revokeDevice', async (_event, deviceId) => withPlatformSession(() =>
   platformClient.revokeDevice(String(deviceId || ''))))
+ipcMain.handle('platform:agents', async () => withPlatformSession(() => platformClient.agents()))
+ipcMain.handle('platform:agent', async (_event, agentId) => withPlatformSession(() =>
+  platformClient.agent(String(agentId || ''))))
+ipcMain.handle('platform:createAgent', async (_event, payload) => withPlatformSession(() =>
+  platformClient.createAgent(payload || {})))
+ipcMain.handle('platform:updateAgent', async (_event, agentId, payload) => withPlatformSession(() =>
+  platformClient.updateAgent(String(agentId || ''), payload || {})))
+ipcMain.handle('platform:publishAgent', async (_event, agentId) => withPlatformSession(() =>
+  platformClient.publishAgent(String(agentId || ''))))
+ipcMain.handle('platform:archiveAgent', async (_event, agentId) => withPlatformSession(() =>
+  platformClient.archiveAgent(String(agentId || ''))))
 
 ipcMain.handle('workspace:pick', async () => {
   requireUser()

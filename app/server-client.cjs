@@ -90,6 +90,16 @@ class FenghouServerClient {
   revokeDevice(deviceId) {
     return this.request(`/api/v1/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' })
   }
+  agents() { return this.request('/api/v1/agents') }
+  agent(agentId) { return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`) }
+  createAgent(payload) { return this.post('/api/v1/agents', payload) }
+  updateAgent(agentId, payload) {
+    return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+  }
+  publishAgent(agentId) { return this.post(`/api/v1/agents/${encodeURIComponent(agentId)}/publish`, {}) }
+  archiveAgent(agentId) { return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }) }
 }
 
 module.exports = { FenghouServerClient, normalizeBaseUrl, DEFAULT_SERVER_URL }
