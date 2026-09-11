@@ -66,11 +66,30 @@ if (!env.CSC_LINK && !env.CSC_NAME) {
 function run(label, command, args) {
   return new Promise((resolve, reject) => {
     console.log('\n[release] ' + label)
-    const child = spawn(command, args, {
+    // 不使用 shell 拼接参数：Node 安装路径常含空格，shell:true 会把
+    // "C:\\Program Files\\..." 截断成 C:\\Program，也会引入参数注入风险。
+    let executable = command
+    let spawnArgs = args
+    if (process.platform === 'win32' && (command === 'npm' || command === 'npx')) {
+      const cli = path.join(
+        path.dirname(process.execPath),
+        'node_modules',
+        'npm',
+        'bin',
+        command === 'npm' ? 'npm-cli.js' : 'npx-cli.js',
+      )
+      if (!fs.existsSync(cli)) {
+        reject(new Error('找不到 ' + command + ' CLI：' + cli))
+        return
+      }
+      executable = process.execPath
+      spawnArgs = [cli, ...args]
+    }
+    const child = spawn(executable, spawnArgs, {
       cwd: rootDir,
       env,
       stdio: 'inherit',
-      shell: process.platform === 'win32',
+      shell: false,
     })
     child.on('error', reject)
     child.on('close', (code) => {
@@ -105,6 +124,19 @@ async function main() {
   const args = ['--win']
   if (dirOnly) args.push('--dir')
   args.push('-c.directories.output=' + outDir)
+
+  // 品牌资源是可选项。仓库刻意不提交 build/ 生成物，因此只在文件真实存在时
+  // 覆盖 electron-builder 配置；否则让它使用默认资源，保证干净克隆也能打包。
+  if (fs.existsSync(iconPath)) {
+    args.push('-c.win.icon=build/icon.ico')
+    args.push('-c.nsis.installerIcon=build/icon.ico')
+    args.push('-c.nsis.uninstallerIcon=build/icon.ico')
+    args.push('-c.nsis.installerHeaderIcon=build/icon.ico')
+  }
+  const sidebarPath = path.join(rootDir, 'build', 'installerSidebar.bmp')
+  const headerPath = path.join(rootDir, 'build', 'installerHeader.bmp')
+  if (fs.existsSync(sidebarPath)) args.push('-c.nsis.installerSidebar=build/installerSidebar.bmp')
+  if (fs.existsSync(headerPath)) args.push('-c.nsis.installerHeader=build/installerHeader.bmp')
   await run(dirOnly ? '打包免安装目录' : '生成安装包', 'npx', ['electron-builder', ...args])
 
   /* ---------------- 结果 ---------------- */

@@ -120,6 +120,20 @@ class ControlledWriter {
     return this.enabled
   }
 
+  /**
+   * 清空所有与当前授权主体绑定的内存状态。
+   *
+   * setEnabled(false) 只表示暂时关掉能力，仍允许用户在同一授权会话中撤销；
+   * reset() 用于账户切换、登出或目录授权被撤销，此时绝不能保留旧账户的
+   * 待确认项、撤销记录或审计内容。
+   */
+  reset() {
+    this.enabled = false
+    this.pendingMap.clear()
+    this.undoStack = []
+    this.entries = []
+  }
+
   /** 清理过期提议 */
   sweep() {
     const now = Date.now()

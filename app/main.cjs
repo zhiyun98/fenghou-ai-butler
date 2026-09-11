@@ -32,6 +32,7 @@ const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } = electronApi
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
+const { fileURLToPath } = require('node:url')
 const { extractText, isSupported: isExtractable } = require('./extract.cjs')
 const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
 const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
@@ -123,6 +124,62 @@ function sanitizeAbilities(input) {
     out[k].model = String(v.model || '').slice(0, 120)
     out[k].baseUrl = String(v.baseUrl || '').slice(0, 300)
   }
+  return out
+}
+
+/** 主进程是设置数据的最终信任边界；渲染进程传来的对象不能直接落盘。 */
+function sanitizeSettingsPatch(input) {
+  const src = input && typeof input === 'object' ? input : {}
+  const out = {}
+
+  if ('provider' in src) {
+    const provider = String(src.provider || '')
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_PRESETS, provider)) {
+      throw new Error('不支持的模型服务商')
+    }
+    out.provider = provider
+  }
+  if ('baseUrl' in src) {
+    const value = String(src.baseUrl || '').trim()
+    if (!value || value.length > 500) throw new Error('接口地址不合法')
+    let parsed
+    try {
+      parsed = new URL(value)
+    } catch {
+      throw new Error('接口地址必须是完整的 HTTP 或 HTTPS URL')
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+      throw new Error('接口地址只允许 HTTP/HTTPS，且不能包含账号密码')
+    }
+    out.baseUrl = value.replace(/\/+$/, '')
+  }
+  if ('model' in src) {
+    const model = String(src.model || '').trim()
+    if (!model || model.length > 160 || /[\u0000-\u001f]/.test(model)) {
+      throw new Error('模型名称不合法')
+    }
+    out.model = model
+  }
+  if ('temperature' in src) {
+    const temperature = Number(src.temperature)
+    if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+      throw new Error('温度必须在 0 到 2 之间')
+    }
+    out.temperature = temperature
+  }
+  if ('maxTokens' in src) {
+    const maxTokens = Number(src.maxTokens)
+    if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 131072) {
+      throw new Error('最大 Token 数必须是 1 到 131072 之间的整数')
+    }
+    out.maxTokens = maxTokens
+  }
+  if ('systemPrompt' in src) {
+    const systemPrompt = String(src.systemPrompt == null ? '' : src.systemPrompt)
+    if (systemPrompt.length > 20000) throw new Error('系统提示词不能超过 20000 字符')
+    out.systemPrompt = systemPrompt
+  }
+  if ('abilities' in src) out.abilities = sanitizeAbilities(src.abilities)
   return out
 }
 
@@ -270,6 +327,13 @@ function migrateLegacyData(userId) {
  * 看到不属于他的东西。
  */
 async function activateUser(user) {
+  // 切换主体前先清掉上一位用户留在进程内的能力状态。仅停止监听不够：
+  // writer 的撤销栈和 remotePipeline 的会话/审计都包含上一位用户的数据。
+  writer.reset()
+  if (remotePipeline) remotePipeline.reset()
+  remotePipeline = null
+  fallbackToken = null
+
   currentUser = { id: user.id, name: user.name }
 
   conversations.useDir(path.join(userDir(), 'conversations'))
@@ -277,8 +341,6 @@ async function activateUser(user) {
   workspaceRoot = null
   kbIndex = null
   kbAbort = true
-  writer.setEnabled(false)
-
   await stopLocalChannel()
   channelLan = false
 }
@@ -302,7 +364,8 @@ const secretPath = () => path.join(requireUserDir(), 'secret.bin')
 
 function readSettings() {
   try {
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }
+    const stored = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'))
+    return { ...DEFAULT_SETTINGS, ...sanitizeSettingsPatch(stored) }
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
@@ -686,6 +749,7 @@ async function streamChat(event, payload) {
 let win = null
 
 function createWindow() {
+  const packagedEntry = path.join(__dirname, '..', 'dist', 'index.html')
   win = new BrowserWindow({
     width: 1240,
     height: 820,
@@ -711,7 +775,7 @@ function createWindow() {
   if (isDev) {
     win.loadURL(DEV_URL)
   } else {
-    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+    win.loadFile(packagedEntry)
   }
 
   // 外链一律交给系统浏览器，应用内不做任何导航
@@ -721,7 +785,17 @@ function createWindow() {
   })
 
   win.webContents.on('will-navigate', (e, url) => {
-    const allowed = url.startsWith(DEV_URL) || url.startsWith('file://')
+    let allowed = false
+    try {
+      const target = new URL(url)
+      if (isDev) {
+        allowed = target.origin === new URL(DEV_URL).origin
+      } else if (target.protocol === 'file:') {
+        allowed = path.resolve(fileURLToPath(target)) === path.resolve(packagedEntry)
+      }
+    } catch {
+      allowed = false
+    }
     if (!allowed) {
       e.preventDefault()
       if (/^https?:\/\//i.test(url)) shell.openExternal(url)
@@ -778,12 +852,41 @@ function assertInside(root, target) {
   }
 }
 
+/** Node 的文件操作会跟随符号链接 / Windows Junction，因此仅做 path.relative
+ * 校验并不够。这里把目标自身（若存在）或最近的已存在父目录解析为真实路径，
+ * 再确认它仍位于授权目录内。 */
+function resolveInsideRealRoot(root, relPath) {
+  const realRoot = fs.realpathSync.native(path.resolve(root))
+  const target = path.resolve(realRoot, relPath || '.')
+  assertInside(realRoot, target)
+
+  let existing = target
+  const existsWithoutFollowing = (candidate) => {
+    try {
+      fs.lstatSync(candidate)
+      return true
+    } catch {
+      return false
+    }
+  }
+  while (!existsWithoutFollowing(existing)) {
+    const parent = path.dirname(existing)
+    if (parent === existing) throw new Error('无法确认目标路径的真实边界')
+    existing = parent
+  }
+
+  const realExisting = fs.realpathSync.native(existing)
+  assertInside(realRoot, realExisting)
+
+  // 已存在目标使用真实路径，避免后续检查与实际读写对象不一致；新目标保留
+  // 原路径，但其最近已存在父目录已经通过真实路径边界检查。
+  return existing === target ? realExisting : target
+}
+
 /** 把界面传来的相对路径解析为授权目录内的绝对路径 */
 function resolveInWorkspace(relPath) {
   if (!workspaceRoot) throw new Error('尚未选择资料目录')
-  const abs = path.resolve(workspaceRoot, relPath || '.')
-  assertInside(workspaceRoot, abs)
-  return abs
+  return resolveInsideRealRoot(workspaceRoot, relPath)
 }
 
 function isSensitive(filePath) {
@@ -859,6 +962,43 @@ function selfTestGuards() {
     if (denied !== shouldDeny) {
       fails.push('file"' + name + '" 期望拦截' + shouldDeny + ' 实际' + denied)
     }
+  }
+
+  const invalidSettings = [
+    { provider: 'unknown-provider' },
+    { baseUrl: 'file:///C:/secret' },
+    { baseUrl: 'https://user:pass@example.com' },
+    { temperature: 3 },
+    { maxTokens: 0 },
+  ]
+  for (const sample of invalidSettings) {
+    try {
+      sanitizeSettingsPatch(sample)
+      fails.push('非法设置未被拒绝：' + JSON.stringify(sample))
+    } catch {
+      // 预期
+    }
+  }
+
+  // 真实文件系统回归：授权目录里的 Junction / 符号链接不能把访问带到外部。
+  const guardTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-guard-'))
+  const guardRoot = path.join(guardTmp, 'root')
+  const guardOutside = path.join(guardTmp, 'outside')
+  try {
+    fs.mkdirSync(guardRoot)
+    fs.mkdirSync(guardOutside)
+    fs.writeFileSync(path.join(guardOutside, 'secret.txt'), 'outside', 'utf8')
+    fs.symlinkSync(guardOutside, path.join(guardRoot, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      resolveInsideRealRoot(guardRoot, 'escape/secret.txt')
+      fails.push('目录链接越界未被拒绝')
+    } catch {
+      // 预期：链接解析后的真实路径位于授权目录外
+    }
+  } catch (e) {
+    fails.push('目录链接边界自检无法执行：' + ((e && e.message) || e))
+  } finally {
+    fs.rmSync(guardTmp, { recursive: true, force: true })
   }
 
   return fails
@@ -1403,6 +1543,20 @@ async function selfTestWriter() {
     w5.setEnabled(false)
     if (w5.pending().length !== 0) fails.push('关闭能力后待确认应被清空')
 
+    // reset 用于账户切换/登出，必须比普通关闭更彻底：撤销栈和审计也不能跨用户。
+    const w6 = makeWriter()
+    w6.setEnabled(true)
+    const resetProposal = w6.propose(wrap('reset.md', 'x'), 'model').accepted[0]
+    if (resetProposal) await w6.confirm(resetProposal.id)
+    if (!w6.snapshot().canUndo || w6.snapshot().log.length === 0) {
+      fails.push('reset 前置：应存在撤销记录和审计')
+    }
+    w6.reset()
+    const resetState = w6.snapshot()
+    if (resetState.enabled || resetState.pending.length || resetState.canUndo || resetState.log.length) {
+      fails.push('reset 后仍残留上一账户的写入状态')
+    }
+
     // 9) 能力说明必须与解析器严格对得上。
     //    这是最容易静默失败的地方：给模型的格式说明若与解析器不一致，
     //    模型就永远产不出可识别的提议，而表面上看起来一切正常。
@@ -1809,6 +1963,7 @@ ipcMain.handle('app:info', () => ({
 }))
 
 ipcMain.handle('workspace:pick', async () => {
+  requireUser()
   const opts = {
     title: '选择要交给风候的资料目录',
     buttonLabel: '授权此目录',
@@ -1816,16 +1971,21 @@ ipcMain.handle('workspace:pick', async () => {
   }
   const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
   if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true }
-  workspaceRoot = path.resolve(r.filePaths[0])
+  // 授权根目录本身也规范为真实路径，避免根目录是链接时出现边界歧义。
+  workspaceRoot = fs.realpathSync.native(path.resolve(r.filePaths[0]))
   // 换了目录就重新关闭写入：写入权限不应该"跟着用户走"，
   // 必须在新目录上重新明确开一次。
   writer.setEnabled(false)
   return { ok: true, root: workspaceRoot }
 })
 
-ipcMain.handle('workspace:current', () => ({ root: workspaceRoot }))
+ipcMain.handle('workspace:current', () => {
+  requireUser()
+  return { root: workspaceRoot }
+})
 
 ipcMain.handle('workspace:list', async (_e, relDir) => {
+  requireUser()
   const dir = resolveInWorkspace(relDir || '.')
   const entries = await fs.promises.readdir(dir, { withFileTypes: true })
   const out = []
@@ -1861,6 +2021,7 @@ ipcMain.handle('workspace:list', async (_e, relDir) => {
 })
 
 ipcMain.handle('workspace:read', async (_e, relPath) => {
+  requireUser()
   const abs = resolveInWorkspace(relPath)
   if (isSensitive(abs)) {
     throw new Error('出于安全考虑，已拒绝读取这类文件（可能包含密钥或口令）')
@@ -1878,6 +2039,7 @@ ipcMain.handle('workspace:read', async (_e, relPath) => {
 })
 
 ipcMain.handle('workspace:extract', async (_e, relPath) => {
+  requireUser()
   const abs = resolveInWorkspace(relPath)
   if (isSensitive(abs)) {
     throw new Error('出于安全考虑，已拒绝解析这类文件（可能包含密钥或口令）')
@@ -1887,19 +2049,21 @@ ipcMain.handle('workspace:extract', async (_e, relPath) => {
 })
 
 ipcMain.handle('workspace:revoke', () => {
+  requireUser()
   workspaceRoot = null
   // 撤销授权必须连带清空索引：索引里保存着资料原文片段，
   // 授权撤销后它不应再存在于内存中。
   kbIndex = null
   kbAbort = true
   // 同时关闭写入并丢弃待确认提议：目录都不再授权了，没理由还留着能写进去的入口
-  writer.setEnabled(false)
+  writer.reset()
   return { ok: true }
 })
 
 /* ---------------- 资料库检索 ---------------- */
 
 ipcMain.handle('kb:build', async (event) => {
+  requireUser()
   if (!workspaceRoot) throw new Error('尚未选择资料目录')
   if (kbBuilding) return { ok: false, message: '正在建立索引，请稍候' }
 
@@ -1924,24 +2088,30 @@ ipcMain.handle('kb:build', async (event) => {
 })
 
 ipcMain.handle('kb:cancel', () => {
+  requireUser()
   kbAbort = true
   return { ok: true }
 })
 
-ipcMain.handle('kb:status', () => ({
-  built: Boolean(kbIndex),
-  building: kbBuilding,
-  stats: kbIndex ? kbIndex.stats : null,
-  files: kbIndex ? kbIndex.files : [],
-}))
+ipcMain.handle('kb:status', () => {
+  requireUser()
+  return {
+    built: Boolean(kbIndex),
+    building: kbBuilding,
+    stats: kbIndex ? kbIndex.stats : null,
+    files: kbIndex ? kbIndex.files : [],
+  }
+})
 
 ipcMain.handle('kb:clear', () => {
+  requireUser()
   kbIndex = null
   return { ok: true }
 })
 
 /** 供界面预览检索效果；正文不回传，只给摘要，避免无谓地在渲染层留存资料原文 */
 ipcMain.handle('kb:search', (_e, query) => {
+  requireUser()
   if (!kbIndex) return { ok: false, items: [], message: '尚未建立索引' }
   const hits = searchIndex(kbIndex, query, {
     topK: RETRIEVAL_TOP_K,
@@ -2122,6 +2292,7 @@ ipcMain.handle('channel:status', () => {
 })
 
 ipcMain.handle('channel:enable', async (_e, opts) => {
+  requireUser()
   try {
     return { ok: true, status: await startLocalChannel(Boolean(opts && opts.lan)) }
   } catch (err) {
@@ -2133,12 +2304,14 @@ ipcMain.handle('channel:enable', async (_e, opts) => {
 })
 
 ipcMain.handle('channel:disable', async () => {
+  requireUser()
   await stopLocalChannel()
   return { ok: true, status: channelStatus() }
 })
 
 /** 重置令牌。令牌变更后必须重启监听，否则仍在用旧令牌放行。 */
 ipcMain.handle('channel:token', async () => {
+  requireUser()
   const tok = generateToken()
   fallbackToken = tok
   persistToken(tok)
@@ -2156,6 +2329,7 @@ ipcMain.handle('channel:reset', () => {
 
 /** 界面内模拟一次「手机发指令」，用于没有手机时验证整条链路 */
 ipcMain.handle('channel:simulate', async (_e, text) => {
+  requireUser()
   const r = await ensurePipeline().handle({
     channel: 'simulated',
     userId: 'local-tester',
@@ -2183,6 +2357,7 @@ ipcMain.handle('write:status', () => {
 })
 
 ipcMain.handle('write:enable', (_e, on) => {
+  requireUser()
   const enable = Boolean(on)
   if (enable && !workspaceRoot) {
     return { ok: false, message: '请先选择资料目录 —— 写入只能发生在已授权的目录内。' }
@@ -2192,21 +2367,25 @@ ipcMain.handle('write:enable', (_e, on) => {
 })
 
 ipcMain.handle('write:confirm', async (_e, id) => {
+  requireUser()
   const r = await writer.confirm(String(id || ''))
   return { ...r, status: { ...writer.snapshot(), root: workspaceRoot } }
 })
 
 ipcMain.handle('write:discard', (_e, id) => {
+  requireUser()
   writer.discard(String(id || ''))
   return { ok: true, status: { ...writer.snapshot(), root: workspaceRoot } }
 })
 
 ipcMain.handle('write:discardAll', () => {
+  requireUser()
   writer.discardAll()
   return { ok: true, status: { ...writer.snapshot(), root: workspaceRoot } }
 })
 
 ipcMain.handle('write:undo', async (_e, id) => {
+  requireUser()
   const r = await writer.undo(id ? String(id) : undefined)
   return { ...r, status: { ...writer.snapshot(), root: workspaceRoot } }
 })
@@ -2265,7 +2444,10 @@ ipcMain.handle('auth:logout', async () => {
   conversations.useDir(null)
   workspaceRoot = null
   kbIndex = null
-  writer.setEnabled(false)
+  writer.reset()
+  if (remotePipeline) remotePipeline.reset()
+  remotePipeline = null
+  fallbackToken = null
   clearSession()
   return { ok: true, status: authStatusNow() }
 })
@@ -2370,14 +2552,13 @@ ipcMain.handle('settings:set', (_e, patch) => {
   requireUser()
   const { apiKey, ...rest } = patch || {}
   if (typeof apiKey === 'string') writeApiKey(apiKey.trim())
-  // abilities 走白名单清洗，其余字段保持原有合并行为
-  if ('abilities' in rest) rest.abilities = sanitizeAbilities(rest.abilities)
-  writeSettings(rest)
+  writeSettings(sanitizeSettingsPatch(rest))
   return { ok: true }
 })
 
 /** 连通性自检：发一条最小请求，确认地址 / Key / 模型名都可用 */
 ipcMain.handle('settings:test', async () => {
+  requireUser()
   const s = readSettings()
   const apiKey = readApiKey()
   const preset = PROVIDER_PRESETS[s.provider]
@@ -2413,6 +2594,7 @@ ipcMain.handle('settings:test', async () => {
 
 /** 拉取该 Key 实际可用的模型列表（解决第三方网关模型名不一致的问题） */
 ipcMain.handle('settings:listModels', async () => {
+  requireUser()
   const s = readSettings()
   const apiKey = readApiKey()
   try {
@@ -2440,7 +2622,10 @@ ipcMain.handle('settings:listModels', async () => {
   }
 })
 
-ipcMain.handle('chat:send', (event, payload) => streamChat(event, payload))
+ipcMain.handle('chat:send', (event, payload) => {
+  requireUser()
+  return streamChat(event, payload)
+})
 
 ipcMain.on('chat:abort', (_e, requestId) => {
   const c = activeChats.get(requestId)

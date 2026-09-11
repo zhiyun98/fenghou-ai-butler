@@ -48,7 +48,6 @@ win:
     - target: nsis
       arch:
         - x64
-  icon: build/icon.ico
   artifactName: 风候-${version}-安装包.${ext}
 
 nsis:
@@ -60,11 +59,6 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: 风候
-  installerIcon: build/icon.ico
-  uninstallerIcon: build/icon.ico
-  installerHeaderIcon: build/icon.ico
-  installerSidebar: build/installerSidebar.bmp
-  installerHeader: build/installerHeader.bmp
   # 简体中文安装界面
   language: "2052"
   # 卸载时询问是否保留用户数据 —— 默认为「保留」，
