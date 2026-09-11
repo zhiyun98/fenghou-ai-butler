@@ -64,6 +64,8 @@ const platformClient = new FenghouServerClient({
   baseUrl: process.env.FENGHOU_SERVER_URL || DEFAULT_SERVER_URL,
 })
 let platformHeartbeatTimer = null
+let platformExecutorTimer = null
+let platformExecutionPromise = null
 
 // 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
 if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
@@ -362,6 +364,7 @@ async function restoreSessionNow() {
       mode: 'platform',
     })
     startPlatformHeartbeat()
+    startPlatformExecutorIfEnabled()
     return currentUser
   }
   const s = readSession()
@@ -2192,6 +2195,15 @@ function loadPlatformSession() {
 }
 
 const platformDeviceFile = () => path.join(USER_ROOT(), 'platform-device.json')
+const platformExecutorFile = () => path.join(USER_ROOT(), 'platform-executor.json')
+
+function readPlatformExecutorEnabled() {
+  try { return JSON.parse(fs.readFileSync(platformExecutorFile(), 'utf8')).enabled === true } catch { return false }
+}
+
+function writePlatformExecutorEnabled(enabled) {
+  fs.writeFileSync(platformExecutorFile(), JSON.stringify({ enabled: Boolean(enabled) }), 'utf8')
+}
 
 async function ensurePlatformDevice() {
   let deviceId = ''
@@ -2218,6 +2230,25 @@ function startPlatformHeartbeat() {
   platformHeartbeatTimer.unref?.()
 }
 
+function stopPlatformExecutor() {
+  if (platformExecutorTimer) clearInterval(platformExecutorTimer)
+  platformExecutorTimer = null
+}
+
+function startPlatformExecutorIfEnabled() {
+  stopPlatformExecutor()
+  if (!readPlatformExecutorEnabled()) return
+  const tick = () => {
+    if (!currentUser || currentUser.mode !== 'platform' || platformExecutionPromise) return
+    platformExecutionPromise = withPlatformSession(() => executeNextPlatformTask())
+      .catch((error) => console.warn('[执行中心] 自动执行失败：', error && error.message))
+      .finally(() => { platformExecutionPromise = null })
+  }
+  platformExecutorTimer = setInterval(tick, 5_000)
+  platformExecutorTimer.unref?.()
+  tick()
+}
+
 async function withPlatformSession(operation) {
   const session = loadPlatformSession()
   if (!session) throw new Error('尚未登录风候平台')
@@ -2237,6 +2268,7 @@ ipcMain.handle('platform:register', async (_event, payload) => {
   await activateUser({ id: String(identity.user.id), name: identity.user.displayName, mode: 'platform' })
   await ensurePlatformDevice()
   startPlatformHeartbeat()
+  startPlatformExecutorIfEnabled()
   clearSession()
   return { ok: true, ...identity, status: authStatusNow() }
 })
@@ -2246,6 +2278,7 @@ ipcMain.handle('platform:login', async (_event, payload) => {
   await activateUser({ id: String(identity.user.id), name: identity.user.displayName, mode: 'platform' })
   await ensurePlatformDevice()
   startPlatformHeartbeat()
+  startPlatformExecutorIfEnabled()
   clearSession()
   return { ok: true, ...identity, status: authStatusNow() }
 })
@@ -2305,8 +2338,8 @@ ipcMain.handle('platform:toolCatalog', () => {
 ipcMain.handle('platform:decideApproval', async (_event, approvalId, decision, note) => withPlatformSession(() =>
   platformClient.decideApproval(String(approvalId || ''), decision === 'APPROVE' ? 'APPROVE' : 'REJECT', String(note || ''))))
 
-/** 用户明确点击后才领取任务；非只读工具还必须经过服务端一次性审批。 */
-ipcMain.handle('platform:executeNextTask', async () => withPlatformSession(async () => {
+/** 单实例执行入口；手动触发和自动轮询共用，避免同一客户端并发领取。 */
+async function executeNextPlatformTask() {
   const deviceId = await ensurePlatformDevice()
   const claimed = await platformClient.claimTask(deviceId)
   if (!claimed.data || !claimed.data.claimed) return { ok: true, claimed: false }
@@ -2341,6 +2374,24 @@ ipcMain.handle('platform:executeNextTask', async () => withPlatformSession(async
   } finally {
     clearTimeout(timer)
   }
+}
+
+ipcMain.handle('platform:executorStatus', () => {
+  requireUser()
+  return { enabled: readPlatformExecutorEnabled(), executing: Boolean(platformExecutionPromise) }
+})
+ipcMain.handle('platform:setExecutorEnabled', (_event, enabled) => {
+  requireUser()
+  if (currentUser.mode !== 'platform') throw new Error('自动执行仅支持平台账户')
+  writePlatformExecutorEnabled(Boolean(enabled))
+  if (enabled) startPlatformExecutorIfEnabled()
+  else stopPlatformExecutor()
+  return { enabled: readPlatformExecutorEnabled(), executing: Boolean(platformExecutionPromise) }
+})
+ipcMain.handle('platform:executeNextTask', async () => withPlatformSession(async () => {
+  if (platformExecutionPromise) return platformExecutionPromise
+  platformExecutionPromise = executeNextPlatformTask()
+  try { return await platformExecutionPromise } finally { platformExecutionPromise = null }
 }))
 
 ipcMain.handle('workspace:pick', async () => {
@@ -2831,6 +2882,7 @@ ipcMain.handle('auth:logout', async () => {
   remotePipeline = null
   fallbackToken = null
   if (wasPlatform) {
+    stopPlatformExecutor()
     if (platformHeartbeatTimer) clearInterval(platformHeartbeatTimer)
     platformHeartbeatTimer = null
     const session = loadPlatformSession()

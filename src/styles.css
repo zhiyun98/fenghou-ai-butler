@@ -2124,6 +2124,7 @@ body,
 .task-event div { display: flex; min-width: 0; justify-content: space-between; gap: 12px; font-size: 12px; }
 .task-event strong { overflow-wrap: anywhere; font-weight: 500; }
 .task-event span { flex: none; color: var(--text-muted); }
+.executor-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; font-size: 13px; color: var(--text-muted); }
 .risk-badge { padding: 3px 8px; border-radius: 999px; font-size: 11px; color: #9a5a00; background: rgba(205, 132, 0, .12); }
 .risk-badge.high { color: #c43b35; background: rgba(196, 59, 53, .1); }
 .risk-badge.critical { color: #fff; background: #b42318; }

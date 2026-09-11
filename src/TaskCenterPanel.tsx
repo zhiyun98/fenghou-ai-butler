@@ -48,6 +48,7 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
   const [executing, setExecuting] = useState(false)
+  const [autoExecute, setAutoExecute] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -55,15 +56,17 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
 
   const reload = async () => {
     if (!api) return
-    const [taskResult, agentResult, deviceResult, approvalResult] = await Promise.all([
-      api.platformTasks(100), api.platformAgents(), api.platformDevices(), api.platformApprovals('PENDING', 50),
-    ]) as [Envelope<Task[]>, Envelope<Agent[]>, Envelope<Device[]>, Envelope<Approval[]>]
+    const [taskResult, agentResult, deviceResult, approvalResult, executorResult] = await Promise.all([
+      api.platformTasks(100), api.platformAgents(), api.platformDevices(), api.platformApprovals('PENDING', 50), api.platformExecutorStatus(),
+    ]) as [Envelope<Task[]>, Envelope<Agent[]>, Envelope<Device[]>, Envelope<Approval[]>, { enabled: boolean; executing: boolean }]
     const nextAgents = (agentResult.data || []).filter((a) => a.status === 'PUBLISHED')
     const nextDevices = (deviceResult.data || []).filter((d) => d.status !== 'REVOKED')
     setTasks(taskResult.data || [])
     setAgents(nextAgents)
     setDevices(nextDevices)
     setApprovals(approvalResult.data || [])
+    setAutoExecute(executorResult.enabled)
+    setExecuting(executorResult.executing)
     setAgentId((current) => current || nextAgents[0]?.id || '')
     setDeviceId((current) => current || nextDevices[0]?.id || '')
   }
@@ -116,6 +119,17 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
     finally { setExecuting(false) }
   }
 
+  const toggleAutoExecute = async () => {
+    if (!api || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await api.platformSetExecutorEnabled(!autoExecute) as { enabled: boolean }
+      setAutoExecute(result.enabled)
+      setNotice(result.enabled ? '自动执行已开启，本机将定时领取任务。' : '自动执行已关闭；正在执行的任务不会被强制中断。')
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
   const cancel = async (task: Task) => {
     if (!api || !window.confirm('确认取消这项尚未执行的任务？')) return
     try { await api.platformCancelTask(task.id); await reload() }
@@ -149,6 +163,7 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
           <button className="send-btn sm" disabled={busy || !agentId || !deviceId || !prompt.trim()} onClick={() => void create()}>创建任务</button>
           <button className="ghost-btn sm" disabled={executing} onClick={() => void executeNext()}>{executing ? '执行中，等待结果…' : '领取并执行下一项'}</button>
           <button className="ghost-btn sm" disabled={busy} onClick={() => void reload()}>刷新</button>
+          <label className="executor-toggle"><input type="checkbox" checked={autoExecute} disabled={busy} onChange={() => void toggleAutoExecute()} />自动领取</label>
         </div>
       </div>
       <p className="task-safety">任务只能使用智能体已授权的工具；读取类工具可直接执行，写入等高风险动作必须在下方逐次审批，当前不开放命令执行。</p>

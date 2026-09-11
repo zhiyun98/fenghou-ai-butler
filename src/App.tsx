@@ -313,6 +313,8 @@ interface FenghouApi {
   platformCreateTask: (payload: { agentId: string; deviceId: string; input: Record<string, unknown> }) => Promise<unknown>
   platformCancelTask: (taskId: string) => Promise<unknown>
   platformExecuteNextTask: () => Promise<unknown>
+  platformExecutorStatus: () => Promise<unknown>
+  platformSetExecutorEnabled: (enabled: boolean) => Promise<unknown>
   platformApprovals: (status?: string, limit?: number) => Promise<unknown>
   platformDecideApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
   platformToolCatalog: () => Promise<unknown>
