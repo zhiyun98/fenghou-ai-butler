@@ -1,0 +1,224 @@
+import { useState } from 'react'
+import { IconInfo, IconLogIn, IconUserPlus } from './icons'
+
+/* ============================================================
+ * 登录 / 注册
+ *
+ * ⚠️ 界面必须如实说明这是**本地账户**：没有服务器参与校验，
+ *    账户数据就在这台机器上。它解决的是「多个使用者之间不串数据」，
+ *    不是「挡住攻击者」。把它写清楚，比让用户误以为是联网账号更负责。
+ * ============================================================ */
+
+export interface AuthUser {
+  id: string
+  name: string
+}
+
+export interface AuthStatus {
+  loggedIn: boolean
+  user: AuthUser | null
+  hasAnyAccount: boolean
+  accounts: Array<{ id: string; name: string }>
+  localOnly: boolean
+  dataDir: string
+}
+
+export interface AuthResult {
+  ok: boolean
+  message?: string
+  user?: AuthUser
+  isFirst?: boolean
+  migrated?: string[]
+  status?: AuthStatus
+  locked?: boolean
+}
+
+export function AuthScreen({
+  status,
+  onDone,
+}: {
+  status: AuthStatus
+  onDone: (s: AuthStatus) => void
+}) {
+  // 一个账户都没有时，默认落在「注册」上
+  const [mode, setMode] = useState<'login' | 'register'>(status.hasAnyAccount ? 'login' : 'register')
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [remember, setRemember] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  const api = window.fenghou
+
+  const submit = async () => {
+    if (!api || busy) return
+    setErr(null)
+
+    if (mode === 'register') {
+      if (password !== confirm) {
+        setErr('两次输入的密码不一致')
+        return
+      }
+    }
+
+    setBusy(true)
+    try {
+      const r: AuthResult =
+        mode === 'register'
+          ? await api.register({ name, password, remember })
+          : await api.login({ name, password, remember })
+
+      if (!r.ok) {
+        setErr(r.message || '操作失败')
+        return
+      }
+      if (r.status) onDone(r.status)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') void submit()
+  }
+
+  const isFirstEver = !status.hasAnyAccount
+
+  return (
+    <div className="auth-screen">
+      <div className="auth-card">
+        <div className="auth-brand">
+          <div className="auth-mark">风</div>
+          <div>
+            <div className="auth-name">风候</div>
+            <div className="auth-sub">AI 智能体管家</div>
+          </div>
+        </div>
+
+        {status.accounts.length > 0 && (
+          <div className="auth-tabs">
+            <button
+              className={`auth-tab ${mode === 'login' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('login')
+                setErr(null)
+              }}
+            >
+              <IconLogIn size={13} />
+              登录
+            </button>
+            <button
+              className={`auth-tab ${mode === 'register' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('register')
+                setErr(null)
+              }}
+            >
+              <IconUserPlus size={13} />
+              新建账户
+            </button>
+          </div>
+        )}
+
+        {isFirstEver && (
+          <div className="auth-hint-strong">
+            这是第一次使用，先创建一个本机账户。
+          </div>
+        )}
+
+        <div className="auth-body">
+          <label className="field">
+            <span className="field-label">用户名</span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={onKey}
+              placeholder="2-20 个字符"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field-label">密码</span>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={onKey}
+              placeholder="至少 8 位"
+              autoComplete="off"
+            />
+          </label>
+
+          {mode === 'register' && (
+            <label className="field">
+              <span className="field-label">确认密码</span>
+              <input
+                type="password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                onKeyDown={onKey}
+                autoComplete="off"
+              />
+            </label>
+          )}
+
+          {status.accounts.length > 1 && mode === 'login' && (
+            <div className="auth-accounts">
+              <span className="field-label">本机已有账户</span>
+              <div className="auth-account-row">
+                {status.accounts.map((a) => (
+                  <button
+                    key={a.id}
+                    className={`auth-account-chip ${a.name === name ? 'active' : ''}`}
+                    onClick={() => setName(a.name)}
+                  >
+                    {a.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <label className="auth-remember">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            <span>记住我（下次打开直接进入）</span>
+          </label>
+
+          {err && <div className="test-result err">{err}</div>}
+
+          <button
+            className="send-btn auth-submit"
+            disabled={busy || !name || !password}
+            onClick={() => void submit()}
+          >
+            {mode === 'register' ? <IconUserPlus size={14} /> : <IconLogIn size={14} />}
+            {busy ? '处理中…' : mode === 'register' ? '创建账户' : '登录'}
+          </button>
+        </div>
+
+        <div className="auth-note">
+          <span className="auth-note-icon">
+            <IconInfo size={14} />
+          </span>
+          <div className="auth-note-body">
+          <strong>这是本机账户，不是联网账号。</strong>
+          账户与密码只保存在这台电脑上，没有服务器参与校验。它的作用是让不同的使用者
+          各自拥有独立的会话、设置与密钥；它<strong>不提供</strong>对攻击者的防护 ——
+          任何能登录该操作系统账户的人都能读到这些文件。
+          <br />
+          密码只以加盐哈希形式保存，明文不会被写入磁盘。
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

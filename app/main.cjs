@@ -1,0 +1,3501 @@
+/* ============================================================
+ * 风候 (FengHou) · Electron 主进程
+ * ============================================================ */
+
+const electronApi = require('electron')
+
+/* ------------------------------------------------------------
+ * 启动守卫（勿删）
+ *
+ * 正常情况下，Electron 主进程里 require('electron') 返回 API 对象。
+ * 但如果进程其实是以「纯 Node 模式」启动的（最典型的开关是环境变量
+ * ELECTRON_RUN_AS_NODE=1），require 会落到 node_modules/electron/index.js，
+ * 拿到的是「可执行文件路径字符串」而不是 API 对象。
+ *
+ * 后果极其隐蔽：对字符串解构得到的 app 是 undefined，报错会推迟到很远的地方
+ * （例如 app.getPath / app.setPath 处抛 TypeError），完全看不出真实原因。
+ * 本项目曾为此耗费大量排查时间，故在此提前拦截并说明原因。
+ * ------------------------------------------------------------ */
+if (typeof electronApi === 'string' || !electronApi || !electronApi.app) {
+  console.error(
+    '[风候] 启动失败：require("electron") 未返回主进程 API。\n' +
+      '       实际取到：' +
+      (typeof electronApi === 'string' ? '字符串 ' + electronApi : String(electronApi)) +
+      '\n' +
+      '       常见原因：环境变量 ELECTRON_RUN_AS_NODE 被置为 1，Electron 会退化成纯 Node 运行。\n' +
+      '       处理：清除该环境变量后重试（npm run app 已自动清除）。',
+  )
+  process.exit(1)
+}
+
+const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } = electronApi
+const path = require('node:path')
+const fs = require('node:fs')
+const os = require('node:os')
+const { extractText, isSupported: isExtractable } = require('./extract.cjs')
+const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
+const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
+const { ControlledWriter } = require('./writer.cjs')
+const { ConversationStore } = require('./conversations.cjs')
+const { AccountStore } = require('./accounts.cjs')
+
+/* ------------------------------------------------------------
+ * 受限环境兜底：CI / 容器 / 服务账号下 %APPDATA% 可能未定义，
+ * Electron 便无法确定用户数据目录，进而影响主进程初始化。
+ * ------------------------------------------------------------ */
+try {
+  if (!app.getPath('userData')) throw new Error('返回值为空')
+} catch (err) {
+  // 这里必须把真实原因打出来。
+  // 早先写的是空 catch，把失败原因整个吞掉，导致排查时只能看到后续
+  // app.setPath 的二次报错（TypeError: reading 'setPath'），方向被带偏。
+  console.warn('[风候] 获取 userData 失败，改用临时目录：', err && err.message)
+  app.setPath('userData', path.join(os.tmpdir(), 'fenghou-data'))
+}
+
+const DEV_URL = process.env.FENGHOU_DEV_URL || 'http://127.0.0.1:5180'
+const isDev = !app.isPackaged && !process.argv.includes('--prod')
+const isSmokeTest = process.argv.includes('--smoke-test')
+
+// 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
+if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
+  app.commandLine.appendSwitch('disable-gpu')
+  app.disableHardwareAcceleration()
+}
+
+/* ============================================================
+ * 模型设置存储
+ *
+ *  - 非敏感项（provider / baseUrl / model / 温度等）→ settings.json
+ *  - API Key → 用系统级安全存储加密后单独落盘（Windows 走 DPAPI）
+ *  - settings:get 只回传 hasApiKey 布尔值，明文永不进入渲染进程
+ * ============================================================ */
+
+const PROVIDER_PRESETS = {
+  deepseek: {
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-chat',
+    requiresKey: true,
+    note: '国产已备案，性价比高，注册即用',
+  },
+  qwen: {
+    label: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    requiresKey: true,
+    note: '阿里云百炼平台，国产已备案',
+  },
+  ollama: {
+    label: 'Ollama（本地离线）',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'qwen2.5:7b',
+    requiresKey: false,
+    note: '完全本地运行，数据不出机器，无需 Key',
+  },
+}
+
+/** 多模态能力的配置结构。
+ * 每种能力独立配置供应商与模型 —— 文生图 / 视频的模型与对话模型完全不同
+ * （如 DALL-E、CogVideo、Wan），且可能来自不同服务商，不能共用 model 字段。
+ * enabled=false 时界面不显示对应功能入口，避免用户点了没反应。
+ *
+ * 当前只是**预留配置**：UI 与持久化已就绪，实际的生成调用等接入时实现。 */
+const ABILITY_KEYS = ['textToImage', 'imageToImage', 'textToVideo', 'imageToVideo']
+
+function defaultAbilities() {
+  const o = {}
+  for (const k of ABILITY_KEYS) o[k] = { enabled: false, provider: '', model: '', baseUrl: '' }
+  return o
+}
+
+/** 清洗前端传来的 abilities：只保留已知能力与已知字段，其余丢弃。
+ * 严格清洗是必要的 —— settings.json 是直接合并写入的，不设防的话
+ * 任意字段都能被塞进配置文件。 */
+function sanitizeAbilities(input) {
+  const out = defaultAbilities()
+  if (!input || typeof input !== 'object') return out
+  for (const k of ABILITY_KEYS) {
+    const v = input[k]
+    if (!v || typeof v !== 'object') continue
+    out[k].enabled = Boolean(v.enabled)
+    out[k].provider = String(v.provider || '').slice(0, 60)
+    out[k].model = String(v.model || '').slice(0, 120)
+    out[k].baseUrl = String(v.baseUrl || '').slice(0, 300)
+  }
+  return out
+}
+
+const DEFAULT_SETTINGS = {
+  provider: 'deepseek',
+  baseUrl: PROVIDER_PRESETS.deepseek.baseUrl,
+  model: PROVIDER_PRESETS.deepseek.model,
+  temperature: 0.7,
+  maxTokens: 2048,
+  systemPrompt: '你是风候，一个可靠、务实的 AI 智能体管家。回答简洁准确，不确定时明确说明。',
+  abilities: defaultAbilities(),
+}
+
+/* ============================================================
+ * 本地账户与登录态
+ *
+ * ⚠️ 这是**本地账户**：没有服务器参与校验，账户文件就在本机。
+ *    它提供的是「使用者身份 + 数据隔离」，不是安全防护 ——
+ *    任何能登录该操作系统账户的人都能直接读到这些文件。
+ *    界面必须如实说明，不要包装成联网账号。
+ *
+ * 数据隔离方式：每位用户一个目录 users/<id>/
+ *   settings.json / secret.bin / channel-token.bin / conversations/
+ * 切换账户后，会话、API Key、资料目录授权互不可见。
+ * ============================================================ */
+
+const USER_ROOT = () => app.getPath('userData')
+
+const accounts = new AccountStore({
+  file: path.join(USER_ROOT(), 'accounts.json'),
+  log: (m) => console.log(m),
+})
+accounts.load()
+
+/** @type {{id:string,name:string} | null} */
+let currentUser = null
+
+const sessionFile = () => path.join(USER_ROOT(), 'session.json')
+
+function writeSession(obj) {
+  try {
+    fs.mkdirSync(path.dirname(sessionFile()), { recursive: true })
+    fs.writeFileSync(sessionFile(), JSON.stringify(obj), 'utf8')
+  } catch (e) {
+    console.warn('[账户] 登录态保存失败：', e && e.message)
+  }
+}
+
+/** 读登录态。文件不存在或格式不对都表示「没记住登录」，属正常情况 */
+function readSession() {
+  try {
+    const o = JSON.parse(fs.readFileSync(sessionFile(), 'utf8'))
+    return o && o.userId ? o : null
+  } catch {
+    return null
+  }
+}
+
+function clearSession() {
+  try {
+    fs.writeFileSync(sessionFile(), '{}', 'utf8')
+  } catch (e) {
+    console.warn('[账户] 登录态清除失败：', e && e.message)
+  }
+}
+
+/**
+ * 用户 id 会被当作目录名使用，因此必须校验。
+ *
+ * 本地账户的 id 由 accounts.cjs 的 newId() 生成，天然安全；但**接入后端之后
+ * id 来自服务端，属于不可信输入** —— 若服务端（或被劫持的响应）返回
+ * `../../../Windows`，就能把用户数据目录指到任意位置，读写都会越界。
+ *
+ * 所以这里不能依赖「id 一定是自己生成的」这个隐含假设。
+ * 会话 id 早就有同样的校验，用户 id 之前漏了 —— 补上。
+ */
+function assertSafeUserId(id) {
+  const s = String(id == null ? '' : id)
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(s)) {
+    throw new Error('非法的用户标识，已拒绝访问其数据目录')
+  }
+  return s
+}
+
+function userDir() {
+  return currentUser ? path.join(USER_ROOT(), 'users', assertSafeUserId(currentUser.id)) : null
+}
+
+/** 所有「需要用户身份」的能力统一从这里取，未登录直接抛错 */
+function requireUser() {
+  if (!currentUser) throw new Error('尚未登录')
+  return currentUser
+}
+
+function requireUserDir() {
+  const d = userDir()
+  if (!d) throw new Error('尚未登录')
+  return d
+}
+
+/**
+ * 把旧版本遗留在 userData 根目录的数据迁进首个账户。
+ * 少了这一步，用户注册完第一个账户会发现「东西全不见了」。
+ * 只在目标不存在时迁移，绝不覆盖已有数据。
+ */
+function migrateLegacyData(userId) {
+  const root = USER_ROOT()
+  const safeId = assertSafeUserId(userId)
+  const target = path.join(root, 'users', safeId)
+  const moved = []
+  try {
+    fs.mkdirSync(target, { recursive: true })
+    for (const name of ['settings.json', 'secret.bin', 'channel-token.bin']) {
+      const src = path.join(root, name)
+      const dst = path.join(target, name)
+      try {
+        if (!fs.existsSync(src) || fs.existsSync(dst)) continue
+        fs.renameSync(src, dst)
+        moved.push(name)
+      } catch (e) {
+        console.warn('[账户] 迁移 ' + name + ' 失败：', e && e.message)
+      }
+    }
+    const srcDir = path.join(root, 'conversations')
+    const dstDir = path.join(target, 'conversations')
+    if (fs.existsSync(srcDir) && !fs.existsSync(dstDir)) {
+      try {
+        fs.renameSync(srcDir, dstDir)
+        moved.push('conversations/')
+      } catch (e) {
+        console.warn('[账户] 迁移会话目录失败：', e && e.message)
+      }
+    }
+  } catch (e) {
+    console.warn('[账户] 迁移过程出错：', e && e.message)
+  }
+  return moved
+}
+
+/**
+ * 切换当前用户。
+ *
+ * 必须把「上一位用户留下的状态」清干净：资料目录授权、检索索引、
+ * 写入开关、通道监听、待确认提议。漏掉任何一项，下一位用户就会
+ * 看到不属于他的东西。
+ */
+async function activateUser(user) {
+  currentUser = { id: user.id, name: user.name }
+
+  conversations.useDir(path.join(userDir(), 'conversations'))
+
+  workspaceRoot = null
+  kbIndex = null
+  kbAbort = true
+  writer.setEnabled(false)
+
+  await stopLocalChannel()
+  channelLan = false
+}
+
+/** 启动时按「记住我」恢复登录态。放在 whenReady 里调用，确保各模块已就绪 */
+async function restoreSessionNow() {
+  const s = readSession()
+  if (!s) return null
+  const acc = accounts.list().find((a) => a.id === s.userId)
+  if (!acc) {
+    // 账户已被删除，登录态作废
+    clearSession()
+    return null
+  }
+  await activateUser({ id: acc.id, name: acc.name })
+  return currentUser
+}
+
+const settingsPath = () => path.join(requireUserDir(), 'settings.json')
+const secretPath = () => path.join(requireUserDir(), 'secret.bin')
+
+function readSettings() {
+  try {
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }
+  } catch {
+    return { ...DEFAULT_SETTINGS }
+  }
+}
+
+function writeSettings(patch) {
+  const next = { ...readSettings(), ...patch }
+  fs.mkdirSync(path.dirname(settingsPath()), { recursive: true })
+  fs.writeFileSync(settingsPath(), JSON.stringify(next, null, 2), 'utf8')
+  return next
+}
+
+function readApiKey() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null
+    return safeStorage.decryptString(fs.readFileSync(secretPath()))
+  } catch {
+    return null
+  }
+}
+
+function writeApiKey(key) {
+  try {
+    if (!key) {
+      fs.writeFileSync(secretPath(), Buffer.alloc(0))
+      return
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error('当前系统不支持安全存储，无法保存 API Key')
+    }
+    fs.mkdirSync(path.dirname(secretPath()), { recursive: true })
+    fs.writeFileSync(secretPath(), safeStorage.encryptString(key))
+  } catch (err) {
+    if (String(err.message).includes('安全存储')) throw err
+    console.warn('[settings] 写入密钥失败：', err.message)
+  }
+}
+
+/* ============================================================
+ * 对话：流式调用 OpenAI 兼容接口
+ * （DeepSeek / 通义 兼容模式 / Ollama 均走同一套协议）
+ * ============================================================ */
+
+const activeChats = new Map() // requestId -> AbortController
+const REQUEST_TIMEOUT_MS = 120000
+
+/** 从第三方网关（New API / One API 等）的响应体里取出可读的错误说明 */
+function extractApiMessage(body) {
+  try {
+    const j = JSON.parse(body)
+    if (j && j.error && j.error.message) return String(j.error.message)
+    if (j && j.message) return String(j.message)
+  } catch {
+    /* 不是 JSON，交给调用方兜底 */
+  }
+  return ''
+}
+
+function humanizeHttpError(status, body) {
+  const detail = extractApiMessage(body)
+
+  if (detail) {
+    if (detail.indexOf('no access to model') >= 0) {
+      const after = detail.split('model ')[1] || ''
+      const name = after.split(' ')[0] || '该模型'
+      return (
+        '这个 Key 无权访问「' + name + '」。通常是模型名不对，或该 Key 所属分组不含此模型。' +
+        '请在下方点「拉取可用模型」，从列表里选一个真实存在的名字。'
+      )
+    }
+    if (detail.indexOf('Invalid token') >= 0 || detail.indexOf('invalid api key') >= 0) {
+      return 'API Key 无效或已过期。请到「设置」里重新填写。'
+    }
+    if (detail.indexOf('Insufficient') >= 0 || detail.indexOf('quota') >= 0) {
+      return '余额或额度不足：' + detail
+    }
+    if (detail.indexOf('model not found') >= 0 || detail.indexOf('does not exist') >= 0) {
+      return '服务商没有这个模型：' + detail + '。请点「拉取可用模型」核对。'
+    }
+    return '请求失败（HTTP ' + status + '）：' + detail
+  }
+
+  if (status === 401) return 'API Key 无效或已过期（401）。请到「设置」里重新填写。'
+  if (status === 402) return '账户余额不足（402）。请检查服务商后台。'
+  if (status === 403) {
+    return '服务端拒绝了这次请求（403）。常见原因是模型名不对，或该 Key 没有对应权限。请点「拉取可用模型」核对。'
+  }
+  if (status === 404) return '接口地址不对（404）。请确认地址是否以 /v1 结尾。'
+  if (status === 429) return '请求过于频繁或超出配额（429），请稍后再试。'
+  if (status >= 500) return '服务商暂时不可用（HTTP ' + status + '），请稍后重试。'
+  return '请求失败（HTTP ' + status + '）：' + String(body).slice(0, 200)
+}
+
+/* ============================================================
+ * 资料库检索（本地 BM25，无第三方依赖、索引不落盘）
+ * ============================================================ */
+
+const RETRIEVAL_TOP_K = 6
+const RETRIEVAL_MAX_PER_FILE = 3
+const RETRIEVAL_MAX_CHARS = 6000
+
+/**
+ * 受控写入器。
+ *
+ * 关键点：它复用 workspace 的路径边界校验（resolveInWorkspace）与敏感文件判断
+ * （isSensitive），所以「只能写在授权目录内」「不许碰密钥文件」这两条约束
+ * 与只读能力完全同源，不存在两套规则各说各话的可能。
+ *
+ * 默认关闭。开启后模型也只能「提议」，必须由人在界面上逐条确认才落盘。
+ */
+const writer = new ControlledWriter({
+  resolveInWorkspace,
+  isSensitive,
+  log: (m) => console.log('[写入]', m),
+})
+
+/**
+ * 会话存储。
+ *
+ * 目录**不在这里固定** —— 它取决于当前登录用户，
+ * 由 activateUser() 在登录/切换时调 useDir() 指定。
+ * 未登录时 useDir(null)，任何写入都会被拒绝。
+ */
+const conversations = new ConversationStore({
+  log: (m) => console.log(m),
+})
+
+/** @type {{bm25:object, chunks:Array, files:Array, stats:object} | null} */
+let kbIndex = null
+let kbBuilding = false
+let kbAbort = false
+
+/** 取用于检索的查询文本：优先用渲染层显式传入的原始提问 */
+function pickQueryText(explicit, messages) {
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim()
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i] && messages[i].role === 'user') return String(messages[i].content || '')
+  }
+  return ''
+}
+
+/** 检索并按总字符上限裁剪，避免把上下文撑爆 */
+function selectSources(index, query, maxChars) {
+  const hits = searchIndex(index, query, {
+    topK: RETRIEVAL_TOP_K,
+    maxPerFile: RETRIEVAL_MAX_PER_FILE,
+  })
+  const out = []
+  let total = 0
+  for (const h of hits) {
+    if (total + h.text.length > maxChars && out.length > 0) break
+    out.push(h)
+    total += h.text.length
+  }
+  return out
+}
+
+/**
+ * 告知模型「可以提议写入文件」以及确切格式。
+ *
+ * 为什么必须单独注入、而不写进可配置的系统提示词：
+ *   系统提示词是用户自己编辑的，改一次就可能把格式说明弄丢，
+ *   而格式一错，提议就会被静默忽略（表现为「让它存文件它不存」）。
+ *   这段说明跟着能力开关走，能力开了才注入，能力关了就不出现。
+ *
+ * 同时刻意写明约束：越界路径与密钥类文件会在服务端被直接拒绝，
+ * 让模型少产生注定失败的提议。
+ */
+function buildWriteCapabilityNotice() {
+  const W = require('./writer.cjs')
+  return {
+    role: 'system',
+    content: [
+      '你具备「提议写入文件」的能力。注意：你只能提议，用户必须在界面上逐条确认，文件才会真正写入。',
+      '当且仅当用户明确要求生成或保存文件时，在回复末尾附上下面这段标记（可以有多条）：',
+      W.OPEN_TAG,
+      '{"path":"相对路径.md","content":"该文件的完整内容"}',
+      W.CLOSE_TAG,
+      '硬性约束（违反会被系统拒绝）：',
+      '- path 必须是相对路径，且位于用户已授权的资料目录内，不得包含 ..',
+      '- 不得写入 .env、*.key、id_rsa 等密钥类文件',
+      '- 单个文件不超过 ' + Math.round(W.limits.MAX_WRITE_BYTES / 1024) + ' KB',
+      '用户没有要求保存文件时，不要输出这段标记。标记之外仍要正常写你的文字回复。',
+    ].join('\n'),
+  }
+}
+
+/**
+ * 把检索命中拼成要注入的系统消息。
+ *
+ * 抽成独立纯函数有两个原因：
+ *   1. 能被自检直接验证，不必真实调用模型（否则这段逻辑永远没被测到）
+ *   2. 注入内容与检索解耦，将来换检索算法不影响这里
+ */
+function buildRetrievalMessage(sources) {
+  if (!sources || sources.length === 0) return null
+  const ctx = sources
+    .map((s, i) => '【资料 ' + (i + 1) + '：' + s.rel + '】\n' + s.text)
+    .join('\n\n')
+  return {
+    role: 'system',
+    content:
+      '下面是从用户本机资料库中检索到的相关片段，请优先依据它们回答；' +
+      '引用时注明来源文件名。若片段不足以回答，请明确说明。\n\n' +
+      ctx,
+  }
+}
+
+/**
+ * 调用模型，流式回调增量，返回完整回复。
+ *
+ * 抽成独立函数是为了被两条链路复用：
+ *   1. 本机界面（streamChat → 经 IPC 把增量推给渲染层）
+ *   2. 远端通道（管线 → 累积完整结果后异步推送，因为企微要求 3 分钟内回复）
+ * 此前这段逻辑内嵌在 streamChat 里，导致远端通道无法复用、也无法被测试。
+ *
+ * @param {{messages: Array, onDelta?: Function, signal?: AbortSignal}} p
+ * @returns {Promise<string>} 完整回复文本
+ */
+async function runCompletion(p) {
+  const s = readSettings()
+  const preset = PROVIDER_PRESETS[s.provider]
+  const apiKey = readApiKey()
+
+  if (preset && preset.requiresKey && !apiKey) {
+    throw new Error('尚未配置 API Key。请先到「设置」里填写。')
+  }
+
+  const url = s.baseUrl.replace(/\/+$/, '') + '/chat/completions'
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+    },
+    body: JSON.stringify({
+      model: s.model,
+      messages: p.messages,
+      stream: true,
+      temperature: s.temperature,
+      max_tokens: s.maxTokens,
+    }),
+    signal: p.signal,
+  })
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(humanizeHttpError(res.status, body))
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let full = ''
+
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+
+    const lines = buffer.split('\n')
+    buffer = lines.pop() || ''
+
+    for (const raw of lines) {
+      const line = raw.trim()
+      if (!line.startsWith('data:')) continue
+      const chunk = line.slice(5).trim()
+      if (chunk === '[DONE]') return full
+      try {
+        const json = JSON.parse(chunk)
+        const delta = json.choices && json.choices[0] && json.choices[0].delta
+        const text = delta && delta.content
+        if (text) {
+          full += text
+          if (p.onDelta) p.onDelta(text)
+        }
+      } catch {
+        /* 分片不完整，等下一轮拼接 */
+      }
+    }
+  }
+  return full
+}
+
+async function streamChat(event, payload) {
+  const { requestId, messages } = payload || {}
+  if (!requestId || !Array.isArray(messages)) throw new Error('请求参数不完整')
+
+  /* ---------------- 检索增强 ----------------
+   * 开启后，先从本机索引里取出最相关的若干片段，只把这些命中内容送进上下文，
+   * 而不是整篇文档 —— 既省 token，也让大文件夹真正可用。
+   *
+   * 安全说明：片段来自用户本机文件，属于「不可信输入」。这里只是把它们作为
+   * 资料交付给模型，不改变系统提示词划定的权限边界；后续接入工具调用时，
+   * 必须遵守「不可信输入 / 敏感数据访问 / 对外通信」三者不同时存在的原则。
+   * ------------------------------------------ */
+  let sources = []
+  if (payload.useRetrieval && kbIndex && kbIndex.chunks.length > 0) {
+    const query = pickQueryText(payload.query, messages)
+    sources = selectSources(kbIndex, query, RETRIEVAL_MAX_CHARS)
+
+    if (sources.length > 0) {
+      const injected = buildRetrievalMessage(sources)
+      if (injected) {
+        // 插到最后一条用户消息之前，保证用户的提问仍在末尾
+        messages.splice(messages.length - 1, 0, injected)
+      }
+    }
+
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('chat:sources', {
+        requestId,
+        sources: sources.map((s) => ({ rel: s.rel, kind: s.kind, seq: s.seq, score: s.score })),
+      })
+    }
+  }
+
+  // 写入能力开启时，必须告知模型「可以提议写入」以及确切格式。
+  // 少了这段，模型根本不会产出提议，功能看起来就像坏的。
+  if (writer.enabled) {
+    messages.splice(messages.length - 1, 0, buildWriteCapabilityNotice())
+  }
+
+  const controller = new AbortController()
+  activeChats.set(requestId, controller)
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+
+  try {
+    let full = ''
+    await runCompletion({
+      messages,
+      signal: controller.signal,
+      onDelta: (text) => {
+        full += text
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('chat:chunk', { requestId, delta: text })
+        }
+      },
+    })
+
+    /* ---------------- 写入提议 ----------------
+     * 只在写入能力开启时才解析。返回的 clean 正文已经把提议块去掉，
+     * 回传界面替换掉原文，免得用户看到那段结构化标记。
+     *
+     * 注意：这里只做「登记待确认」，绝不落盘。落盘必须由人在界面上确认。
+     * 远端通道（手机来的指令）刻意不解析提议 —— 确认动作必须在电脑前完成。
+     * ------------------------------------------ */
+    const parsed = writer.enabled
+      ? writer.propose(full, 'model')
+      : { clean: full, accepted: [], errors: [] }
+
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('chat:final', {
+        requestId,
+        text: parsed.clean,
+        proposals: parsed.accepted.map((p) => ({
+          id: p.id,
+          rel: p.rel,
+          bytes: p.bytes,
+          overwrite: p.overwrite,
+        })),
+        errors: parsed.errors,
+      })
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('请求已取消或超时（超过 ' + REQUEST_TIMEOUT_MS / 1000 + ' 秒）')
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+    activeChats.delete(requestId)
+  }
+}
+
+/* ============================================================
+ * 窗口
+ * ============================================================ */
+
+/** @type {BrowserWindow | null} */
+let win = null
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 960,
+    minHeight: 620,
+    title: '风候',
+    backgroundColor: '#f4f6f8',
+    show: !isSmokeTest,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      nativeWindowOpen: false,
+    },
+  })
+
+  // 标题固定为「风候」，不让页面改写
+  win.on('page-title-updated', (e) => e.preventDefault())
+
+  if (isDev) {
+    win.loadURL(DEV_URL)
+  } else {
+    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+  }
+
+  // 外链一律交给系统浏览器，应用内不做任何导航
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('will-navigate', (e, url) => {
+    const allowed = url.startsWith(DEV_URL) || url.startsWith('file://')
+    if (!allowed) {
+      e.preventDefault()
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    }
+  })
+
+  return win
+}
+
+/* ============================================================
+ * 本地资料能力（只读）
+ *
+ * 安全红线，改动前务必确认：
+ *   1. 只能访问用户通过系统对话框「显式选择」的目录，不扫描全盘、不预置任何路径
+ *   2. 每次访问都做路径边界校验，`..` 越界一律拒绝（防目录穿越）
+ *   3. 只读：不提供写入 / 删除 / 重命名 / 执行
+ *   4. 单文件大小上限，超大文件直接拒绝而非截断（避免误读半个文件）
+ *   5. 密钥类文件按扩展名与文件名双重拦截
+ *   6. 二进制文件不预览
+ * ============================================================ */
+
+let workspaceRoot = null // 当前已授权目录；仅存在于本次运行期，不落盘
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024
+const MAX_LIST_ENTRIES = 500
+
+// 按「扩展名」拦截
+const DENY_EXT = new Set([
+  '.key', '.pem', '.pfx', '.p12', '.keystore', '.jks', '.ppk', '.asc', '.gpg',
+])
+
+// 按「完整文件名」拦截。
+// 关键：点开头的文件（.env / .npmrc / .netrc ...）path.extname 返回空串，
+// 它们只能按文件名匹配，绝不能放进 DENY_EXT —— 早先混放导致整类文件漏拦，
+// 是 selfTestGuards() 抓出来的。改动此表后务必跑 npm run smoke。
+const DENY_NAME = new Set([
+  '.env', '.npmrc', '.netrc', '.htpasswd', '.pgpass', '.git-credentials',
+  'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa',
+  'credentials', 'shadow', 'passwd',
+])
+
+function formatSize(n) {
+  if (n < 1024) return n + ' B'
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
+  return (n / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+/** 校验目标路径确实位于授权目录内 */
+function assertInside(root, target) {
+  const rel = path.relative(root, target)
+  if (rel === '') return
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('越界访问已被拒绝：目标不在授权目录内')
+  }
+}
+
+/** 把界面传来的相对路径解析为授权目录内的绝对路径 */
+function resolveInWorkspace(relPath) {
+  if (!workspaceRoot) throw new Error('尚未选择资料目录')
+  const abs = path.resolve(workspaceRoot, relPath || '.')
+  assertInside(workspaceRoot, abs)
+  return abs
+}
+
+function isSensitive(filePath) {
+  const base = path.basename(filePath).toLowerCase()
+  const ext = path.extname(base).toLowerCase()
+
+  if (DENY_EXT.has(ext)) return true
+  if (DENY_NAME.has(base)) return true
+  // 带后缀的变体：.env.local / .env.production / .env.development ...
+  if (base.startsWith('.env.')) return true
+
+  return false
+}
+
+/** 相对路径统一用正斜杠，便于界面展示与跨平台一致 */
+function toRel(abs) {
+  return path.relative(workspaceRoot, abs).split(path.sep).join('/')
+}
+
+/**
+ * 安全边界自检：路径越界与敏感文件必须被拦下。
+ * 这段逻辑不依赖界面，可被 npm run smoke 直接验证 —— 安全相关的改动都必须过这里。
+ */
+function selfTestGuards() {
+  const fails = []
+  const root = path.resolve('C:/fenghou-ws')
+
+  const pathCases = [
+    ['a.txt', true],
+    ['sub/a.txt', true],
+    ['sub/deep/b.txt', true],
+    ['../secret.txt', false],
+    ['sub/../../secret.txt', false],
+    ['C:/windows/system32/config/sam', false],
+    ['..', false],
+  ]
+  for (const [rel, shouldPass] of pathCases) {
+    let passed = true
+    try {
+      assertInside(root, path.resolve(root, rel))
+    } catch {
+      passed = false
+    }
+    if (passed !== shouldPass) {
+      fails.push('path"' + rel + '" 期望' + shouldPass + ' 实际' + passed)
+    }
+  }
+
+  const fileCases = [
+    // 应当放行
+    ['notes.txt', false],
+    ['data.csv', false],
+    ['archive.zip', false],
+    ['report.md', false],
+    ['readme', false],
+    ['main.cjs', false],
+    // 应当拦截
+    ['server.key', true],
+    ['cert.pem', true],
+    ['store.p12', true],
+    ['client.pfx', true],
+    ['.env', true],
+    ['.env.local', true],
+    ['.env.production', true],
+    ['.npmrc', true],
+    ['.netrc', true],
+    ['id_rsa', true],
+    ['id_ed25519', true],
+    ['credentials', true],
+  ]
+  for (const [name, shouldDeny] of fileCases) {
+    const denied = isSensitive(path.join(root, name))
+    if (denied !== shouldDeny) {
+      fails.push('file"' + name + '" 期望拦截' + shouldDeny + ' 实际' + denied)
+    }
+  }
+
+  return fails
+}
+
+/**
+ * 解析器冒烟自检：真实生成文件 → 真实解析 → 断言内容。
+ * 重点验证两件事：
+ *   1. 解析库能否在 Electron 主进程里正常加载（pdfjs 是 ESM 包，加载方式易出问题）
+ *   2. 异常输入是否被「拒绝」而不是「崩溃」
+ */
+async function selfTestExtractors() {
+  const fails = []
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-ext-'))
+
+  try {
+    // 1) Excel：用 exceljs 真实写一个再解析回来
+    try {
+      const ExcelJS = require('exceljs')
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('测试表')
+      ws.addRow(['姓名', '金额'])
+      ws.addRow(['张三', 1234])
+      const xlsxPath = path.join(tmpDir, 'probe.xlsx')
+      await wb.xlsx.writeFile(xlsxPath)
+
+      const r = await extractText(xlsxPath)
+      if (r.kind !== 'xlsx') fails.push('xlsx: kind 应为 xlsx，实际 ' + r.kind)
+      if (r.text.indexOf('张三') < 0) fails.push('xlsx: 未取到单元格内容')
+      if (r.text.indexOf('1234') < 0) fails.push('xlsx: 未取到数值单元格')
+    } catch (e) {
+      fails.push('xlsx 解析抛错: ' + e.message)
+    }
+
+    // 2) 文本类：md
+    try {
+      const mdPath = path.join(tmpDir, 'probe.md')
+      fs.writeFileSync(mdPath, '标题行\n正文内容', 'utf8')
+      const r = await extractText(mdPath)
+      if (r.text.indexOf('正文内容') < 0) fails.push('markdown: 未取到正文')
+      if (r.kind !== 'text') fails.push('markdown: kind 应为 text')
+    } catch (e) {
+      fails.push('markdown 解析抛错: ' + e.message)
+    }
+
+    // 3) 二进制伪装成 .txt：必须被拒绝而不是崩溃
+    try {
+      const binPath = path.join(tmpDir, 'probe.txt')
+      fs.writeFileSync(binPath, Buffer.from([0, 1, 2, 3, 255]))
+      let threw = false
+      try {
+        await extractText(binPath)
+      } catch {
+        threw = true
+      }
+      if (!threw) fails.push('二进制文件应当被拒绝，实际被放行')
+    } catch (e) {
+      fails.push('二进制用例异常: ' + e.message)
+    }
+
+    // 4) 不支持的格式：应给出可读错误
+    try {
+      const fakePath = path.join(tmpDir, 'probe.pptx')
+      fs.writeFileSync(fakePath, 'x', 'utf8')
+      let msg = ''
+      try {
+        await extractText(fakePath)
+      } catch (err) {
+        msg = err.message
+      }
+      if (!msg) fails.push('.pptx 应当被拒绝并给出提示')
+    } catch (e) {
+      fails.push('不支持格式用例异常: ' + e.message)
+    }
+
+    // 5) pdfjs 模块可加载（ESM 动态导入方式是否正确）
+    try {
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      if (typeof pdfjs.getDocument !== 'function') {
+        fails.push('pdfjs 加载后缺少 getDocument')
+      }
+    } catch (e) {
+      fails.push('pdfjs 加载失败: ' + e.message)
+    }
+
+    // 6) mammoth 可加载
+    try {
+      const mammoth = require('mammoth')
+      if (typeof mammoth.extractRawText !== 'function') {
+        fails.push('mammoth 加载后缺少 extractRawText')
+      }
+    } catch (e) {
+      fails.push('mammoth 加载失败: ' + e.message)
+    }
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 受限环境删除可能失败，不影响结论 */
+    }
+  }
+
+  return fails
+}
+
+/**
+ * 检索层自检：分词 / 切块 / 相关性排序 / 噪声抑制 / 端到端建索引。
+ * 不 mock —— 真实生成文件、真实解析、真实检索、断言命中结果。
+ */
+async function selfTestRetrieval() {
+  const {
+    tokenize,
+    chunkText,
+    Bm25,
+    buildIndex: buildIdx,
+    search: searchIdx,
+  } = require('./retrieval.cjs')
+
+  const fails = []
+
+  // 1) 中文分词：必须产出双字词（中文无空格，双字是主要信号）
+  const tk = tokenize('风候是一个桌面客户端')
+  if (tk.indexOf('风候') < 0) fails.push('tokenize: 缺少中文双字词「风候」')
+  if (tk.indexOf('桌面') < 0) fails.push('tokenize: 缺少中文双字词「桌面」')
+  if (tk.some((t) => !t)) fails.push('tokenize: 出现空词元')
+
+  // 2) 切块：长文本应切成多片，且相邻片段有重叠
+  const para = (n) => '第' + n + '段：用于验证切块逻辑的填充内容。'.repeat(12)
+  const chunks = chunkText([para(1), para(2), para(3), para(4)].join('\n\n'))
+  if (chunks.length < 2) {
+    fails.push('chunkText: 长文本未被切分，实际 ' + chunks.length + ' 片')
+  } else if (chunks[1].indexOf(chunks[0].slice(-40)) < 0) {
+    fails.push('chunkText: 相邻片段之间缺少重叠，答案落在边界时会被切断')
+  }
+
+  // 3) 相关性排序 + 噪声抑制
+  const mini = { bm25: new Bm25(), chunks: [] }
+  const docs = [
+    '这台设备的电池续航时间大约为十二小时，适合长时间外出使用。',
+    '季度营收同比增长百分之二十三，主要来自企业客户续费。',
+    '如果忘记密码，可以在登录页面点击找回，通过邮箱重置。',
+    '电池在低温环境下容量会下降，冬季续航可能缩短百分之三十。',
+  ]
+  docs.forEach((d, i) => {
+    const id = mini.bm25.add(tokenize(d))
+    mini.chunks[id] = { rel: 'doc' + i + '.txt', kind: 'text', seq: 0, text: d }
+  })
+
+  const rel = searchIdx(mini, '电池续航多久', { topK: 2 })
+  if (rel.length === 0) {
+    fails.push('search: 相关查询未命中任何结果')
+  } else if (rel[0].rel !== 'doc0.txt' && rel[0].rel !== 'doc3.txt') {
+    fails.push('search: 相关性排序错误，首位为 ' + rel[0].rel)
+  }
+
+  // 回归：汉字单字词元噪声极大，纯单字命中必须被默认阈值挡下。
+  // 这条曾经真的失败过（无关查询也返回了结果），勿删。
+  const noise = searchIdx(mini, '池', { topK: 3 })
+  if (noise.length !== 0) {
+    fails.push('search: 单字噪声未被阈值挡下，返回 ' + noise.length + ' 条')
+  }
+  const none = searchIdx(mini, 'qqqqzzzz', { topK: 3 })
+  if (none.length !== 0) {
+    fails.push('search: 完全无重叠的查询返回了结果')
+  }
+
+  // 4) 端到端：真实文件 → 建索引 → 检索命中；凭据文件必须被跳过
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-kb-'))
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'deploy.md'),
+      '# 部署说明\n\n候风支持私有化部署，服务器建议 8GB 内存。',
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(tmpDir, 'billing.md'),
+      '# 计费规则\n\n按调用次数计费，每千次约三元。',
+      'utf8',
+    )
+    fs.writeFileSync(path.join(tmpDir, '.env'), 'TOKEN=must_not_be_indexed', 'utf8')
+
+    // 噪声文件与目录：不该进索引。
+    // 这组规则是拿真实语料实测后补的 —— 早先 package-lock.json 与构建产物
+    // 都会被索引，白占预算还制造噪声命中。
+    fs.mkdirSync(path.join(tmpDir, 'node_modules'))
+    fs.writeFileSync(
+      path.join(tmpDir, 'node_modules', 'junk.md'),
+      '# 依赖里的说明\n\n这段不该被索引。',
+      'utf8',
+    )
+    fs.mkdirSync(path.join(tmpDir, 'dist'))
+    fs.writeFileSync(
+      path.join(tmpDir, 'dist', 'bundle.md'),
+      '# 构建产物\n\n也不该被索引。',
+      'utf8',
+    )
+    fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{"lockfileVersion":3}', 'utf8')
+    fs.writeFileSync(path.join(tmpDir, 'app.min.js'), 'var a=1;', 'utf8')
+
+    // 正常的子目录应当被递归索引
+    fs.mkdirSync(path.join(tmpDir, 'docs'))
+    fs.writeFileSync(
+      path.join(tmpDir, 'docs', 'faq.md'),
+      '# 常见问题\n\n如何重置密码？在设置页面点击找回即可。',
+      'utf8',
+    )
+
+    const built = await buildIdx({
+      rootDir: tmpDir,
+      isSensitive: (p) => path.basename(p).toLowerCase() === '.env',
+      extract: extractText,
+      canExtract: isExtractable,
+    })
+
+    if (built.stats.indexed !== 3) {
+      fails.push('buildIndex: 应索引 3 个文件（含子目录），实际 ' + built.stats.indexed)
+    }
+    const listed = JSON.stringify(built.files)
+    if (listed.indexOf('.env') >= 0) {
+      fails.push('buildIndex: 凭据文件被纳入了索引')
+    }
+    if (listed.indexOf('node_modules') >= 0) {
+      fails.push('buildIndex: node_modules 被纳入索引')
+    }
+    if (listed.indexOf('dist/') >= 0) {
+      fails.push('buildIndex: 构建产物目录被纳入索引')
+    }
+    if (listed.indexOf('package-lock') >= 0) {
+      fails.push('buildIndex: 锁定文件被纳入索引')
+    }
+    if (listed.indexOf('.min.js') >= 0) {
+      fails.push('buildIndex: 压缩产物被纳入索引')
+    }
+
+    const d1 = searchIdx(built, '私有化部署需要多少内存', { topK: 3 })
+    if (d1.length === 0 || d1[0].rel !== 'deploy.md') {
+      fails.push('buildIndex+search: 「部署」未命中 deploy.md')
+    }
+    const d2 = searchIdx(built, '计费怎么算', { topK: 3 })
+    if (d2.length === 0 || d2[0].rel !== 'billing.md') {
+      fails.push('buildIndex+search: 「计费」未命中 billing.md')
+    }
+    // 子目录里的文件也要能被检索到
+    const d3 = searchIdx(built, '重置密码', { topK: 3 })
+    if (d3.length === 0 || d3[0].rel !== 'docs/faq.md') {
+      fails.push('buildIndex+search: 子目录文件未被检索到（实际 ' + (d3[0] ? d3[0].rel : '无命中') + '）')
+    }
+  } catch (e) {
+    fails.push('buildIndex 端到端抛错: ' + e.message)
+  } finally {
+    // 受限环境下删除可能被安全策略拦截，属预期情况，不影响结论
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 清理失败可忽略 */
+    }
+  }
+
+  // 5) 注入装配：命中片段必须真的被写进系统消息，且带上来源文件名。
+  //    这段曾是「写在 streamChat 内部、必须真实调用模型才能跑到」的逻辑，
+  //    属于测试盲区，故抽成纯函数后在此长期守住。
+  const inj = buildRetrievalMessage([
+    { rel: 'deploy.md', kind: 'text', seq: 0, score: 1, text: '服务器建议 8GB 内存。' },
+    { rel: 'billing.md', kind: 'text', seq: 1, score: 1, text: '每千次约三元。' },
+  ])
+  if (!inj || inj.role !== 'system') {
+    fails.push('buildRetrievalMessage: 未产出 system 消息')
+  } else {
+    if (inj.content.indexOf('deploy.md') < 0) {
+      fails.push('buildRetrievalMessage: 缺少来源文件名 deploy.md')
+    }
+    if (inj.content.indexOf('8GB') < 0) {
+      fails.push('buildRetrievalMessage: 缺少命中到的正文')
+    }
+    if (inj.content.indexOf('billing.md') < 0) {
+      fails.push('buildRetrievalMessage: 缺少第二处来源')
+    }
+  }
+  if (buildRetrievalMessage([]) !== null) {
+    fails.push('buildRetrievalMessage: 空命中应返回 null')
+  }
+
+  // 6) 检索查询取值：要优先用渲染层传入的「原始提问」，
+  //    因为用户消息正文里可能拼了整份文件，拿它去检索会严重跑偏。
+  const q1 = pickQueryText('电池能用多久', [{ role: 'user', content: '附带了一大段文件正文……' }])
+  if (q1 !== '电池能用多久') fails.push('pickQueryText: 未优先采用显式传入的提问')
+
+  const q2 = pickQueryText(undefined, [
+    { role: 'system', content: '系统提示' },
+    { role: 'user', content: '第二个问题' },
+  ])
+  if (q2 !== '第二个问题') fails.push('pickQueryText: 未正确回退到末条用户消息')
+
+  return fails
+}
+
+/**
+ * 远控通道自检：鉴权 / 去重 / 回执顺序 / 会话隔离 / 异常兜底 / 真实 HTTP 往返。
+ * 关键路径全部用真实 HTTP 请求打通，不做 mock。
+ */
+async function selfTestChannels() {
+  const { RemotePipeline, createLocalChannel, safeEqual } = require('./channels.cjs')
+  const fails = []
+
+  // 1) 令牌比较（定时安全）
+  if (safeEqual('abc', 'abc') !== true) fails.push('safeEqual: 相同令牌应返回 true')
+  if (safeEqual('abc', 'abd') !== false) fails.push('safeEqual: 不同令牌应返回 false')
+  if (safeEqual('abc', 'abcd') !== false) fails.push('safeEqual: 长度不同应返回 false')
+
+  // 2) 去重，且必须按用户隔离。
+  //    回归点：去重键曾只用 channel+msgId，导致不同用户 msgId 相同就互相吞掉指令。
+  const calls = []
+  const p = new RemotePipeline({
+    run: async ({ text, history }) => {
+      calls.push({ text, historyLen: history.length })
+      return 'R:' + text
+    },
+  })
+  const a1 = await p.handle({ channel: 'wecom', userId: 'A', msgId: 'x1', text: 'hi' })
+  const a2 = await p.handle({ channel: 'wecom', userId: 'A', msgId: 'x1', text: 'hi' })
+  const a3 = await p.handle({ channel: 'wecom', userId: 'B', msgId: 'x1', text: 'hi' })
+  // A 的第二条（换个 msgId，才会被接受）—— 用于验证历史累积
+  const a4 = await p.handle({ channel: 'wecom', userId: 'A', msgId: 'x2', text: 'again' })
+  if (!a1.accepted) fails.push('pipeline: 首次消息未被接受')
+  if (a2.accepted || a2.reason !== 'duplicate') fails.push('pipeline: 重复消息未被拒绝')
+  if (!a3.accepted) fails.push('pipeline: 不同用户的相同 msgId 被误判为重复')
+  if (!a4.accepted) fails.push('pipeline: 同用户换 msgId 的第二条未被接受')
+  if (calls.length !== 3) fails.push('pipeline: 处理次数应为 3，实际 ' + calls.length)
+
+  // 3) 空消息
+  const emptyR = await p.handle({ channel: 'wecom', userId: 'A', msgId: 'x9', text: '   ' })
+  if (emptyR.accepted || emptyR.reason !== 'empty') fails.push('pipeline: 空白消息未被拒绝')
+
+  // 4) 立即回执必须早于处理（企微 3 分钟硬限制）
+  const order = []
+  const p2 = new RemotePipeline({
+    run: async () => {
+      order.push('run')
+      return 'ok'
+    },
+  })
+  await p2.handle({
+    channel: 'wecom',
+    userId: 'C',
+    msgId: 'y1',
+    text: 'go',
+    onAck: async () => order.push('ack'),
+  })
+  if (order.join(',') !== 'ack,run') {
+    fails.push('pipeline: 回执未先于处理（实际 ' + order.join(',') + '）')
+  }
+
+  // 5) 会话历史累积（同一用户的后续提问要有上下文）
+  //    calls[0]=A 第一条(0 轮) / calls[1]=B 首条(0 轮) / calls[2]=A 第二条(应带 1 轮)
+  if (!calls[2] || calls[2].historyLen !== 2) {
+    fails.push('pipeline: 同用户次轮未带上历史（实际 ' + (calls[2] ? calls[2].historyLen : 'n/a') + '）')
+  }
+  if (calls[1] && calls[1].historyLen !== 0) {
+    fails.push('pipeline: 新用户的会话不应带历史（实际 ' + calls[1].historyLen + '）')
+  }
+
+  // 6) 处理异常必须被兜住，不能拖垮管线
+  const p3 = new RemotePipeline({
+    run: async () => {
+      throw new Error('boom')
+    },
+  })
+  const f3 = await p3.handle({ channel: 'local', userId: 'D', text: 'x' })
+  if (!f3.error) fails.push('pipeline: 处理异常未被捕获为 error')
+
+  // 7) 真实 HTTP 往返：鉴权 + 结果回传
+  const token = 'test-token-' + Date.now()
+  const ch = createLocalChannel({
+    pipeline: new RemotePipeline({ run: async ({ text }) => 'E:' + text }),
+    getToken: () => token,
+    port: 0, // 随机端口，避免与真实监听（8791）冲突
+  })
+  try {
+    const port = await ch.start()
+    const base = 'http://127.0.0.1:' + port
+
+    const page = await fetch(base + '/')
+    const html = await page.text()
+    if (page.status !== 200) fails.push('channel: GET / 未返回 200')
+    if (html.indexOf(token) >= 0) fails.push('channel: 页面里泄漏了令牌')
+
+    const noAuth = await fetch(base + '/command', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hi' }),
+    })
+    if (noAuth.status !== 401) fails.push('channel: 无令牌请求未被拒绝（' + noAuth.status + '）')
+
+    const badAuth = await fetch(base + '/command', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-fenghou-token': 'nope' },
+      body: JSON.stringify({ text: 'hi' }),
+    })
+    if (badAuth.status !== 401) fails.push('channel: 错误令牌未被拒绝（' + badAuth.status + '）')
+
+    const good = await fetch(base + '/command', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-fenghou-token': token },
+      body: JSON.stringify({ text: 'ping' }),
+    })
+    const gj = await good.json()
+    if (good.status !== 200 || gj.reply !== 'E:ping') {
+      fails.push('channel: 正常请求结果不正确（' + JSON.stringify(gj) + '）')
+    }
+  } catch (e) {
+    fails.push('channel HTTP 测试抛错: ' + e.message)
+  } finally {
+    // 受限环境下关闭可能失败，属预期情况，不影响结论
+    try {
+      await ch.stop()
+    } catch {
+      /* 关闭失败可忽略 */
+    }
+  }
+
+  return fails
+}
+
+/**
+ * 受控写入自检。
+ *
+ * 这是第一个会改变用户磁盘的能力，所以断言写得比较密 ——
+ * 尤其是「确认之前绝不落盘」这一条：它是整套审批流存在的意义所在。
+ */
+async function selfTestWriter() {
+  const W = require('./writer.cjs')
+  const fails = []
+  const T = W.OPEN_TAG
+  const C = W.CLOSE_TAG
+  const wrap = (path, content) => T + JSON.stringify({ path, content }) + C
+
+  // 1) 提议解析
+  const p1 = W.extractProposals('前言\n' + wrap('a.md', '你好') + '\n后记')
+  if (p1.proposals.length !== 1) fails.push('解析：应识别 1 条提议，实际 ' + p1.proposals.length)
+  if (p1.clean.indexOf(W.OPEN_TAG) >= 0) fails.push('解析：干净正文里仍残留标记')
+  if (p1.clean.indexOf('前言') < 0 || p1.clean.indexOf('后记') < 0) {
+    fails.push('解析：误删了标记之外的正文')
+  }
+
+  const p2 = W.extractProposals(T + '不是 JSON' + C)
+  if (p2.errors.length !== 1) fails.push('解析：非法 JSON 应被记为错误')
+
+  const p3 = W.extractProposals('正文' + T + '{"path":"a.md","content":"x"}')
+  if (p3.proposals.length !== 0) fails.push('解析：未闭合标记不应产出提议')
+  if (p3.clean.indexOf(T) < 0) fails.push('解析：未闭合标记应原样保留，不能吞掉内容')
+
+  const tricky = W.extractProposals(wrap('c.md', '含 ``` 围栏 与 "引号" 和\n换行'))
+  if (tricky.proposals.length !== 1 || tricky.proposals[0].content.indexOf('```') < 0) {
+    fails.push('解析：内容含围栏/引号时解析失败')
+  }
+
+  // 2) 受控写入（真实临时目录）
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-w-'))
+  const makeWriter = (ttl) =>
+    new W.ControlledWriter({
+      resolveInWorkspace: (rel) => {
+        const abs = path.resolve(tmpDir, rel || '.')
+        const r = path.relative(tmpDir, abs)
+        if (r && (r.startsWith('..') || path.isAbsolute(r))) throw new Error('越界访问已被拒绝')
+        return abs
+      },
+      isSensitive: (p) => {
+        const b = path.basename(p).toLowerCase()
+        return b === '.env' || b.endsWith('.key') || b === 'id_rsa'
+      },
+      proposalTtlMs: ttl,
+    })
+
+  try {
+    // 3) 未开启时一律忽略
+    const w1 = makeWriter()
+    const d1 = w1.propose(wrap('a.md', 'x'), 'model')
+    if (d1.accepted.length !== 0) fails.push('未开启：不应接受任何提议')
+    if (w1.pending().length !== 0) fails.push('未开启：待确认列表应为空')
+
+    // 4) 越界 / 密钥文件 / 超限 —— 提议阶段就拦下
+    const w2 = makeWriter()
+    w2.setEnabled(true)
+    if (w2.propose(wrap('../escape.md', 'x'), 'model').accepted.length !== 0) {
+      fails.push('越界路径未被拒绝')
+    }
+    if (w2.propose(wrap('.env', 'x'), 'model').accepted.length !== 0) {
+      fails.push('密钥文件 .env 未被拒绝')
+    }
+    if (w2.propose(wrap('a.key', 'x'), 'model').accepted.length !== 0) {
+      fails.push('密钥文件 .key 未被拒绝')
+    }
+    const big = 'x'.repeat(W.limits.MAX_WRITE_BYTES + 10)
+    if (w2.propose(wrap('big.md', big), 'model').accepted.length !== 0) {
+      fails.push('超限内容未被拒绝')
+    }
+
+    // 5) 关键断言：确认之前绝不落盘
+    const w3 = makeWriter()
+    w3.setEnabled(true)
+    const acc = w3.propose(wrap('new.md', '# 标题\n\n正文内容'), 'model').accepted
+    if (acc.length !== 1) fails.push('正常提议未被接受')
+    if (acc[0] && acc[0].overwrite !== false) fails.push('新文件的 overwrite 标记应为 false')
+    if (fs.existsSync(path.join(tmpDir, 'new.md'))) {
+      fails.push('【严重】确认之前文件就已经落盘了')
+    }
+
+    // 6) 确认后落盘
+    const conf = await w3.confirm(acc[0].id)
+    if (!conf.ok) fails.push('确认写入失败：' + conf.message)
+    let onDisk = ''
+    try {
+      onDisk = fs.readFileSync(path.join(tmpDir, 'new.md'), 'utf8')
+    } catch (e) {
+      fails.push('确认后文件不存在：' + e.message)
+    }
+    if (onDisk.indexOf('正文内容') < 0) fails.push('写入内容不正确')
+    if (w3.pending().length !== 0) fails.push('确认后应从待确认列表移除')
+
+    // 7) 覆盖检测 + 撤销恢复
+    const acc2 = w3.propose(wrap('new.md', '改写后的内容'), 'model').accepted
+    if (!acc2[0] || acc2[0].overwrite !== true) fails.push('已存在文件应被标记为覆盖')
+    else await w3.confirm(acc2[0].id)
+
+    const und = await w3.undo()
+    if (!und.ok) fails.push('撤销失败：' + und.message)
+    else if (und.restored !== true) fails.push('覆盖场景的撤销应标记为「已恢复」')
+    const restored = fs.readFileSync(path.join(tmpDir, 'new.md'), 'utf8')
+    if (restored.indexOf('正文内容') < 0) fails.push('撤销后内容未恢复')
+
+    // 8) 过期与关闭清理
+    const w4 = makeWriter(40)
+    w4.setEnabled(true)
+    w4.propose(wrap('t.md', 'x'), 'model')
+    if (w4.pending().length !== 1) fails.push('过期前应可见')
+    await new Promise((r) => setTimeout(r, 80))
+    if (w4.pending().length !== 0) fails.push('过期后应自动失效')
+
+    const w5 = makeWriter()
+    w5.setEnabled(true)
+    w5.propose(wrap('z.md', 'x'), 'model')
+    w5.setEnabled(false)
+    if (w5.pending().length !== 0) fails.push('关闭能力后待确认应被清空')
+
+    // 9) 能力说明必须与解析器严格对得上。
+    //    这是最容易静默失败的地方：给模型的格式说明若与解析器不一致，
+    //    模型就永远产不出可识别的提议，而表面上看起来一切正常。
+    const notice = buildWriteCapabilityNotice()
+    if (!notice || notice.role !== 'system') {
+      fails.push('能力说明：未产出 system 消息')
+    } else {
+      if (notice.content.indexOf(T) < 0 || notice.content.indexOf(C) < 0) {
+        fails.push('能力说明：未包含提议标记')
+      }
+      const s = notice.content.indexOf(T)
+      const e = notice.content.indexOf(C, s)
+      if (s < 0 || e < 0) {
+        fails.push('能力说明：找不到完整的示例块')
+      } else {
+        // 把说明里的示例原样抠出来交给解析器 —— 等价于「模型照说明输出」的那一刻
+        const sample = notice.content.slice(s, e + C.length)
+        const parsedSample = W.extractProposals('前言\n' + sample + '\n后记')
+        if (parsedSample.proposals.length !== 1) {
+          fails.push('能力说明：示例格式无法被解析器识别（说明与实现不一致）')
+        } else {
+          const sp = parsedSample.proposals[0]
+          if (typeof sp.path !== 'string' || typeof sp.content !== 'string') {
+            fails.push('能力说明：示例解析出的字段不完整')
+          }
+        }
+      }
+      if (notice.content.indexOf('相对路径') < 0) fails.push('能力说明：未强调必须用相对路径')
+      if (notice.content.indexOf('.env') < 0) fails.push('能力说明：未写明密钥文件禁令')
+      if (notice.content.indexOf('KB') < 0) fails.push('能力说明：未写明大小上限')
+    }
+  } catch (e) {
+    fails.push('受控写入自检抛错: ' + e.message)
+  } finally {
+    // 受限环境下删除可能被拦截，属预期情况
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 清理失败可忽略 */
+    }
+  }
+
+  return fails
+}
+
+/**
+ * 会话自检。
+ *
+ * 最要紧的一条是「重新打开后数据还在」—— 这正是此前最大的缺陷
+ * （所有对话只活在内存里，关掉应用就全丢）。其余覆盖多会话隔离、
+ * 路径安全、损坏文件容错。
+ */
+async function selfTestConversations() {
+  const C = require('./conversations.cjs')
+  const fails = []
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-conv-'))
+  const storeDir = path.join(tmpDir, 'conversations')
+  const mk = () => new C.ConversationStore({ dir: storeDir })
+
+  // 1) 标题
+  if (C.makeTitle('') !== '新会话') fails.push('标题：空内容应为「新会话」')
+  if (C.makeTitle('多行\n内容') !== '多行 内容') fails.push('标题：未压平换行')
+
+  // 2) 临时字段不该落盘
+  const sm = C.sanitizeMessage({
+    id: 'm1',
+    role: 'assistant',
+    content: 'x',
+    time: 't',
+    streaming: true,
+    proposalIds: ['w1'],
+  })
+  if (sm.streaming !== undefined) fails.push('清洗：streaming 不应落盘')
+  if (sm.proposalIds !== undefined) {
+    fails.push('清洗：提议 id 不应落盘（重启后会指向不存在的提议）')
+  }
+
+  // 3) 路径安全：id 不能用来拼路径
+  const probe = mk()
+  let blocked = false
+  try {
+    probe.fileFor('../../evil')
+  } catch {
+    blocked = true
+  }
+  if (!blocked) fails.push('安全：非法 id 未被拒绝，存在目录穿越风险')
+
+  try {
+    // 4) 多会话 + 自动标题 + 相互独立
+    const s1 = mk()
+    s1.load()
+    const A = s1.create({})
+    s1.appendMessage(A.id, { id: 'u1', role: 'user', content: '甲会话的第一个问题', time: '10:00' })
+    s1.appendMessage(A.id, { id: 'a1', role: 'assistant', content: '甲的回答', time: '10:00' })
+    if (s1.get(A.id).title !== '甲会话的第一个问题') {
+      fails.push('标题：首条用户消息未成为标题（实际 ' + s1.get(A.id).title + '）')
+    }
+
+    const B = s1.create({})
+    s1.appendMessage(B.id, { id: 'bu1', role: 'user', content: '乙会话的问题', time: '10:05' })
+
+    const list = s1.list()
+    if (list.length !== 2) fails.push('多会话：应有 2 个会话，实际 ' + list.length)
+    if (list[0].id !== B.id) fails.push('排序：最近更新的应排在最前')
+    if (s1.get(A.id).messages.length !== 2 || s1.get(B.id).messages.length !== 1) {
+      fails.push('隔离：两个会话的消息数不对')
+    }
+
+    // 5) 更新消息
+    s1.updateMessage(A.id, 'a1', { content: '改写后的回答' })
+    if (s1.get(A.id).messages[1].content !== '改写后的回答') {
+      fails.push('更新：消息内容未更新')
+    }
+
+    // 6) 【关键】重新加载后数据还在
+    const s2 = mk()
+    const res = s2.load()
+    if (res.loaded !== 2) fails.push('持久化：重新加载应有 2 个会话，实际 ' + res.loaded)
+    const reA = s2.get(A.id)
+    if (!reA || reA.messages.length !== 2) {
+      fails.push('持久化：重新加载后甲会话的消息丢失')
+    } else if (reA.messages[1].content !== '改写后的回答') {
+      fails.push('持久化：改写后的内容未能持久化')
+    }
+
+    // 7) 损坏文件不应影响其他会话
+    fs.writeFileSync(path.join(storeDir, 'broken.json'), '{ 非法 JSON', 'utf8')
+    const s3 = mk()
+    const res3 = s3.load()
+    if (res3.loaded !== 2) fails.push('容错：损坏文件影响了正常会话的加载')
+    if (res3.bad !== 1) fails.push('容错：损坏文件未被计数')
+
+    // 8) 删除应同时移除文件
+    const del = s2.remove(B.id)
+    if (!del.ok) fails.push('删除：返回失败')
+    if (s2.get(B.id) !== null) fails.push('删除：内存中仍存在')
+    let fileGone = false
+    try {
+      fs.accessSync(path.join(storeDir, B.id + '.json'))
+    } catch {
+      fileGone = true
+    }
+    if (!fileGone) fails.push('删除：磁盘文件未删除')
+    // 9) 批量删除：只删指定的，未被选中的必须完好无损。
+    //    这是「每个会话彼此独立」最直接的验证 —— 界面层已单独验证过
+    //    菜单与选择模式，这里验证真正的破坏面是否被限制住。
+    {
+      const s = mk()
+      // 注意：store 层的 create() 直接返回会话对象，
+      // 包成 { ok, conversation } 的是 IPC handler，不在这一层。
+      const idA = s.create({ agentId: 'general' }).id
+      const idB = s.create({ agentId: 'general' }).id
+      const idC = s.create({ agentId: 'general' }).id
+
+      const r = s.removeMany([idA, idC])
+      if (r.removed !== 2) fails.push('批量删除：应删除 2 个，实际 ' + r.removed)
+      const rest = s.list()
+      if (rest.length !== 1) fails.push('批量删除：应剩 1 个，实际 ' + rest.length)
+      if (rest[0] && rest[0].id !== idB) {
+        fails.push('批量删除：误删了未选中的会话')
+      }
+      // get() 同样直接返回会话对象，未找到时为 null
+      const still = s.get(idB)
+      if (!still || still.id !== idB) fails.push('批量删除：未选中的会话被破坏')
+
+      // 不存在的 id 必须如实计入 failed，不能静默当成成功
+      const r2 = s.removeMany([idB, 'no-such-id'])
+      if (r2.removed !== 1) fails.push('批量删除：应删除 1 个，实际 ' + r2.removed)
+      if (r2.failed.length !== 1) fails.push('批量删除：不存在的 id 应计入 failed')
+
+      // 空数组与异常输入不应抛错
+      if (s.removeMany([]).removed !== 0) fails.push('批量删除：空数组应返回 0')
+      if (s.removeMany(null).removed !== 0) fails.push('批量删除：null 应安全返回 0')
+    }
+
+    // 10) agentId 解耦：不传 agentId 时，存进内存的应是 null，而不是 'general'。
+    //     「新建聊天」与智能体模块是无关的入口。
+    {
+      const s = mk()
+      const c = s.create({})
+      if (c.agentId !== null) {
+        fails.push('解耦：新建会话的 agentId 应为 null，实际 ' + JSON.stringify(c.agentId))
+      }
+      // 显式传 null 也应理解为「不绑定」
+      const c2 = s.create({ agentId: null })
+      if (c2.agentId !== null) {
+        fails.push('解耦：显式传 null 也应存为 null，实际 ' + JSON.stringify(c2.agentId))
+      }
+      // 显式传有效 ID 才落地
+      const c3 = s.create({ agentId: 'general' })
+      if (c3.agentId !== 'general') {
+        fails.push('解耦：显式传 ID 应原样保存，实际 ' + JSON.stringify(c3.agentId))
+      }
+    }
+
+    // 11) 自动命名：标题只反映「第一句话」，附件说明不计入。
+    {
+      const s = mk()
+      const id = s.create({}).id
+      s.appendMessage(id, {
+        id: 'm1',
+        role: 'user',
+        content: '你好，请帮我看看这份合同',
+        time: Date.now(),
+      })
+      const got1 = s.get(id)
+      if (!got1 || got1.title !== '你好，请帮我看看这份合同') {
+        fails.push('自动命名：应为「你好，请帮我看看这份合同」，实际「' + (got1 && got1.title) + '」')
+      }
+
+      // 带附件说明的场景（与前端 UI 的真实拼接一致）
+      s.appendMessage(id, {
+        id: 'm2',
+        role: 'user',
+        content: '查一下这份合规清单（附 3 份资料）',
+        time: Date.now(),
+      })
+      const got2 = s.get(id)
+      // 命名只在标题还是「新会话」时触发，第二次写消息不应覆盖
+      if (!got2 || got2.title !== '你好，请帮我看看这份合同') {
+        fails.push('自动命名：后续消息不应覆盖标题，实际「' + (got2 && got2.title) + '」')
+      }
+
+      // 验证空内容 fallback
+      const id2 = s.create({}).id
+      s.appendMessage(id2, { id: 'm3', role: 'user', content: '', time: Date.now() })
+      const got3 = s.get(id2)
+      if (!got3 || got3.title !== '新会话') {
+        fails.push('自动命名：空内容应保持「新会话」，实际「' + (got3 && got3.title) + '」')
+      }
+
+      // 首次发消息就带附件说明时，应只取「第一句话」—— 不把「（附 N 份资料）」塞进标题
+      const id3 = s.create({}).id
+      s.appendMessage(id3, { id: 'm4', role: 'user', content: '帮我看下（附 2 份资料）', time: Date.now() })
+      const got4 = s.get(id3)
+      if (!got4 || got4.title !== '帮我看下') {
+        fails.push('自动命名：附件说明不应计入标题，实际「' + (got4 && got4.title) + '」')
+      }
+    }
+
+  } catch (e) {
+    fails.push('会话自检抛错: ' + e.message)
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 受限环境删不掉，忽略 */
+    }
+  }
+
+  return fails
+}
+
+/**
+ * 账户自检。
+ *
+ * 重点盯三件事：
+ *   1. 密码绝不落明文（直接读账户文件确认）
+ *   2. 对外列表不泄漏盐与哈希
+ *   3. 失败限速、改密需验旧密码、不能删掉最后一个账户
+ */
+async function selfTestAccounts() {
+  const A = require('./accounts.cjs')
+  const fails = []
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-acc-'))
+  const file = path.join(tmpDir, 'accounts.json')
+  const mk = () => {
+    const s = new A.AccountStore({ file })
+    s.load()
+    return s
+  }
+
+  // 1) 用户名与密码规则
+  if (A.validateName('a').ok) fails.push('校验：单字符用户名不应通过')
+  if (!A.validateName('张三').ok) fails.push('校验：中文用户名应通过')
+  if (A.validateName(' 空格开头').ok) fails.push('校验：首尾空格应被拒绝')
+  if (A.validateName('x'.repeat(30)).ok) fails.push('校验：超长用户名应被拒绝')
+  if (A.validatePassword('123').ok) fails.push('校验：过短密码不应通过')
+  if (A.validatePassword('abcd1234', 'abcd1234').ok) {
+    fails.push('校验：密码与用户名相同应被拒绝')
+  }
+
+  try {
+    const s = mk()
+
+    // 2) 注册
+    const r1 = s.register('测试用户', 'good-pass-123')
+    if (!r1.ok) fails.push('注册：应成功，实际 ' + r1.message)
+    if (s.count() !== 1) fails.push('注册：账户数应为 1')
+    if (!s.hasAny()) fails.push('注册：hasAny 应为 true')
+
+    // 3) 重名
+    const r2 = s.register('测试用户', 'another-pass-1')
+    if (r2.ok) fails.push('注册：同名账户应被拒绝')
+
+    // 4) 密码不得落明文（最要紧的一条）
+    const raw = fs.readFileSync(file, 'utf8')
+    if (raw.indexOf('good-pass-123') >= 0) {
+      fails.push('【严重】账户文件里出现了密码明文')
+    }
+    const parsed = JSON.parse(raw)
+    if (parsed.accounts[0].hash === '无' || !parsed.accounts[0].salt) {
+      fails.push('注册：缺少盐或哈希')
+    }
+
+    // 5) 对外列表不泄漏凭据
+    const listed = s.list()
+    if (listed.length !== 1) fails.push('列表：应有 1 个账户')
+    const lj = JSON.stringify(listed)
+    if (lj.indexOf(parsed.accounts[0].hash) >= 0 || lj.indexOf(parsed.accounts[0].salt) >= 0) {
+      fails.push('【严重】对外列表泄漏了盐或哈希')
+    }
+    if (lj.indexOf('password') >= 0) fails.push('对外列表不应含密码字段')
+
+    // 6) 登录
+    if (!s.login('测试用户', 'good-pass-123').ok) fails.push('登录：正确密码应成功')
+    if (s.login('测试用户', 'wrong-pass-123').ok) fails.push('登录：错误密码不应成功')
+    if (s.login('不存在的用户', 'whatever-123').ok) fails.push('登录：不存在的用户不应成功')
+
+    // 7) 失败限速
+    const s2 = mk()
+    let lastMsg = ''
+    for (let i = 0; i < A.limits.MAX_FAILS + 2; i++) {
+      const r = s2.login('测试用户', 'bad-pass-' + i)
+      lastMsg = r.message
+    }
+    const locked = s2.login('测试用户', 'good-pass-123')
+    if (locked.ok) fails.push('限速：连续失败后仍能登录，限速未生效')
+    if (!/过多|锁定/.test(lastMsg)) fails.push('限速：提示文案应说明被限速，实际「' + lastMsg + '」')
+
+    // 8) 改密需验旧密码
+    const s3 = mk()
+    const uid = s3.list()[0].id
+    if (s3.changePassword(uid, 'wrong-old', 'new-pass-1234').ok) {
+      fails.push('改密：旧密码错误时不应成功')
+    }
+    if (!s3.changePassword(uid, 'good-pass-123', 'new-pass-1234').ok) {
+      fails.push('改密：旧密码正确时应成功')
+    }
+    if (!s3.login('测试用户', 'new-pass-1234').ok) fails.push('改密：新密码应可登录')
+    if (s3.login('测试用户', 'good-pass-123').ok) fails.push('改密：旧密码应失效')
+
+    // 9) 不能删掉最后一个账户
+    const del = s3.remove(uid, 'new-pass-1234')
+    if (del.ok) fails.push('删除：最后一个账户不应允许删除')
+
+    // 10) 新增第二个账户后可以删
+    const r3 = s3.register('第二用户', 'second-pass-1')
+    if (!r3.ok) fails.push('注册：第二个账户应成功')
+    const del2 = s3.remove(s3.list()[0].id, 'new-pass-1234')
+    if (!del2.ok) fails.push('删除：非最后账户应可删除，实际 ' + del2.message)
+    if (s3.count() !== 1) fails.push('删除：删除后应剩 1 个账户')
+
+    // 11) 重新加载（重启后账户还在）
+    const s4 = mk()
+    const loaded = s4.list()
+    if (loaded.length !== 1) fails.push('持久化：重新加载后账户数应仍为 1')
+    if (loaded[0] && loaded[0].name !== '第二用户') {
+      fails.push('持久化：加载到的账户名不对（' + (loaded[0] && loaded[0].name) + '）')
+    }
+
+    // 12) 用户 id 会被当作目录名使用，必须校验。
+    //     本地 id 是自己生成的所以安全，但**接入后端后 id 来自服务端**，
+    //     届时若不校验就是一个路径穿越漏洞。所以现在就把这条守住。
+    const badIds = ['../../evil', 'a/b', 'a\\b', '', '.', '..', 'x'.repeat(80), 'a b']
+    for (const b of badIds) {
+      let rejected = false
+      try {
+        assertSafeUserId(b)
+      } catch {
+        rejected = true
+      }
+      if (!rejected) fails.push('用户 id 校验：应拒绝 ' + JSON.stringify(b))
+    }
+    if (assertSafeUserId('u123-abc_XY') !== 'u123-abc_XY') {
+      fails.push('用户 id 校验：合法 id 不应被改写')
+    }
+  } catch (e) {
+    fails.push('账户自检抛错: ' + e.message)
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 受限环境删不掉，忽略 */
+    }
+  }
+
+  return fails
+}
+
+/* ============================================================
+ * IPC 白名单
+ * 新增能力必须显式登记在此处，不允许出现通用的 exec / readFile 通道。
+ * ============================================================ */
+
+ipcMain.handle('app:info', () => ({
+  name: '风候',
+  version: app.getVersion(),
+  platform: process.platform,
+  arch: process.arch,
+  electron: process.versions.electron,
+  node: process.versions.node,
+  chrome: process.versions.chrome,
+}))
+
+ipcMain.handle('workspace:pick', async () => {
+  const opts = {
+    title: '选择要交给风候的资料目录',
+    buttonLabel: '授权此目录',
+    properties: ['openDirectory', 'createDirectory'],
+  }
+  const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+  if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true }
+  workspaceRoot = path.resolve(r.filePaths[0])
+  // 换了目录就重新关闭写入：写入权限不应该"跟着用户走"，
+  // 必须在新目录上重新明确开一次。
+  writer.setEnabled(false)
+  return { ok: true, root: workspaceRoot }
+})
+
+ipcMain.handle('workspace:current', () => ({ root: workspaceRoot }))
+
+ipcMain.handle('workspace:list', async (_e, relDir) => {
+  const dir = resolveInWorkspace(relDir || '.')
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true })
+  const out = []
+  for (const ent of entries.slice(0, MAX_LIST_ENTRIES)) {
+    const abs = path.join(dir, ent.name)
+    let size = 0
+    let mtime = 0
+    try {
+      const st = await fs.promises.stat(abs)
+      size = st.size
+      mtime = st.mtimeMs
+    } catch {
+      continue
+    }
+    out.push({
+      name: ent.name,
+      isDir: ent.isDirectory(),
+      size,
+      mtime,
+      denied: ent.isFile() && isSensitive(abs),
+      extractable: ent.isFile() && isExtractable(path.extname(ent.name).toLowerCase()),
+      rel: toRel(abs),
+    })
+  }
+  out.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
+  return {
+    ok: true,
+    root: workspaceRoot,
+    relDir: relDir || '.',
+    entries: out,
+    truncated: entries.length > MAX_LIST_ENTRIES,
+  }
+})
+
+ipcMain.handle('workspace:read', async (_e, relPath) => {
+  const abs = resolveInWorkspace(relPath)
+  if (isSensitive(abs)) {
+    throw new Error('出于安全考虑，已拒绝读取这类文件（可能包含密钥或口令）')
+  }
+  const st = await fs.promises.stat(abs)
+  if (!st.isFile()) throw new Error('目标不是文件')
+  if (st.size > MAX_FILE_BYTES) {
+    throw new Error(
+      '文件过大（' + formatSize(st.size) + '），当前上限 ' + formatSize(MAX_FILE_BYTES),
+    )
+  }
+  const buf = await fs.promises.readFile(abs)
+  if (buf.includes(0)) throw new Error('这是二进制文件，暂不支持预览')
+  return { ok: true, rel: relPath, size: st.size, content: buf.toString('utf8') }
+})
+
+ipcMain.handle('workspace:extract', async (_e, relPath) => {
+  const abs = resolveInWorkspace(relPath)
+  if (isSensitive(abs)) {
+    throw new Error('出于安全考虑，已拒绝解析这类文件（可能包含密钥或口令）')
+  }
+  const r = await extractText(abs)
+  return Object.assign({ ok: true, rel: relPath }, r)
+})
+
+ipcMain.handle('workspace:revoke', () => {
+  workspaceRoot = null
+  // 撤销授权必须连带清空索引：索引里保存着资料原文片段，
+  // 授权撤销后它不应再存在于内存中。
+  kbIndex = null
+  kbAbort = true
+  // 同时关闭写入并丢弃待确认提议：目录都不再授权了，没理由还留着能写进去的入口
+  writer.setEnabled(false)
+  return { ok: true }
+})
+
+/* ---------------- 资料库检索 ---------------- */
+
+ipcMain.handle('kb:build', async (event) => {
+  if (!workspaceRoot) throw new Error('尚未选择资料目录')
+  if (kbBuilding) return { ok: false, message: '正在建立索引，请稍候' }
+
+  kbBuilding = true
+  kbAbort = false
+  try {
+    const result = await buildIndex({
+      rootDir: workspaceRoot,
+      isSensitive,
+      extract: extractText,
+      canExtract: isExtractable,
+      shouldCancel: () => kbAbort,
+      onProgress: (p) => {
+        if (!event.sender.isDestroyed()) event.sender.send('kb:progress', p)
+      },
+    })
+    kbIndex = result
+    return { ok: true, stats: result.stats, files: result.files }
+  } finally {
+    kbBuilding = false
+  }
+})
+
+ipcMain.handle('kb:cancel', () => {
+  kbAbort = true
+  return { ok: true }
+})
+
+ipcMain.handle('kb:status', () => ({
+  built: Boolean(kbIndex),
+  building: kbBuilding,
+  stats: kbIndex ? kbIndex.stats : null,
+  files: kbIndex ? kbIndex.files : [],
+}))
+
+ipcMain.handle('kb:clear', () => {
+  kbIndex = null
+  return { ok: true }
+})
+
+/** 供界面预览检索效果；正文不回传，只给摘要，避免无谓地在渲染层留存资料原文 */
+ipcMain.handle('kb:search', (_e, query) => {
+  if (!kbIndex) return { ok: false, items: [], message: '尚未建立索引' }
+  const hits = searchIndex(kbIndex, query, {
+    topK: RETRIEVAL_TOP_K,
+    maxPerFile: RETRIEVAL_MAX_PER_FILE,
+  })
+  return {
+    ok: true,
+    items: hits.map((h) => ({
+      rel: h.rel,
+      kind: h.kind,
+      seq: h.seq,
+      score: Number(h.score.toFixed(3)),
+      preview: h.text.length > 160 ? h.text.slice(0, 160) + '…' : h.text,
+    })),
+  }
+})
+
+/* ============================================================
+ * 远控通道
+ *
+ * 目的：让「手机发指令 → 电脑执行 → 结果回传」这条主链路真正跑起来。
+ *
+ * 关于企业微信：官方通道需要企业主体、自建应用凭据、以及可信 IP 或长连接配置，
+ * 这三样目前都不具备。所以本版**不接入企微、也不收集用不上的凭据** ——
+ * 收集了却无法验证的密钥只是负担和风险。
+ *
+ * 本版落地的是本机通道（局域网 HTTP）。它复用同一套管线，
+ * 将来接入企微时只需再加一个通道适配器，管线与业务逻辑一行都不用改。
+ * ============================================================ */
+
+const REMOTE_TIMEOUT_MS = 180000
+const CHANNEL_PORT = 8791
+
+/** @type {RemotePipeline | null} */
+let remotePipeline = null
+/** @type {{start:Function, stop:Function, port:number, host:string} | null} */
+let localChannel = null
+let channelLan = false
+let fallbackToken = null
+
+const channelTokenPath = () => path.join(requireUserDir(), 'channel-token.bin')
+
+function readStoredToken() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null
+    const v = safeStorage.decryptString(fs.readFileSync(channelTokenPath()))
+    return v || null
+  } catch {
+    return null
+  }
+}
+
+function persistToken(tok) {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false
+    fs.mkdirSync(path.dirname(channelTokenPath()), { recursive: true })
+    fs.writeFileSync(channelTokenPath(), safeStorage.encryptString(tok))
+    return true
+  } catch (err) {
+    console.warn('[通道] 令牌保存失败：', err && err.message)
+    return false
+  }
+}
+
+/**
+ * 当前有效令牌。
+ * 系统不支持安全存储时退化为「仅本次运行内存中存在」，功能可用但不跨重启。
+ */
+function currentToken() {
+  const stored = readStoredToken()
+  if (stored) return stored
+  if (!fallbackToken) fallbackToken = generateToken()
+  return fallbackToken
+}
+
+/** 取本机局域网 IPv4，供界面拼出手机可访问的地址 */
+function lanAddress() {
+  try {
+    const nets = os.networkInterfaces()
+    for (const name of Object.keys(nets)) {
+      for (const ni of nets[name] || []) {
+        if (ni.family === 'IPv4' && !ni.internal) return ni.address
+      }
+    }
+  } catch (err) {
+    console.warn('[通道] 获取局域网地址失败：', err && err.message)
+  }
+  return null
+}
+
+/** 远端指令的处理逻辑：与本地对话共用同一套模型调用与检索 */
+async function runRemoteCommand({ text, history }) {
+  const s = readSettings()
+  const messages = []
+  if (s.systemPrompt) messages.push({ role: 'system', content: s.systemPrompt })
+  for (const h of history) messages.push(h)
+  messages.push({ role: 'user', content: text })
+
+  // 与本地对话保持一致的检索增强
+  if (kbIndex && kbIndex.chunks.length > 0) {
+    const sources = selectSources(kbIndex, text, RETRIEVAL_MAX_CHARS)
+    const injected = buildRetrievalMessage(sources)
+    if (injected) messages.splice(messages.length - 1, 0, injected)
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REMOTE_TIMEOUT_MS)
+  try {
+    return await runCompletion({ messages, signal: controller.signal })
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('处理超时（超过 ' + REMOTE_TIMEOUT_MS / 1000 + ' 秒）')
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function ensurePipeline() {
+  if (!remotePipeline) {
+    remotePipeline = new RemotePipeline({
+      run: runRemoteCommand,
+      log: (m) => console.log(m),
+    })
+  }
+  return remotePipeline
+}
+
+function channelStatus() {
+  return {
+    enabled: Boolean(localChannel),
+    lan: channelLan,
+    host: localChannel ? localChannel.host : null,
+    port: localChannel ? localChannel.port : null,
+    lanIp: lanAddress(),
+    // 注意：令牌会回传渲染进程，因为它必须能被用户看到才能填到手机上。
+    // 这是有意的取舍 —— 它与 API Key 不同，API Key 明文永不进入页面。
+    token: currentToken(),
+    tokenPersisted: safeStorage.isEncryptionAvailable(),
+    timeoutSeconds: Math.round(REMOTE_TIMEOUT_MS / 1000),
+    snapshot: ensurePipeline().snapshot(),
+  }
+}
+
+async function stopLocalChannel() {
+  if (!localChannel) return
+  const ch = localChannel
+  localChannel = null
+  try {
+    await ch.stop()
+  } catch (err) {
+    console.warn('[通道] 关闭失败：', err && err.message)
+  }
+}
+
+async function startLocalChannel(lan) {
+  await stopLocalChannel()
+
+  if (!readStoredToken()) persistToken(currentToken())
+
+  const ch = createLocalChannel({
+    pipeline: ensurePipeline(),
+    getToken: () => currentToken(),
+    host: lan ? '0.0.0.0' : '127.0.0.1',
+    port: CHANNEL_PORT,
+    onLog: (m) => console.log(m),
+  })
+  await ch.start()
+  localChannel = ch
+  channelLan = Boolean(lan)
+  return channelStatus()
+}
+
+ipcMain.handle('channel:status', () => {
+  requireUser()
+  return channelStatus()
+})
+
+ipcMain.handle('channel:enable', async (_e, opts) => {
+  try {
+    return { ok: true, status: await startLocalChannel(Boolean(opts && opts.lan)) }
+  } catch (err) {
+    return {
+      ok: false,
+      message: '启动失败：' + ((err && err.message) || err) + '（' + CHANNEL_PORT + ' 端口可能已被占用）',
+    }
+  }
+})
+
+ipcMain.handle('channel:disable', async () => {
+  await stopLocalChannel()
+  return { ok: true, status: channelStatus() }
+})
+
+/** 重置令牌。令牌变更后必须重启监听，否则仍在用旧令牌放行。 */
+ipcMain.handle('channel:token', async () => {
+  const tok = generateToken()
+  fallbackToken = tok
+  persistToken(tok)
+
+  // 允许通过界面直接指定令牌（例如用户想用自己好记的一串）
+  if (localChannel) await startLocalChannel(channelLan)
+  return { ok: true, token: tok, status: channelStatus() }
+})
+
+ipcMain.handle('channel:reset', () => {
+  requireUser()
+  ensurePipeline().reset()
+  return { ok: true, status: channelStatus() }
+})
+
+/** 界面内模拟一次「手机发指令」，用于没有手机时验证整条链路 */
+ipcMain.handle('channel:simulate', async (_e, text) => {
+  const r = await ensurePipeline().handle({
+    channel: 'simulated',
+    userId: 'local-tester',
+    userName: '本机模拟',
+    text,
+  })
+  return {
+    ok: Boolean(r.accepted && !r.error),
+    reply: r.reply,
+    error: r.error,
+    reason: r.reason,
+  }
+})
+
+/* ============================================================
+ * 受控写入
+ *
+ * 与只读能力共用同一套路径边界校验与敏感文件规则。
+ * 注意：远端通道来的指令**不会**产生写入提议 —— 确认动作必须在电脑前完成。
+ * ============================================================ */
+
+ipcMain.handle('write:status', () => {
+  requireUser()
+  return { ...writer.snapshot(), root: workspaceRoot }
+})
+
+ipcMain.handle('write:enable', (_e, on) => {
+  const enable = Boolean(on)
+  if (enable && !workspaceRoot) {
+    return { ok: false, message: '请先选择资料目录 —— 写入只能发生在已授权的目录内。' }
+  }
+  writer.setEnabled(enable)
+  return { ok: true, status: { ...writer.snapshot(), root: workspaceRoot } }
+})
+
+ipcMain.handle('write:confirm', async (_e, id) => {
+  const r = await writer.confirm(String(id || ''))
+  return { ...r, status: { ...writer.snapshot(), root: workspaceRoot } }
+})
+
+ipcMain.handle('write:discard', (_e, id) => {
+  writer.discard(String(id || ''))
+  return { ok: true, status: { ...writer.snapshot(), root: workspaceRoot } }
+})
+
+ipcMain.handle('write:discardAll', () => {
+  writer.discardAll()
+  return { ok: true, status: { ...writer.snapshot(), root: workspaceRoot } }
+})
+
+ipcMain.handle('write:undo', async (_e, id) => {
+  const r = await writer.undo(id ? String(id) : undefined)
+  return { ...r, status: { ...writer.snapshot(), root: workspaceRoot } }
+})
+
+/* ============================================================
+ * 账户与登录
+ * ============================================================ */
+
+ipcMain.handle('auth:status', () => {
+  const u = currentUser
+  return {
+    loggedIn: Boolean(u),
+    user: u ? { id: u.id, name: u.name } : null,
+    hasAnyAccount: accounts.hasAny(),
+    // 登录界面要展示已有账户让用户选，因此名字会回传。
+    // 这是本地应用 —— 账户文件本来就摆在本机，回传名字不额外泄漏什么。
+    accounts: accounts.list().map((a) => ({ id: a.id, name: a.name })),
+    // 如实告知账户性质，界面必须显示，不要让用户误以为是联网账号
+    localOnly: true,
+    dataDir: USER_ROOT(),
+  }
+})
+
+ipcMain.handle('auth:register', async (_e, payload) => {
+  const p = payload || {}
+  const isFirst = !accounts.hasAny()
+  const r = accounts.register(p.name, p.password)
+  if (!r.ok) return r
+
+  // 首个账户：把旧版本遗留的数据迁进来
+  const migrated = isFirst ? migrateLegacyData(r.user.id) : []
+
+  await activateUser(r.user)
+  if (p.remember !== false) writeSession({ userId: r.user.id })
+  else clearSession()
+
+  return { ok: true, user: currentUser, isFirst, migrated, status: authStatusNow() }
+})
+
+ipcMain.handle('auth:login', async (_e, payload) => {
+  const p = payload || {}
+  const r = accounts.login(p.name, p.password)
+  if (!r.ok) return r
+
+  await activateUser(r.user)
+  if (p.remember !== false) writeSession({ userId: r.user.id })
+  else clearSession()
+
+  return { ok: true, user: currentUser, status: authStatusNow() }
+})
+
+ipcMain.handle('auth:logout', async () => {
+  // 退出前把所有「跟随用户的能力」关掉，否则登出后通道还在监听
+  await stopLocalChannel()
+  currentUser = null
+  conversations.useDir(null)
+  workspaceRoot = null
+  kbIndex = null
+  writer.setEnabled(false)
+  clearSession()
+  return { ok: true, status: authStatusNow() }
+})
+
+ipcMain.handle('auth:changePassword', (_e, payload) => {
+  const p = payload || {}
+  const u = requireUser()
+  return accounts.changePassword(u.id, p.oldPassword, p.newPassword)
+})
+
+function authStatusNow() {
+  const u = currentUser
+  return {
+    loggedIn: Boolean(u),
+    user: u ? { id: u.id, name: u.name } : null,
+    hasAnyAccount: accounts.hasAny(),
+    accounts: accounts.list().map((a) => ({ id: a.id, name: a.name })),
+    localOnly: true,
+    dataDir: USER_ROOT(),
+  }
+}
+
+/* ============================================================
+ * 会话
+ *
+ * 记录存在**当前用户**的数据目录下 conversations/<id>.json，
+ * 一个会话一个文件，改动只重写受影响的那一个。
+ * ============================================================ */
+
+ipcMain.handle('conv:list', () => {
+  requireUser()
+  return conversations.snapshot()
+})
+
+ipcMain.handle('conv:get', (_e, id) => {
+  requireUser()
+  const c = conversations.get(String(id || ''))
+  return c ? { ok: true, conversation: c } : { ok: false, message: '会话不存在' }
+})
+
+ipcMain.handle('conv:create', (_e, opts) => {
+  requireUser()
+  const c = conversations.create(opts || {})
+  return { ok: true, conversation: c, list: conversations.list() }
+})
+
+ipcMain.handle('conv:rename', (_e, id, title) => {
+  requireUser()
+  const r = conversations.rename(id, title)
+  return { ...r, list: conversations.list() }
+})
+
+ipcMain.handle('conv:remove', (_e, id) => {
+  requireUser()
+  const r = conversations.remove(id)
+  return { ...r, list: conversations.list() }
+})
+
+ipcMain.handle('conv:removeMany', (_e, ids) => {
+  requireUser()
+  const r = conversations.removeMany(ids)
+  return { ...r, list: conversations.list() }
+})
+
+ipcMain.handle('conv:appendMessage', (_e, id, message) => {
+  requireUser()
+  const r = conversations.appendMessage(id, message)
+  return { ...r, list: conversations.list() }
+})
+
+ipcMain.handle('conv:updateMessage', (_e, id, messageId, patch) => {
+  requireUser()
+  const r = conversations.updateMessage(id, messageId, patch)
+  return { ...r, list: conversations.list() }
+})
+
+ipcMain.handle('conv:clearAll', () => {
+  requireUser()
+  const r = conversations.clearAll()
+  return { ...r, list: conversations.list() }
+})
+
+ipcMain.handle('settings:get', () => {
+  requireUser()
+  const s = readSettings()
+  return {
+    provider: s.provider,
+    baseUrl: s.baseUrl,
+    model: s.model,
+    temperature: s.temperature,
+    maxTokens: s.maxTokens,
+    systemPrompt: s.systemPrompt,
+    hasApiKey: Boolean(readApiKey()),
+    presets: PROVIDER_PRESETS,
+    encryptionAvailable: safeStorage.isEncryptionAvailable(),
+    userDataDir: app.getPath('userData'),
+    abilities: s.abilities || defaultAbilities(),
+  }
+})
+
+ipcMain.handle('settings:set', (_e, patch) => {
+  requireUser()
+  const { apiKey, ...rest } = patch || {}
+  if (typeof apiKey === 'string') writeApiKey(apiKey.trim())
+  // abilities 走白名单清洗，其余字段保持原有合并行为
+  if ('abilities' in rest) rest.abilities = sanitizeAbilities(rest.abilities)
+  writeSettings(rest)
+  return { ok: true }
+})
+
+/** 连通性自检：发一条最小请求，确认地址 / Key / 模型名都可用 */
+ipcMain.handle('settings:test', async () => {
+  const s = readSettings()
+  const apiKey = readApiKey()
+  const preset = PROVIDER_PRESETS[s.provider]
+  if (preset && preset.requiresKey && !apiKey) {
+    return { ok: false, message: '尚未填写 API Key' }
+  }
+  try {
+    const url = s.baseUrl.replace(/\/+$/, '') + '/chat/completions'
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+      },
+      body: JSON.stringify({
+        model: s.model,
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 8,
+        stream: false,
+      }),
+    })
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      return { ok: false, message: humanizeHttpError(res.status, body) }
+    }
+    const json = await res.json().catch(() => null)
+    const reply = json && json.choices && json.choices[0] && json.choices[0].message
+    return { ok: true, message: '连接正常', sample: reply ? reply.content : '' }
+  } catch (err) {
+    return { ok: false, message: '无法连接：' + err.message }
+  }
+})
+
+/** 拉取该 Key 实际可用的模型列表（解决第三方网关模型名不一致的问题） */
+ipcMain.handle('settings:listModels', async () => {
+  const s = readSettings()
+  const apiKey = readApiKey()
+  try {
+    const url = s.baseUrl.replace(/\/+$/, '') + '/models'
+    const res = await fetch(url, {
+      headers: apiKey ? { Authorization: 'Bearer ' + apiKey } : {},
+    })
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      return { ok: false, message: humanizeHttpError(res.status, body) }
+    }
+    const json = await res.json().catch(() => null)
+    const raw = (json && json.data) || []
+    const models = raw
+      .map((m) => (typeof m === 'string' ? m : m && m.id))
+      .filter(Boolean)
+      .map(String)
+      .sort()
+    if (models.length === 0) {
+      return { ok: false, message: '该接口没有返回模型列表，请手动填写模型名。' }
+    }
+    return { ok: true, models, count: models.length }
+  } catch (err) {
+    return { ok: false, message: '无法获取模型列表：' + err.message }
+  }
+})
+
+ipcMain.handle('chat:send', (event, payload) => streamChat(event, payload))
+
+ipcMain.on('chat:abort', (_e, requestId) => {
+  const c = activeChats.get(requestId)
+  if (c) c.abort()
+})
+
+/* ============================================================
+ * 生命周期
+ * ============================================================ */
+
+app.whenReady().then(async () => {
+  // 先恢复登录态再建窗口：否则界面会先闪一下登录页再跳进主界面
+  try {
+    await restoreSessionNow()
+  } catch (e) {
+    console.warn('[账户] 恢复登录态失败：', e && e.message)
+  }
+
+  const w = createWindow()
+
+  /* ---- 自检模式：加载页面 → 断言渲染与桥接 → 退出 ---- */
+  if (isSmokeTest) {
+    // 先把「应用实际在读哪里」打出来 —— 登录态类断言失败时，
+    // 第一个要排除的就是数据目录与预期不一致。
+    const accFile = path.join(USER_ROOT(), 'accounts.json')
+    const sesFile = sessionFile()
+    console.log('[smoke] user_data_dir=' + USER_ROOT())
+    console.log('[smoke] accounts_file_exists=' + fs.existsSync(accFile))
+    console.log('[smoke] session_file_exists=' + fs.existsSync(sesFile))
+    console.log('[smoke] restored_user=' + (currentUser ? currentUser.name : 'none'))
+
+    const bail = (code, msg) => {
+      console.error('[smoke] ' + msg)
+      app.exit(code)
+    }
+
+    const timer = setTimeout(() => bail(2, 'TIMEOUT'), 25000)
+
+    w.webContents.once('did-finish-load', async () => {
+      try {
+        const info = await w.webContents.executeJavaScript(
+          `(async () => {
+             const q = (sel) => document.querySelector(sel)
+             const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+             // 等待某个条件成立，而不是固定 sleep：
+             // 打包产物的启动时序与开发模式不同（asar 解压、无 dev server），
+             // 固定延时会在打包后偶发失效，导致自检出现「开发通过、打包不通过」的假信号。
+             const waitFor = async (fn, timeout = 5000) => {
+               const t0 = Date.now()
+               while (Date.now() - t0 < timeout) {
+                 try {
+                   if (fn()) return true
+                 } catch {
+                   /* 条件表达式可能因元素尚未出现而抛错，忽略后重试 */
+                 }
+                 await sleep(80)
+               }
+               return false
+             }
+             const buttonLabels = () =>
+               [...document.querySelectorAll('button')]
+                 .map((b) => (b.textContent || '').trim())
+                 .filter(Boolean)
+             const clickByText = (re) => {
+               const el = [...document.querySelectorAll('button')].find(
+                 (b) => re.test(b.textContent || ''),
+               )
+               if (el) el.click()
+               return Boolean(el)
+             }
+             // React 的受控输入必须走原生 setter + input 事件；
+             // 直接改 el.value 不会触发 onChange，表单看起来填了其实没填。
+             const setVal = (el, v) => {
+               const setter = Object.getOwnPropertyDescriptor(
+                 Object.getPrototypeOf(el), 'value').set
+               setter.call(el, v)
+               el.dispatchEvent(new Event('input', { bubbles: true }))
+             }
+
+             // ---- 第一步：先等账户状态加载完成 ----
+             // 注意：App 在读取账户期间会渲染一个加载页，它**复用了 .auth-screen 类名**，
+             // 因此不能只看 .auth-screen 就断定「需要登录」—— 那会把「正在读取账户」
+             // 误判成登录页，进而操作一个并不存在的表单。
+             // 正确的判据是「登录表单出现」或「主界面出现」。
+             const settled = await waitFor(() => q('.auth-body') || q('.app'), 8000)
+             const authShownFirst = Boolean(q('.auth-body')) && !q('.app')
+             const bootDiag =
+               'settled=' + settled +
+               ' screen=' + Boolean(q('.auth-screen')) +
+               ' body=' + Boolean(q('.auth-body')) +
+               ' app=' + Boolean(q('.app'))
+
+             // ---- 第二步：走一遍真实的注册流程 ----
+             let registerClicked = false
+             let registerDiag = ''
+             if (authShownFirst) {
+               clickByText(/新建账户|注册/)
+               // 等表单真正出现再填，而不是赌一个固定的 150ms
+               const formReady = await waitFor(() => document.querySelector('.auth-body input'))
+               const inputs = [...document.querySelectorAll('.auth-body input')]
+               const texts = inputs.filter((i) => i.type !== 'password')
+               const pwds = inputs.filter((i) => i.type === 'password')
+               if (texts[0]) setVal(texts[0], '__smoke_user__')
+               if (pwds[0]) setVal(pwds[0], 'smoke-pass-123')
+               if (pwds[1]) setVal(pwds[1], 'smoke-pass-123')
+               // 等提交按钮就绪，再点
+               const submitReady = await waitFor(() =>
+                 [...document.querySelectorAll('button')].some((b) =>
+                   /创建账户/.test(b.textContent || ''),
+                 ),
+               )
+               registerClicked = clickByText(/创建账户/)
+               // 等主界面出现，而不是固定 1 秒
+               await waitFor(() => document.querySelector('.app'), 8000)
+               if (!formReady || !submitReady || !registerClicked) {
+                 registerDiag =
+                   'boot{' + bootDiag + '}' +
+                   ' formReady=' + formReady +
+                   ' submitReady=' + submitReady +
+                   ' clicked=' + registerClicked +
+                   ' nowBody=' + Boolean(q('.auth-body')) +
+                   ' nowApp=' + Boolean(q('.app')) +
+                   ' buttons=[' + buttonLabels().join(' | ') + ']'
+               }
+             }
+
+             const appRendered = Boolean(q('.app'))
+             const dockShown = Boolean(q('.dock-user'))
+
+             // ---- 第三步：点开左下角用户区，确认入口都收在里面 ----
+             let dockMenu = false
+             let dockHasRemote = false
+             let dockHasLogout = false
+             let appearanceSegs = 0
+             let themeAfterDark = ''
+             let themeAfterLight = ""
+             let fontProbe = { ok: false, weight: false, resolved: '', error: '' }
+             let btnOverflow = []
+             let clippedText = []
+             // ---- 字体验证：换字体这类改动最容易"看着改了其实没生效" ----
+             // document.fonts.check() 对系统字体恒返回 true，测不出东西，
+             // 只能靠「换字体名后文字实际宽度是否变化」来判断。
+             try {
+               // 测量必须用**拉丁字符**，不能用中文：
+               // 中文字形在几乎所有 CJK 字体里都是全宽(1em)，换任何中文字体
+               // 宽度都不变，拿中文宽度做判据会得到"所有字体都一样"的假结论。
+               const probeText = 'HouFeng Agent 0123456789'
+               const measure = (family, weight) => {
+                 const el = document.createElement('span')
+                 el.style.cssText =
+                   'position:absolute;visibility:hidden;white-space:nowrap;' +
+                   'font-size:20px;line-height:normal;font-weight:' + weight +
+                   (family ? ';font-family:' + family : '')
+                 el.textContent = probeText
+                 document.body.appendChild(el)
+                 const w = el.getBoundingClientRect().width
+                 el.remove()
+                 return w
+               }
+
+               // 判据一：body 的实际字体 == 显式指定的 Noto Sans SC，且 != 微软雅黑。
+               // 只看"能不能加载"没有意义 —— 更该证明的是"确实换掉了旧字体"。
+               const wInherit = measure(null, 400) // 不设 font-family，即继承 body
+               const wNoto = measure('"Noto Sans SC"', 400)
+               const wYahei = measure('"Microsoft YaHei"', 400)
+               fontProbe.ok = Math.abs(wInherit - wNoto) < 0.5 && Math.abs(wInherit - wYahei) > 1
+               fontProbe.resolved = getComputedStyle(document.body).fontFamily.slice(0, 46)
+               fontProbe.measured = [wInherit, wNoto, wYahei].map((x) => Math.round(x))
+
+               // 判据二：可变字重轴是否生效。
+               // Noto Sans SC 的默认实例是 Thin(100)，若 font-weight 不起作用，
+               // 100 / 400 / 700 的宽度会完全一致，笔画也会细得发虚。
+               const w100 = measure('"Noto Sans SC"', 100)
+               const w400 = measure('"Noto Sans SC"', 400)
+               const w700 = measure('"Noto Sans SC"', 700)
+               fontProbe.weight = w400 > w100 + 1 && w700 > w400 + 1
+               fontProbe.widths = [w100, w400, w700].map((x) => Math.round(x))
+             } catch (e) {
+               fontProbe.error = String(e).slice(0, 80)
+             }
+
+             // ---- 字号整体上调后，最容易出的是文字被挤到截断 ----
+             btnOverflow = [...document.querySelectorAll('button')]
+               .filter((b) => b.scrollWidth > b.clientWidth + 2 && b.clientWidth > 0)
+               .map((b) => (b.textContent || '').trim().slice(0, 12))
+               .filter(Boolean)
+
+             // 固定文案不该被省略号截断（侧栏宽度固定，字号一调就容易出问题）。
+             // 只查这些写死的短标签；会话标题/文件路径是用户内容，允许截断。
+             clippedText = ['.agent-desc', '.agent-name', '.dock-model-label', '.sec-actions']
+               .flatMap((sel) =>
+                 [...document.querySelectorAll(sel)]
+                   .filter((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0)
+                   .map((el) => sel + ':' + (el.textContent || '').trim().slice(0, 14)),
+               )
+
+             const dockBtn = q('.dock-user')
+             if (dockBtn) {
+               dockBtn.click()
+               await sleep(300)
+               dockMenu = Boolean(q('.dock-menu'))
+               const bodyText = document.body.textContent || ''
+               dockHasRemote = /远控通道/.test(bodyText)
+               dockHasLogout = /退出登录/.test(bodyText)
+
+               // 主题切换实测：不能只看按钮在不在，要看 html[data-theme] 真的变了。
+               // 这是本次新增功能里最容易被「看起来实现了」骗过去的一处。
+               const segs = [...document.querySelectorAll('.seg-item')]
+               appearanceSegs = segs.length
+               if (segs.length === 3) {
+                 segs[1].click()
+                 await sleep(150)
+                 themeAfterDark = document.documentElement.dataset.theme || ''
+                 segs[0].click()
+                 await sleep(150)
+                 themeAfterLight = document.documentElement.dataset.theme || ''
+               }
+
+               dockBtn.click()
+               await sleep(200)
+             }
+
+             // ---- 侧边栏折叠实测 ----
+// 只看"有没有折叠按钮"是不够的，必须真的点一下、确认内容消失、再点回来。
+// 恢复是必要的：不恢复会让后面依赖列表内容的断言假失败。
+const secByTitle = (t) =>
+  [...document.querySelectorAll('.section')].find(
+    (el) => el.querySelector('.sec-toggle') && new RegExp(t).test(el.textContent || ''),
+  )
+const collapseState = { before: -1, after: -1, restored: -1 }
+{
+  const target0 = secByTitle('我的智能体')
+  if (target0) {
+    collapseState.before = target0.querySelectorAll('.sec-body').length
+    target0.querySelector('.sec-toggle').click()
+    await sleep(260)
+    const mid = secByTitle('我的智能体') || target0
+    collapseState.after = mid.querySelectorAll('.sec-body').length
+    mid.querySelector('.sec-toggle').click()
+    await sleep(260)
+    const back = secByTitle('我的智能体') || target0
+    collapseState.restored = back.querySelectorAll('.sec-body').length
+  }
+}
+
+const menuLabels = [...document.querySelectorAll('.menu-item .menu-label')].map((el) =>
+  (el.textContent || '').trim(),
+)
+const collapsibleCount = [...document.querySelectorAll('.section')].filter((el) =>
+  el.querySelector('.sec-toggle'),
+).length
+const firstConvCreated = (document.querySelector('.conv-created')?.textContent || '').trim()
+
+             // ---- 会话「⋯」菜单实测 ----
+             // 三个动作都必须先真的打开菜单点一次，而不是只检查按钮存在。
+             const menuProbe = { moreBtns: 0, opened: 0, labels: [], closedOutside: 0 }
+             const batchProbe = { entered: 0, checks: 0, countText: '', exited: 0 }
+             {
+               const moreBtn = document.querySelector('.conv-item .conv-op')
+               menuProbe.moreBtns = document.querySelectorAll('.conv-item .conv-op').length
+               if (moreBtn) {
+                 moreBtn.click()
+                 await sleep(220)
+                 const menu = document.querySelector('.popmenu')
+                 menuProbe.opened = menu ? 1 : 0
+                 menuProbe.labels = menu
+                   ? [...menu.querySelectorAll('.popmenu-label')].map((el) => (el.textContent || '').trim())
+                   : []
+                 // 点菜单外部应当关闭（用 mousedown，与组件内部的监听保持一致）
+                 document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+                 await sleep(180)
+                 menuProbe.closedOutside = document.querySelector('.popmenu') ? 0 : 1
+               }
+
+               // 再从菜单进入批量操作，验证选中与退出
+               const btn2 = document.querySelector('.conv-item .conv-op')
+               if (btn2) {
+                 btn2.click()
+                 await sleep(220)
+                 const items = [...document.querySelectorAll('.popmenu-item')]
+                 const batch = items.find((el) => /批量操作/.test(el.textContent || ''))
+                 if (batch) {
+                   batch.click()
+                   await sleep(280)
+                   batchProbe.entered = document.querySelector('.conv-selectbar') ? 1 : 0
+                   batchProbe.checks = document.querySelectorAll('.conv-check').length
+                   batchProbe.countText = (document.querySelector('.sel-count')?.textContent || '').trim()
+                   const exit = [...document.querySelectorAll('.conv-selectbar .link-btn')].find((el) =>
+                     /退出/.test(el.textContent || ''),
+                   )
+                   if (exit) {
+                     exit.click()
+                     await sleep(280)
+                     batchProbe.exited = document.querySelector('.conv-selectbar') ? 0 : 1
+                   }
+                 }
+               }
+             }
+
+             // ---- 空状态探针 ----
+             // 不该再渲染「还没有会话」占位 —— 空列表就是空列表。
+             const emptyHintText = (document.querySelector('.empty-hint')?.textContent || '').trim()
+
+
+             // ---- 新建聊天页探针 ----
+             // 启动后空会话应当渲染落地页：五个能力卡片 + 大号输入框 + 没有底部 composer。
+             const newchatProbe = { rendered: 0, cards: 0, labels: [], inputBox: 0, footer: 0 }
+             {
+               const root = document.querySelector('.newchat')
+               newchatProbe.rendered = root ? 1 : 0
+               newchatProbe.cards = document.querySelectorAll('.mode-card').length
+               newchatProbe.labels = [...document.querySelectorAll('.mode-card-text strong')].map(
+                 (el) => (el.textContent || '').trim(),
+               )
+               newchatProbe.inputBox = document.querySelectorAll('.newchat-box').length
+               // 空状态下底部 composer 必须隐藏 —— 避免出现两个输入框
+               newchatProbe.footer = document.querySelectorAll('footer.composer').length
+             }
+
+             // ---- 能力卡片两种状态链路 ----
+             // 1) 默认未配置：未配置的卡片应有 .off 标记与「未配置」角标，点击后会打开设置面板
+             //    —— 这条链路不需要 settings 状态被外部触发更新，依赖初始 defaultAbilities 即可验证。
+             // 2) 配置后能切换：先开 settings 面板，给 textToImage 启用 + provider + model，
+             //    保存（SettingsPanel.onSaved 会让 App.setSettings 同步状态），
+             //    关掉面板后再点「文生图」卡片 —— 应被切到 active 并把模板填进 textarea。
+             let cardOff = { offFlag: 0, opensSettings: 0 }
+             let cardPick = { activeBefore: '', activeAfter: '', inputAfter: '' }
+
+             /* 工具：从左下角 dock 菜单打开设置面板。
+              * 新版界面里没有「配置模型」卡片了，唯一的入口是 dock → 设置。 */
+             const openSettingsViaDock = async () => {
+               const dock = document.querySelector('.dock-user')
+               if (!dock) return false
+               if (!document.querySelector('.dock-menu')) {
+                 dock.click()
+                 await sleep(220)
+               }
+               const setBtn = [...document.querySelectorAll('.dock-menu button')].find((b) =>
+                 /^设置$/.test((b.textContent || '').trim()),
+               )
+               if (setBtn) {
+                 setBtn.click()
+                 await sleep(280)
+               }
+               return Boolean(document.querySelector('.panel'))
+             }
+             const closePanel = async () => {
+               const closeBtn = document.querySelector('.panel .icon-btn.plain')
+               if (closeBtn) closeBtn.click()
+               await sleep(220)
+             }
+
+             try {
+               // 链路 1：未配置时点击「文生图」应打开设置面板（不切换 active，不填 input）
+               const cardsAll = [...document.querySelectorAll('.mode-card')]
+               const t2iOff = cardsAll.find((el) => /文生图/.test(el.textContent || ''))
+               cardOff.offFlag = t2iOff && t2iOff.classList.contains('off') ? 1 : 0
+               if (t2iOff) {
+                 t2iOff.click()
+                 await sleep(280)
+                 cardOff.opensSettings = document.querySelector('.panel') ? 1 : 0
+                 await closePanel()
+               }
+
+               // 链路 2：走真实「打开设置 → 启用并填写 → 保存 → 关闭 → 点卡片」流程
+               const before = document.querySelector('.mode-card.active .mode-card-text strong')
+               cardPick.activeBefore = before ? (before.textContent || '').trim() : ''
+
+               // 从 dock 菜单打开设置面板
+               await openSettingsViaDock()
+
+               // 文生图那一行的开关
+               const row = [...document.querySelectorAll('.ability-row')].find((el) =>
+                 /文生图/.test(el.textContent || ''),
+               )
+               if (row) {
+                 const cb = row.querySelector('input[type="checkbox"]')
+                 if (cb && !cb.checked) cb.click()
+                 await sleep(200)
+                 const cfgInputs = row.querySelectorAll('.ability-cfg input')
+                 if (cfgInputs[0]) setVal(cfgInputs[0], 'mock-img')
+                 if (cfgInputs[1]) setVal(cfgInputs[1], 'mock-img')
+                 await sleep(160)
+               }
+               // 保存：点 panel-foot 里的「保存」按钮（class="send-btn"，文本包含「保存」）。
+               // 保存成功后 SettingsPanel.onSaved 会让 App.setSettings 同步状态，
+               // 同时 save() 默认 alsoClose=true —— 面板会自动关闭。
+               const saveBtn = [...document.querySelectorAll('.panel-foot button, .panel button')].find(
+                 (el) => /^保存/.test((el.textContent || '').trim()) && el.classList.contains('send-btn'),
+               )
+               if (saveBtn) saveBtn.click()
+               await sleep(420)
+               // 兜底再关一次（如果保存后没自动关）
+               await closePanel()
+               await sleep(220)
+
+               // 现在 settings 已被 React 重新接收，再点「文生图」卡片 —— 应切到 active + 填模板
+               const cardsNow = [...document.querySelectorAll('.mode-card')]
+               const t2i = cardsNow.find((el) => /文生图/.test(el.textContent || ''))
+               if (t2i) {
+                 t2i.click()
+                 await sleep(260)
+               }
+               const after = document.querySelector('.mode-card.active .mode-card-text strong')
+               cardPick.activeAfter = after ? (after.textContent || '').trim() : ''
+               const ta = document.querySelector('.newchat-textarea')
+               cardPick.inputAfter = ta ? (ta.value || '') : ''
+             } catch (e) {
+               cardOff = { offFlag: cardOff.offFlag, opensSettings: cardOff.opensSettings, err: String(e).slice(0, 80) }
+               cardPick = { activeBefore: '', activeAfter: '', inputAfter: '', err: String(e).slice(0, 80) }
+             }
+
+             /* ---- 后续的「abilityProbe + abilityPersist」仍需 panel 已打开才能跑 ----
+              * 链路 2 已经把它关掉又打开了一次；这里兜底再确保一次打开。
+              * 同时把我刚才留下的「textToImage 已配置」状态清掉，
+              * 否则 abilities_toggle 探测时第一个 row 已是 on 状态，
+              * 第一次 click 会变 off，cfg 就消失了。
+              * 注意：仅调用 window.fenghou.saveSettings 不会同步到 React 的 settings 状态，
+              * 必须走 SettingsPanel 的 save()，由它的 onSaved 把最新 settings 灌进 App。 */
+             if (!document.querySelector('.panel')) {
+               await openSettingsViaDock()
+             }
+             try {
+               // 走 UI 把第一行的开关关掉（textToImage 那一行），再走保存让 React 拿到新值
+               const firstRow = document.querySelector('.ability-row')
+               if (firstRow) {
+                 const cb = firstRow.querySelector('input[type="checkbox"]')
+                 if (cb && cb.checked) {
+                   cb.click()
+                   await sleep(200)
+                 }
+               }
+               const saveBtn2 = [
+                 ...document.querySelectorAll('.panel-foot button, .panel button'),
+               ].find(
+                 (el) =>
+                   /^保存/.test((el.textContent || '').trim()) && el.classList.contains('send-btn'),
+               )
+               if (saveBtn2) saveBtn2.click()
+               await sleep(420)
+               await closePanel()
+               await sleep(260)
+               // 重新打开面板供后续 abilityProbe 使用
+               await openSettingsViaDock()
+             } catch (e) {
+               /* UI 重置失败不影响后续探测 —— 后面 abilityPersist 还会再写一遍 */
+             }
+             await sleep(400)
+
+
+             // ---- 第四步：设置面板 ----
+             // 上面的链路 2 已经把面板打开又关掉又打开了一次，
+             // 这里只需要再等渲染稳定，就能直接读 .ability-row。
+             await sleep(400)
+
+             // ---- 多模态能力区块（预留配置入口） ----
+             // 验证四项能力都渲染，且启用开关能带动配置输入框出现。
+             const abilityProbe = { rows: 0, labels: [], toggledWorks: 0 }
+             {
+               abilityProbe.rows = document.querySelectorAll('.ability-row').length
+               abilityProbe.labels = [...document.querySelectorAll('.ability-name')].map((el) =>
+                 (el.textContent || '').trim(),
+               )
+               const row = document.querySelector('.ability-row')
+               if (row) {
+                 const cb = row.querySelector('input[type="checkbox"]')
+                 if (cb) {
+                   cb.click()
+                   await sleep(220)
+                   const mid = document.querySelector('.ability-row')
+                   const cfgShown = mid ? mid.querySelectorAll('.ability-cfg input').length : 0
+                   cb.click() // 还原，避免保存时把测试状态写进配置
+                   await sleep(180)
+                   abilityProbe.toggledWorks = cfgShown >= 2 ? 1 : 0
+                 }
+               }
+             }
+
+             // ---- abilities 持久化链路 ----
+             // 保存 → 读回 → 比对。写入带未知字段的脏数据，后端白名单清洗后
+             // 应只剩已知字段，且值如实落盘；未知能力（evilKey）应被丢弃。
+             let abilityPersist = { saved: false, roundTrip: false, dirtyDropped: false }
+             try {
+               const dirty = {
+                 textToImage: { enabled: true, provider: 'openai', model: 'dall-e-3', baseUrl: '', hacked: 'x' },
+                 imageToImage: { enabled: false, provider: '', model: '', baseUrl: '' },
+                 textToVideo: { enabled: true, provider: 'zhipu', model: 'cogvideox-2', baseUrl: 'https://x.test' },
+                 imageToVideo: { enabled: false, provider: '', model: '', baseUrl: '' },
+                 evilKey: { enabled: true },
+               }
+               await window.fenghou.saveSettings({ abilities: dirty })
+               const back = await window.fenghou.getSettings()
+               const a = back && back.abilities
+               abilityPersist.saved = Boolean(a && a.textToImage)
+               abilityPersist.roundTrip = Boolean(
+                 a &&
+                   a.textToImage.enabled === true &&
+                   a.textToImage.model === 'dall-e-3' &&
+                   a.textToVideo.provider === 'zhipu' &&
+                   a.textToVideo.baseUrl === 'https://x.test' &&
+                   a.imageToVideo.enabled === false,
+               )
+               abilityPersist.dirtyDropped = Boolean(a && !a.evilKey && a.textToImage.hacked === undefined)
+               // 还原为全关，避免污染后续用例
+               await window.fenghou.saveSettings({
+                 abilities: {
+                   textToImage: { enabled: false, provider: '', model: '', baseUrl: '' },
+                   imageToImage: { enabled: false, provider: '', model: '', baseUrl: '' },
+                   textToVideo: { enabled: false, provider: '', model: '', baseUrl: '' },
+                   imageToVideo: { enabled: false, provider: '', model: '', baseUrl: '' },
+                 },
+               })
+             } catch (e) {
+               abilityPersist = { saved: false, roundTrip: false, dirtyDropped: false, err: String(e).slice(0, 60) }
+             }
+
+             return {
+               title: document.title,
+               nodes: q('#root') ? q('#root').children.length : 0,
+               api: typeof window.fenghou,
+               chat: typeof window.fenghou?.sendChat,
+               settings: typeof window.fenghou?.getSettings,
+               workspace: typeof window.fenghou?.listDir,
+               pickBtn: Boolean(q('.pick-btn')),
+               retrieval: typeof window.fenghou?.buildIndex,
+               sourcesChannel: typeof window.fenghou?.onChatSources,
+               retrievalToggle: Boolean(q('.tool-toggle')),
+               channelChannel: typeof window.fenghou?.channelStatus,
+               writeChannel: typeof window.fenghou?.writeStatus,
+               writeChannel2: typeof window.fenghou?.undoWrite,
+               convChannel: typeof window.fenghou?.listConversations,
+               convItems: document.querySelectorAll('.conv-item').length,
+               newConvBtn: menuLabels.some((t) => /新建聊天/.test(t)),
+               menuLabels,
+               collapsibleCount,
+               collapseState,
+               firstConvCreated,
+               menuProbe,
+               batchProbe,
+               emptyHintText,
+               newchatProbe,
+               cardOff,
+               cardPick,
+               abilityProbe,
+               abilityPersist,
+               authShownFirst,
+               registerClicked,
+               registerDiag,
+               appRendered,
+               dockShown,
+               dockMenu,
+               dockHasRemote,
+               dockHasLogout,
+               appearanceSegs,
+               themeAfterDark,
+               themeAfterLight,
+               fontProbe,
+               btnOverflow,
+               clippedText,
+               authChannel: typeof window.fenghou?.authStatus,
+               // 顶栏不应再残留「远控 / 设置」入口按钮（已统一收进左下角用户区）。
+               // 注意排除 Key 提示按钮 —— 它文案里会带「填写」，但保留一个例外更容易误判，
+               // 所以这里按「是否带 key-state 类」来区分，而不是按文案。
+               topbarLegacyBtns: [...q('.topbar-right').querySelectorAll('button')].filter(
+                 (b) => !b.classList.contains('key-state'),
+               ).length,
+               composerHint: (q('.composer-hint')?.textContent || '').trim(),
+               panel: Boolean(q('.panel')),
+               providerChips: document.querySelectorAll('.provider-chip').length,
+             }
+           })()`,
+        )
+        clearTimeout(timer)
+        console.log('[smoke] title=' + JSON.stringify(info.title))
+        // 打印真实运行时版本：本环境下 `electron.exe --version` 可能因
+        // ELECTRON_RUN_AS_NODE 而误报 Node 版本，自报版本才是可信证据。
+        console.log(
+          '[smoke] runtime=electron ' +
+            process.versions.electron +
+            ' / chrome ' +
+            process.versions.chrome +
+            ' / node ' +
+            process.versions.node,
+        )
+        console.log('[smoke] rendered_nodes=' + info.nodes)
+        console.log('[smoke] preload_api=' + info.api)
+        console.log('[smoke] chat_channel=' + info.chat)
+        console.log('[smoke] settings_channel=' + info.settings)
+        console.log('[smoke] settings_panel=' + info.panel + ' (providers=' + info.providerChips + ')')
+        console.log('[smoke] workspace_channel=' + info.workspace)
+        console.log('[smoke] pick_button=' + info.pickBtn)
+        console.log('[smoke] retrieval_channel=' + info.retrieval)
+        console.log('[smoke] sources_channel=' + info.sourcesChannel)
+        console.log('[smoke] retrieval_toggle=' + info.retrievalToggle)
+        console.log('[smoke] channel_channel=' + info.channelChannel)
+        console.log('[smoke] write_channel=' + info.writeChannel + ' / undo=' + info.writeChannel2)
+        console.log(
+          '[smoke] conv_channel=' +
+            info.convChannel +
+            ' / items=' +
+            info.convItems +
+            ' / new_btn=' +
+            info.newConvBtn,
+        )
+        console.log('[smoke] auth_channel=' + info.authChannel + ' / gate_first=' + info.authShownFirst)
+        console.log(
+          '[smoke] auth_flow=registered:' +
+            info.registerClicked +
+            ' → app:' +
+            info.appRendered +
+            ' → dock:' +
+            info.dockShown,
+        )
+        console.log(
+          '[smoke] theme=' +
+            info.themeAfterDark +
+            '→' +
+            info.themeAfterLight +
+            ' (segments=' +
+            info.appearanceSegs +
+            ')',
+        )
+        console.log(
+          '[smoke] font=' +
+            (info.fontProbe.ok ? 'switched' : 'NOT_SWITCHED') +
+            ' weight_axis=' +
+            (info.fontProbe.weight ? 'ok' : 'FLAT') +
+            ' body/noto/yahei=' +
+            (info.fontProbe.measured || []).join('/') +
+            ' wgt100/400/700=' +
+            (info.fontProbe.widths || []).join('/') +
+            (info.fontProbe.error ? ' err=' + info.fontProbe.error : ''),
+        )
+        console.log('[smoke] font_family=' + info.fontProbe.resolved)
+        console.log(
+          '[smoke] button_overflow=' +
+            (info.btnOverflow.length === 0 ? 'none' : info.btnOverflow.join(' | ')),
+        )
+        console.log(
+          '[smoke] sidebar_menu=' +
+            JSON.stringify(info.menuLabels) +
+            ' collapsible=' +
+            info.collapsibleCount +
+            ' collapse=' +
+            info.collapseState.before +
+            '/' +
+            info.collapseState.after +
+            '/' +
+            info.collapseState.restored,
+        )
+        console.log('[smoke] conv_created="' + info.firstConvCreated + '"')
+        console.log(
+          '[smoke] conv_menu=' +
+            JSON.stringify(info.menuProbe.labels) +
+            ' open=' +
+            info.menuProbe.opened +
+            ' closeOutside=' +
+            info.menuProbe.closedOutside,
+        )
+        console.log('[smoke] empty_hint=' + JSON.stringify(info.emptyHintText))
+        console.log(
+          '[smoke] newchat=' +
+            info.newchatProbe.rendered +
+            ' cards=' +
+            info.newchatProbe.cards +
+            ' labels=' +
+            JSON.stringify(info.newchatProbe.labels) +
+            ' input_box=' +
+            info.newchatProbe.inputBox +
+            ' footer_hidden=' +
+            (info.newchatProbe.footer === 0),
+        )
+        console.log(
+          '[smoke] newchat_pick=before:' +
+            info.cardPick.activeBefore +
+            ' after:' +
+            info.cardPick.activeAfter +
+            ' input="' +
+            (info.cardPick.inputAfter || '').slice(0, 24) +
+            '" off=' +
+            info.cardOff.offFlag +
+            ' off_opens=' +
+            info.cardOff.opensSettings,
+        )
+        console.log(
+          '[smoke] abilities=' +
+            info.abilityProbe.rows +
+            ' rows ' +
+            JSON.stringify(info.abilityProbe.labels) +
+            ' toggle=' +
+            info.abilityProbe.toggledWorks,
+        )
+        console.log(
+          '[smoke] batch=' +
+            info.batchProbe.entered +
+            ' checks=' +
+            info.batchProbe.checks +
+            ' "' +
+            info.batchProbe.countText +
+            '" exit=' +
+            info.batchProbe.exited,
+        )
+        console.log(
+          '[smoke] text_clipped=' +
+            (info.clippedText.length === 0 ? 'none' : info.clippedText.join(' | ')),
+        )
+        console.log(
+          '[smoke] dock_menu=' +
+            info.dockMenu +
+            ' / remote:' +
+            info.dockHasRemote +
+            ' / logout:' +
+            info.dockHasLogout,
+        )
+        console.log('[smoke] composer_hint=' + JSON.stringify(info.composerHint))
+
+        // 安全边界自检：路径越界与敏感文件必须被拦下
+        const guardFails = selfTestGuards()
+        console.log('[smoke] guard_cases=' + (guardFails.length === 0 ? 'pass' : 'FAIL(' + guardFails.length + ')'))
+        for (const f of guardFails) console.error('[smoke]   ' + f)
+
+        // 解析器冒烟：真实生成 → 真实解析 → 断言内容
+        const extractFails = await selfTestExtractors()
+        console.log('[smoke] extractor_cases=' + (extractFails.length === 0 ? 'pass' : 'FAIL(' + extractFails.length + ')'))
+        for (const f of extractFails) console.error('[smoke]   ' + f)
+
+        // 检索层冒烟：分词 / 切块 / 排序 / 噪声抑制 / 端到端建索引
+        const retrievalFails = await selfTestRetrieval()
+        console.log('[smoke] retrieval_cases=' + (retrievalFails.length === 0 ? 'pass' : 'FAIL(' + retrievalFails.length + ')'))
+        for (const f of retrievalFails) console.error('[smoke]   ' + f)
+
+        // 远控通道冒烟：鉴权 / 去重 / 回执顺序 / 真实 HTTP 往返
+        const channelFails = await selfTestChannels()
+        console.log('[smoke] channel_cases=' + (channelFails.length === 0 ? 'pass' : 'FAIL(' + channelFails.length + ')'))
+        for (const f of channelFails) console.error('[smoke]   ' + f)
+
+        // 受控写入冒烟：提议解析 / 越界 / 密钥文件 / 确认前不落盘 / 撤销
+        const writerFails = await selfTestWriter()
+        console.log('[smoke] writer_cases=' + (writerFails.length === 0 ? 'pass' : 'FAIL(' + writerFails.length + ')'))
+        for (const f of writerFails) console.error('[smoke]   ' + f)
+
+        // 会话冒烟：多会话隔离 / 自动标题 / 重启后数据还在 / 路径安全 / 损坏容错
+        const convFails = await selfTestConversations()
+        console.log('[smoke] conv_cases=' + (convFails.length === 0 ? 'pass' : 'FAIL(' + convFails.length + ')'))
+        for (const f of convFails) console.error('[smoke]   ' + f)
+
+        // 账户冒烟：密码不落明文 / 列表不泄漏凭据 / 限速 / 改密需验旧密码
+        const accountFails = await selfTestAccounts()
+        console.log('[smoke] account_cases=' + (accountFails.length === 0 ? 'pass' : 'FAIL(' + accountFails.length + ')'))
+        for (const f of accountFails) console.error('[smoke]   ' + f)
+
+        // 逐项检查：失败时必须指出具体是哪一条。
+        // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
+        // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
+        const checks = [
+          ['guard_cases', guardFails.length === 0],
+          ['extractor_cases', extractFails.length === 0],
+          ['retrieval_cases', retrievalFails.length === 0],
+          ['channel_cases', channelFails.length === 0],
+          ['writer_cases', writerFails.length === 0],
+          ['conv_cases', convFails.length === 0],
+          ['account_cases', accountFails.length === 0],
+          ['workspace_channel', info.workspace === 'function'],
+          ['retrieval_channel', info.retrieval === 'function'],
+          ['sources_channel', info.sourcesChannel === 'function'],
+          ['retrieval_toggle', info.retrievalToggle === true],
+          ['channel_status', info.channelChannel === 'function'],
+          ['write_status', info.writeChannel === 'function'],
+          ['write_undo', info.writeChannel2 === 'function'],
+          ['conv_channel', info.convChannel === 'function'],
+          ['conv_items', info.convItems >= 1],
+          ['conv_new_btn', info.newConvBtn === true],
+          // 功能菜单区：第一项必须是「新建聊天」
+          ['menu_first_is_new_chat', /^新建聊天/.test((info.menuLabels || [])[0] || '')],
+          ['collapsible_sections', info.collapsibleCount === 3],
+          // 折叠必须真的生效，再点回来必须恢复
+          ['collapse_hides_body', info.collapseState.before === 1 && info.collapseState.after === 0],
+          ['collapse_restores', info.collapseState.restored === 1],
+          // 会话条目要显示创建时间
+          ['conv_created_shown', /^创建 /.test(info.firstConvCreated || '')],
+          // 「⋯」菜单：能打开、三个动作齐全、点外部能关
+          ['conv_more_btn', info.menuProbe.moreBtns >= 1],
+          ['conv_menu_opens', info.menuProbe.opened === 1],
+          [
+            'conv_menu_items',
+            ['批量操作', '重命名', '删除会话'].every((t) => info.menuProbe.labels.includes(t)),
+          ],
+          ['conv_menu_closes', info.menuProbe.closedOutside === 1],
+          // 批量操作：进得去、有勾选框、显示已选数量、出得来
+          ['batch_enters', info.batchProbe.entered === 1],
+          ['batch_has_checks', info.batchProbe.checks >= 1],
+          ['batch_count_shown', /^已选 \d+$/.test(info.batchProbe.countText || '')],
+          ['batch_exits', info.batchProbe.exited === 1],
+          ['no_empty_hint', info.emptyHintText === ''],
+          // 新建聊天页：必须渲染、五个能力卡齐全、大号输入框在位、底部 composer 隐藏
+          ['newchat_rendered', info.newchatProbe.rendered === 1],
+          ['newchat_five_cards', info.newchatProbe.cards === 5],
+          [
+            'newchat_labels',
+            ['对话', '文生图', '图生图', '文生视频', '图生视频'].every((t) =>
+              info.newchatProbe.labels.includes(t),
+            ),
+          ],
+          ['newchat_input_box', info.newchatProbe.inputBox === 1],
+          // 空状态下底部 composer 必须隐藏 —— 否则会出现两个输入框
+          ['newchat_hides_footer', info.newchatProbe.footer === 0],
+          // 能力卡片：未配置时打 .off 标记，点击应打开设置面板（不切换、不填 input）
+          ['newchat_off_mark', info.cardOff.offFlag === 1],
+          ['newchat_off_to_settings', info.cardOff.opensSettings === 1],
+          // 能力卡片：配置后点击「文生图」应切到 active 并把模板填进 textarea
+          ['newchat_card_active', info.cardPick.activeAfter === '文生图'],
+          ['newchat_card_filled', /请帮我生成一张图片/.test(info.cardPick.inputAfter || '')],
+          // 多模态能力（预留）：四项齐全，启用开关能带出配置输入框
+          ['abilities_rows', info.abilityProbe.rows === 4],
+          [
+            'abilities_labels',
+            ['文生图', '图生图', '文生视频', '图生视频'].every((t) =>
+              info.abilityProbe.labels.includes(t),
+            ),
+          ],
+          ['abilities_toggle', info.abilityProbe.toggledWorks === 1],
+          // 持久化：保存 → 读回一致；未知能力与未知字段被白名单丢弃
+          ['abilities_persist', info.abilityPersist.roundTrip === true],
+          ['abilities_sanitized', info.abilityPersist.dirtyDropped === true],
+          // 后端已单独验证：批量删除不会误伤未选中的会话（见 conv_cases）
+          ['auth_channel', info.authChannel === 'function'],
+          ['auth_gate', info.authShownFirst === true],
+          ['auth_register', info.registerClicked === true],
+          ['auth_app_rendered', info.appRendered === true],
+          ['dock_shown', info.dockShown === true],
+          ['theme_segments', info.appearanceSegs === 3],
+          ['font_loaded', info.fontProbe.ok === true],
+          ['font_weight_axis', info.fontProbe.weight === true],
+          ['no_button_overflow', info.btnOverflow.length === 0],
+          ['no_text_clipped', info.clippedText.length === 0],
+          ['theme_dark_applied', info.themeAfterDark === 'dark'],
+          ['theme_light_applied', info.themeAfterLight === 'light'],
+          ['dock_menu', info.dockMenu === true],
+          ['dock_remote', info.dockHasRemote === true],
+          ['dock_logout', info.dockHasLogout === true],
+          ['composer_hint', info.composerHint === '内容由 AI 生成，请核实核心信息'],
+          ['topbar_clean', info.topbarLegacyBtns === 0],
+          ['dom_rendered', info.nodes > 0],
+          ['preload_api', info.api === 'object'],
+          ['chat_channel', info.chat === 'function'],
+          ['settings_channel', info.settings === 'function'],
+          ['settings_panel', info.panel === true],
+          ['provider_chips', info.providerChips === 3],
+        ]
+        const failed = checks.filter((c) => !c[1]).map((c) => c[0])
+        if (failed.length > 0) {
+          console.error('[smoke] failed_checks=' + failed.join(','))
+        }
+        if (info.registerDiag) {
+          console.error('[smoke] register_diag=' + info.registerDiag)
+        }
+        const ok = failed.length === 0
+        console.log(ok ? '[smoke] OK' : '[smoke] FAIL_ASSERT')
+
+        /* ---- 可选截图：--shot=<目录> ----
+         * 只用于视觉核对（字体、配色这类"必须用眼睛看"的改动）。
+         * 放在自检流程里而不是独立脚本，是因为独立脚本拿不到主进程注册的
+         * IPC handler，界面会卡在"正在读取账户"。
+         * ---------------------------------- */
+        const shotArg = process.argv.find((a) => a.startsWith('--shot='))
+        if (shotArg) {
+          const shotDir = shotArg.slice('--shot='.length)
+          try {
+            fs.mkdirSync(shotDir, { recursive: true })
+            // 关键：隐藏窗口的合成层不会随 CSS 变化及时更新，
+            // capturePage 会返回陈旧帧。截图前必须真正显示窗口并留出合成时间。
+            w.show()
+            await new Promise((r) => setTimeout(r, 700))
+            const capture = async (name) => {
+              const img = await w.webContents.capturePage()
+              const file = path.join(shotDir, name + '.png')
+              fs.writeFileSync(file, img.toPNG())
+              console.log('[shot] ' + file)
+            }
+            const openDock = async () =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const dock = document.querySelector('.dock-user')
+                   if (dock && !document.querySelector('.dock-menu')) {
+                     dock.click(); await sleep(300)
+                   }
+                 })()`,
+              )
+            const closeDock = async () =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const dock = document.querySelector('.dock-user')
+                   if (dock && document.querySelector('.dock-menu')) {
+                     dock.click(); await sleep(250)
+                   }
+                 })()`,
+              )
+            const pickTheme = async (idx) =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const segs = [...document.querySelectorAll('.seg-item')]
+                   if (segs[${idx}]) { segs[${idx}].click(); await sleep(600) }
+                   return document.documentElement.dataset.theme || '(none)'
+                 })()`,
+              )
+
+            // 自检过程中为验证设置面板而打开了弹窗，截图前先关掉，
+            // 否则会挡住真正要看的界面。
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const dock = document.querySelector('.dock-user')
+                 if (document.querySelector('.dock-menu')) { dock.click(); await sleep(200) }
+                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+                 await sleep(150)
+                 const close = [...document.querySelectorAll('.panel-head .icon-btn')][0]
+                 if (close) { close.click(); await sleep(250) }
+                 const overlay = document.querySelector('.overlay')
+                 if (overlay) { overlay.click(); await sleep(250) }
+                 return Boolean(document.querySelector('.overlay'))
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 300))
+
+            // 读关键元素的计算样式：不能只靠肉眼看截图判断主题是否生效
+            const themeProbe = async () =>
+              w.webContents.executeJavaScript(
+                `(() => {
+                   const bg = (sel) => {
+                     const el = document.querySelector(sel)
+                     return el ? getComputedStyle(el).backgroundColor : '(none)'
+                   }
+                   return {
+                     theme: document.documentElement.dataset.theme,
+                     app: bg('.app'),
+                     panel: bg('.panel'),
+                     body: getComputedStyle(document.body).backgroundColor,
+                     bodyColor: getComputedStyle(document.body).color,
+                     smoothing: getComputedStyle(document.body).webkitFontSmoothing || '(n/a)',
+                   }
+                 })()`,
+              )
+
+            const lightProbe = await themeProbe()
+            console.log('[shot] light computed=' + JSON.stringify(lightProbe))
+            await capture('01-light')
+
+            // 设置面板：多模态能力区块。
+            // 前面的清理步骤已把面板关掉，这里先重新打开（欢迎页的「配置模型」卡片）。
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const btn = [...document.querySelectorAll('button')].find((b) =>
+                   /配置模型/.test(b.textContent || ''),
+                 )
+                 if (btn) { btn.click(); await sleep(400) }
+               })()`,
+            )
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const row = document.querySelector('.ability-row')
+                 if (row) {
+                   const cb = row.querySelector('input[type="checkbox"]')
+                   if (cb && !cb.checked) { cb.click(); await sleep(220) }
+                   row.scrollIntoView({ block: 'center' })
+                   await sleep(250)
+                 }
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 300))
+            await capture('01b-abilities')
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const row = document.querySelector('.ability-row')
+                 if (row) {
+                   const cb = row.querySelector('input[type="checkbox"]')
+                   if (cb && cb.checked) cb.click()
+                 }
+               })()`,
+            )
+
+            // 会话「⋯」菜单：本次新增的交互，单独截一张
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const btn = document.querySelector('.conv-item .conv-op')
+                 if (btn) { btn.click(); await sleep(320) }
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 300))
+            await capture('02-conv-menu')
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+                 await new Promise((r) => setTimeout(r, 220))
+               })()`,
+            )
+
+            // 深色 + 用户菜单展开：可以同时看到外观三态与深色下的字体
+            await openDock()
+            const dark = await pickTheme(1)
+            await capture('02-dark-dock')
+            await closeDock()
+            await new Promise((r) => setTimeout(r, 350))
+            const darkProbe = await themeProbe()
+            console.log('[shot] dark computed=' + JSON.stringify(darkProbe))
+            await capture('03-dark')
+            console.log('[shot] theme captured = ' + dark)
+          } catch (e) {
+            console.error('[shot] 截图失败: ' + (e && e.message))
+          }
+        }
+
+        app.exit(ok ? 0 : 1)
+      } catch (err) {
+        clearTimeout(timer)
+        bail(1, 'EVAL_ERROR ' + err.message)
+      }
+    })
+
+    w.webContents.once('did-fail-load', (_e, code, desc, url) =>
+      bail(1, 'LOAD_FAIL ' + code + ' ' + desc + ' @ ' + url),
+    )
+    return
+  }
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+/* ---------------- 单实例 ---------------- */
+if (!isSmokeTest) {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+  } else {
+    app.on('second-instance', () => {
+      if (win) {
+        if (win.isMinimized()) win.restore()
+        win.focus()
+      }
+    })
+  }
+}
+
+// 关闭 webview 与内容导航的逃逸面（防御性加固）
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('will-attach-subframe', (e) => e.preventDefault?.())
+  contents.on('will-attach-webview', (e) => e.preventDefault())
+})

@@ -1,0 +1,129 @@
+/* ============================================================
+ * 风候 (FengHou) · 预加载脚本
+ *
+ * 渲染进程与主进程之间唯一的桥。
+ * 原则：白名单暴露、逐个方法登记，绝不把 ipcRenderer 本身交出去。
+ * ============================================================ */
+
+const { contextBridge, ipcRenderer } = require('electron')
+
+const api = {
+  /** 应用与运行时信息 */
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+
+  /* ---------------- 账户 ----------------
+   * 这是**本地账户**：没有服务器参与校验，账户数据就在本机。
+   * 它提供的是「使用者身份 + 数据隔离」，不是安全防护。
+   * 密码只以 scrypt 加盐哈希形式保存，明文与可逆密文都不落盘。
+   * ------------------------------------------------ */
+  authStatus: () => ipcRenderer.invoke('auth:status'),
+  register: (payload) => ipcRenderer.invoke('auth:register', payload),
+  login: (payload) => ipcRenderer.invoke('auth:login', payload),
+  logout: () => ipcRenderer.invoke('auth:logout'),
+  changePassword: (payload) => ipcRenderer.invoke('auth:changePassword', payload),
+
+  /* ---------------- 模型设置 ----------------
+   * API Key 只存在主进程侧（加密落盘），读取时仅返回是否已配置，
+   * 明文永不进入渲染进程，避免页面脚本或插件把它带走。
+   * ------------------------------------------ */
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  testConnection: () => ipcRenderer.invoke('settings:test'),
+  /** 拉取该 Key 实际可用的模型名（第三方网关的模型命名常与官方不同） */
+  listModels: () => ipcRenderer.invoke('settings:listModels'),
+
+  /* ---------------- 本地资料（只读） ----------------
+   * 目录必须先由用户通过系统对话框显式授权。
+   * 只读：没有写入 / 删除 / 执行类方法，且路径越界会在主进程被拒绝。
+   * ------------------------------------------------ */
+  pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
+  currentWorkspace: () => ipcRenderer.invoke('workspace:current'),
+  listDir: (relDir) => ipcRenderer.invoke('workspace:list', relDir),
+  readFile: (relPath) => ipcRenderer.invoke('workspace:read', relPath),
+  /** 解析文档为纯文本（PDF / Word / Excel / 文本类） */
+  extractFile: (relPath) => ipcRenderer.invoke('workspace:extract', relPath),
+  revokeWorkspace: () => ipcRenderer.invoke('workspace:revoke'),
+
+  /* ---------------- 资料库检索（本地 BM25） ----------------
+   * 索引只存在主进程内存中，不落盘；撤销目录授权时一并清空。
+   * ------------------------------------------------ */
+  buildIndex: () => ipcRenderer.invoke('kb:build'),
+  cancelIndex: () => ipcRenderer.invoke('kb:cancel'),
+  indexStatus: () => ipcRenderer.invoke('kb:status'),
+  clearIndex: () => ipcRenderer.invoke('kb:clear'),
+  /** 预览检索命中（只回摘要，不把资料原文留在渲染层） */
+  searchIndex: (query) => ipcRenderer.invoke('kb:search', query),
+  onIndexProgress: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('kb:progress', handler)
+    return () => ipcRenderer.removeListener('kb:progress', handler)
+  },
+
+  /* ---------------- 远控通道 ----------------
+   * 让手机向这台电脑下达指令。通道本身只提供「收发消息」，
+   * 不提供任何文件或命令能力，远端文本一律按不可信输入处理。
+   * 注意：令牌会回传渲染进程 —— 用户必须能看到它才能填到手机上，
+   * 这是与 API Key（明文永不进入页面）不同的有意取舍。
+   * ------------------------------------------------ */
+  channelStatus: () => ipcRenderer.invoke('channel:status'),
+  enableChannel: (opts) => ipcRenderer.invoke('channel:enable', opts),
+  disableChannel: () => ipcRenderer.invoke('channel:disable'),
+  renewChannelToken: () => ipcRenderer.invoke('channel:token'),
+  resetChannelSessions: () => ipcRenderer.invoke('channel:reset'),
+  /** 界面内模拟一次「手机发指令」，没有手机时也能验证整条链路 */
+  simulateRemote: (text) => ipcRenderer.invoke('channel:simulate', text),
+
+  /* ---------------- 受控写入 ----------------
+   * 默认关闭。开启后模型也只能「提议」，必须由人在界面上逐条确认才落盘。
+   * 只能写在已授权的资料目录内，且一律拒绝密钥类文件。
+   * 没有「执行命令」这类方法 —— 那属于完全不同的风险量级，不在本模块范围内。
+   * ------------------------------------------------ */
+  writeStatus: () => ipcRenderer.invoke('write:status'),
+  enableWrite: (on) => ipcRenderer.invoke('write:enable', on),
+  confirmWrite: (id) => ipcRenderer.invoke('write:confirm', id),
+  discardWrite: (id) => ipcRenderer.invoke('write:discard', id),
+  discardAllWrites: () => ipcRenderer.invoke('write:discardAll'),
+  undoWrite: (id) => ipcRenderer.invoke('write:undo', id),
+
+  /* ---------------- 对话（流式） ---------------- */
+  sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
+  abortChat: (requestId) => ipcRenderer.send('chat:abort', requestId),
+  /** 订阅流式增量；返回取消订阅函数 */
+  onChatChunk: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('chat:chunk', handler)
+    return () => ipcRenderer.removeListener('chat:chunk', handler)
+  },
+  /** 订阅「本次回答引用了哪些资料」 */
+  onChatSources: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('chat:sources', handler)
+    return () => ipcRenderer.removeListener('chat:sources', handler)
+  },
+
+  /* ---------------- 会话 ----------------
+   * 记录存放在应用数据目录下的 conversations/ ，不去动用户的授权目录。
+   * 明文存放（未加密）：加密虽可行，但系统密钥环境一变历史就永久不可恢复，
+   * 对非技术用户是更糟的失败模式。已提供逐条删除与清空全部。
+   * ------------------------------------------------ */
+  listConversations: () => ipcRenderer.invoke('conv:list'),
+  getConversation: (id) => ipcRenderer.invoke('conv:get', id),
+  createConversation: (opts) => ipcRenderer.invoke('conv:create', opts),
+  renameConversation: (id, title) => ipcRenderer.invoke('conv:rename', id, title),
+  removeConversation: (id) => ipcRenderer.invoke('conv:remove', id),
+  /** 批量删除：逐条独立处理，返回值区分 failed 与 leftovers */
+  removeConversations: (ids) => ipcRenderer.invoke('conv:removeMany', ids),
+  appendConversationMessage: (id, message) =>
+    ipcRenderer.invoke('conv:appendMessage', id, message),
+  updateConversationMessage: (id, messageId, patch) =>
+    ipcRenderer.invoke('conv:updateMessage', id, messageId, patch),
+  clearConversations: () => ipcRenderer.invoke('conv:clearAll'),
+  /** 订阅「回答结束」：带去掉了写入提议块的干净正文，以及待确认提议与错误 */
+  onChatFinal: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('chat:final', handler)
+    return () => ipcRenderer.removeListener('chat:final', handler)
+  },
+}
+
+contextBridge.exposeInMainWorld('fenghou', api)

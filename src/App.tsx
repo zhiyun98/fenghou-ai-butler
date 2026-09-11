@@ -1,0 +1,2397 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { ChannelPanel } from './ChannelPanel'
+import type { ChannelStatus } from './ChannelPanel'
+import { AuthScreen } from './AuthScreen'
+import type { AuthStatus, AuthResult } from './AuthScreen'
+import { UserDock } from './UserDock'
+import { SidebarSection, MenuItem } from './SidebarSection'
+import { PopMenu } from './PopMenu'
+import { fmtRelTime, fmtFullTime, groupByDay } from './time'
+import { useTheme } from './theme'
+import {
+  IconAlert,
+  IconArrowUp,
+  IconCheck,
+  IconCheckDot,
+  IconDatabase,
+  IconFile,
+  IconFilePlus,
+  IconFileText,
+  IconFolder,
+  IconFolderOpen,
+  IconImage,
+  IconImagePlus,
+  IconListChecks,
+  IconMessage,
+  IconMoreHorizontal,
+  IconPanelLeft,
+  IconPaperclip,
+  IconPencil,
+  IconPlug,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconSliders,
+  IconSparkles,
+  IconStop,
+  IconTrash,
+  IconUndo,
+  IconVideo,
+  IconVideoPlus,
+  IconX,
+} from './icons'
+
+/* ============================================================
+ * 风候 (FengHou) · AI 智能体管家 桌面客户端
+ * Stage 3：已接通真实模型（流式），支持 DeepSeek / 通义 / Ollama
+ * ============================================================ */
+
+interface AppInfo {
+  name: string
+  version: string
+  platform: string
+  arch: string
+  electron: string
+  node: string
+  chrome: string
+}
+
+interface Preset {
+  label: string
+  baseUrl: string
+  model: string
+  requiresKey: boolean
+  note: string
+}
+
+/** 多模态能力的单项配置。当前为预留：UI 与持久化就绪，生成调用待接入 */
+export interface AbilityConfig {
+  enabled: boolean
+  provider: string
+  model: string
+  baseUrl: string
+}
+
+export type AbilityKey = 'textToImage' | 'imageToImage' | 'textToVideo' | 'imageToVideo'
+
+/** 客户端兜底默认值。正常情况下后端 settings:get 总会返回 abilities，
+ * 但旧版本配置文件/异常路径下可能缺失 —— 崩在渲染进程是不可接受的。 */
+function defaultAbilities(): Record<AbilityKey, AbilityConfig> {
+  const keys: AbilityKey[] = ['textToImage', 'imageToImage', 'textToVideo', 'imageToVideo']
+  const o = {} as Record<AbilityKey, AbilityConfig>
+  for (const k of keys) o[k] = { enabled: false, provider: '', model: '', baseUrl: '' }
+  return o
+}
+
+interface SettingsState {
+  provider: string
+  baseUrl: string
+  model: string
+  temperature: number
+  maxTokens: number
+  systemPrompt: string
+  hasApiKey: boolean
+  presets: Record<string, Preset>
+  encryptionAvailable: boolean
+  userDataDir: string
+  abilities: Record<AbilityKey, AbilityConfig>
+}
+
+interface Msg {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  time: string
+  streaming?: boolean
+  error?: boolean
+  /** 本次回答引用了资料库里的哪些片段 */
+  sources?: SourceRef[]
+  /** 本次回答提出的写入提议（已登记、未落盘，等用户确认） */
+  proposalIds?: string[]
+  /** 写入提议被拒绝的原因（越界 / 密钥文件 / 超限等） */
+  writeErrors?: string[]
+}
+
+interface ChatChunk {
+  requestId: string
+  delta: string
+}
+
+interface FileEntry {
+  name: string
+  isDir: boolean
+  size: number
+  mtime: number
+  denied: boolean
+  extractable: boolean
+  rel: string
+}
+
+interface ExtractResult {
+  ok: boolean
+  rel: string
+  kind: string
+  chars: number
+  truncated: boolean
+  meta: Record<string, unknown>
+  text: string
+}
+
+interface DirListing {
+  ok: boolean
+  root: string
+  relDir: string
+  entries: FileEntry[]
+  truncated: boolean
+}
+
+interface Attached {
+  rel: string
+  name: string
+  content: string
+  kind: string
+  truncated: boolean
+}
+
+/* ---------------- 资料库检索 ---------------- */
+
+interface IndexFileInfo {
+  rel: string
+  kind: string
+  chunks: number
+  chars: number
+}
+
+interface IndexStats {
+  scanned: number
+  indexed: number
+  chunks: number
+  chars: number
+  failed: number
+  skippedTooLarge: number
+  cancelled: boolean
+  truncated: boolean
+}
+
+interface IndexStatus {
+  built: boolean
+  building: boolean
+  stats: IndexStats | null
+  files: IndexFileInfo[]
+}
+
+interface KbProgress {
+  phase: string
+  done: number
+  total: number
+  current: string
+  cancelled?: boolean
+}
+
+/** 一次回答命中的资料片段来源 */
+interface SourceRef {
+  rel: string
+  kind: string
+  seq: number
+  score: number
+}
+
+/* ---------------- 会话 ---------------- */
+
+interface ConversationMeta {
+  id: string
+  title: string
+  /** 关联的智能体 ID。null 表示「通用会话」，与具体智能体解耦 ——
+   * 后续接入 skill 时，智能体才承担角色。 */
+  agentId: string | null
+  createdAt: number
+  updatedAt: number
+  messageCount: number
+  preview: string
+}
+
+interface Conversation {
+  id: string
+  title: string
+  agentId: string | null
+  createdAt: number
+  updatedAt: number
+  messages: Msg[]
+}
+
+interface ConvSnapshot {
+  dir: string
+  count: number
+  messages: number
+  limits: Record<string, number>
+  list: ConversationMeta[]
+}
+
+/* ---------------- 受控写入 ---------------- */
+
+interface WriteProposal {
+  id: string
+  rel: string
+  bytes: number
+  overwrite: boolean
+  source: string
+  createdAt: number
+  expiresAt: number
+  preview: string
+}
+
+interface WriteLogEntry {
+  at: number
+  id: string
+  action: string
+  rel?: string
+  bytes?: number
+  overwrite?: boolean
+  result: string
+  error?: string
+}
+
+interface WriteStatus {
+  enabled: boolean
+  maxBytes: number
+  proposalTtlMs: number
+  pending: WriteProposal[]
+  canUndo: number
+  log: WriteLogEntry[]
+  root?: string | null
+}
+
+/* ---------------- 远控通道 ----------------
+ * 通道相关的类型与面板实现都在 ./ChannelPanel.tsx，
+ * 这里只引用，不再重复声明。
+ * ------------------------------------------ */
+
+interface FenghouApi {
+  getAppInfo: () => Promise<AppInfo>
+
+  /* 账户（本地账户，非联网账号） */
+  authStatus: () => Promise<AuthStatus>
+  register: (p: { name: string; password: string; remember?: boolean }) => Promise<AuthResult>
+  login: (p: { name: string; password: string; remember?: boolean }) => Promise<AuthResult>
+  logout: () => Promise<{ ok: boolean; status: AuthStatus }>
+  changePassword: (p: {
+    oldPassword: string
+    newPassword: string
+  }) => Promise<{ ok: boolean; message?: string }>
+  getSettings: () => Promise<SettingsState>
+  saveSettings: (patch: Record<string, unknown>) => Promise<{ ok: boolean }>
+  testConnection: () => Promise<{ ok: boolean; message: string; sample?: string }>
+  listModels: () => Promise<{ ok: boolean; models?: string[]; count?: number; message?: string }>
+  sendChat: (p: {
+    requestId: string
+    messages: { role: string; content: string }[]
+    /** 开启检索增强：只把命中的片段送进上下文，而非整篇文档 */
+    useRetrieval?: boolean
+    /** 用于检索的原始提问（不含拼接进去的文件正文） */
+    query?: string
+  }) => Promise<void>
+  abortChat: (requestId: string) => void
+  onChatChunk: (cb: (d: ChatChunk) => void) => () => void
+  onChatSources: (cb: (d: { requestId: string; sources: SourceRef[] }) => void) => () => void
+
+  /* 本地资料（只读） */
+  pickWorkspace: () => Promise<{ ok: boolean; root?: string; canceled?: boolean }>
+  currentWorkspace: () => Promise<{ root: string | null }>
+  listDir: (relDir?: string) => Promise<DirListing>
+  readFile: (relPath: string) => Promise<{ ok: boolean; rel: string; size: number; content: string }>
+  extractFile: (relPath: string) => Promise<ExtractResult>
+  revokeWorkspace: () => Promise<{ ok: boolean }>
+
+  /* 资料库检索（本地 BM25，索引只在主进程内存中） */
+  buildIndex: () => Promise<{ ok: boolean; stats?: IndexStats; files?: IndexFileInfo[]; message?: string }>
+  cancelIndex: () => Promise<{ ok: boolean }>
+  indexStatus: () => Promise<IndexStatus>
+  clearIndex: () => Promise<{ ok: boolean }>
+  searchIndex: (
+    query: string,
+  ) => Promise<{
+    ok: boolean
+    items: { rel: string; kind: string; seq: number; score: number; preview: string }[]
+    message?: string
+  }>
+  onIndexProgress: (cb: (p: KbProgress) => void) => () => void
+
+  /* 远控通道 */
+  channelStatus: () => Promise<ChannelStatus>
+  enableChannel: (opts: { lan: boolean }) => Promise<{
+    ok: boolean
+    status?: ChannelStatus
+    message?: string
+  }>
+  disableChannel: () => Promise<{ ok: boolean; status: ChannelStatus }>
+  renewChannelToken: () => Promise<{ ok: boolean; token: string; status: ChannelStatus }>
+  resetChannelSessions: () => Promise<{ ok: boolean; status: ChannelStatus }>
+  simulateRemote: (
+    text: string,
+  ) => Promise<{ ok: boolean; reply?: string; error?: string; reason?: string }>
+
+  /* 受控写入 */
+  writeStatus: () => Promise<WriteStatus>
+  enableWrite: (
+    on: boolean,
+  ) => Promise<{ ok: boolean; status?: WriteStatus; message?: string }>
+  confirmWrite: (id: string) => Promise<{
+    ok: boolean
+    rel?: string
+    bytes?: number
+    overwrote?: boolean
+    message?: string
+    status: WriteStatus
+  }>
+  discardWrite: (id: string) => Promise<{ ok: boolean; status: WriteStatus }>
+  discardAllWrites: () => Promise<{ ok: boolean; status: WriteStatus }>
+  undoWrite: (
+    id?: string,
+  ) => Promise<{ ok: boolean; rel?: string; restored?: boolean; message?: string; status: WriteStatus }>
+  onChatFinal: (
+    cb: (d: {
+      requestId: string
+      text: string
+      proposals: { id: string; rel: string; bytes: number; overwrite: boolean }[]
+      errors: string[]
+    }) => void,
+  ) => () => void
+
+  /* 会话 */
+  listConversations: () => Promise<ConvSnapshot>
+  getConversation: (id: string) => Promise<{
+    ok: boolean
+    conversation?: Conversation
+    message?: string
+  }>
+  createConversation: (opts: { agentId?: string | null }) => Promise<{
+    ok: boolean
+    conversation: Conversation
+    list: ConversationMeta[]
+  }>
+  renameConversation: (
+    id: string,
+    title: string,
+  ) => Promise<{ ok: boolean; title?: string; message?: string; list: ConversationMeta[] }>
+  removeConversation: (id: string) => Promise<{
+    ok: boolean
+    fileRemoved?: boolean
+    message?: string
+    list: ConversationMeta[]
+  }>
+  /** 批量删除：逐条独立处理，返回 removed / failed / leftovers 三类结果 */
+  removeConversations: (ids: string[]) => Promise<{
+    ok: boolean
+    removed: number
+    failed: Array<{ id: string; message: string }>
+    /** 记录已移除但文件仍在磁盘上的会话 */
+    leftovers: string[]
+    list: ConversationMeta[]
+  }>
+  appendConversationMessage: (
+    id: string,
+    message: Record<string, unknown>,
+  ) => Promise<{
+    ok: boolean
+    id?: string
+    title?: string
+    saved?: boolean
+    message?: string
+    list: ConversationMeta[]
+  }>
+  updateConversationMessage: (
+    id: string,
+    messageId: string,
+    patch: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; message?: string; list: ConversationMeta[] }>
+  clearConversations: () => Promise<{
+    ok: boolean
+    removed: number
+    failed: number
+    list: ConversationMeta[]
+  }>
+}
+
+declare global {
+  interface Window {
+    fenghou?: FenghouApi
+  }
+}
+
+interface Agent {
+  id: string
+  name: string
+  desc: string
+  badge: string
+  color: string
+  /**
+   * 是否真的可用。
+   * 这三个未启用的条目只是规划中的入口 —— 此前它们的描述写着「命令执行」
+   * 「周期性任务的调度」「多智能体协作编排」，而这些功能一个都没实现，
+   * 界面等于在向用户承诺不存在的能力。保留入口可以，但不能假装能用。
+   */
+  ready: boolean
+}
+
+/* 描述文案要短：侧栏宽度固定，而字号整体上调过，
+ * 稍长一点就会被省略号截断（"按主题组织资料（规划…"这种最难看）。
+ * 未实现的状态由「未启用」标签表达，描述里不必再写"（规划中）"。 */
+const AGENTS: Agent[] = [
+  {
+    id: 'general',
+    name: '通用助理',
+    desc: '对话 · 资料库 · 检索',
+    badge: '通',
+    color: '#2f6bff',
+    ready: true,
+  },
+  { id: 'docs', name: '资料助手', desc: '按主题组织资料', badge: '资', color: '#7a5af8', ready: false },
+  { id: 'cron', name: '定时管家', desc: '周期性任务调度', badge: '定', color: '#0d9f6e', ready: false },
+  { id: 'team', name: '专家团', desc: '多智能体协作编排', badge: '团', color: '#d97706', ready: false },
+]
+
+const now = () =>
+  new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+/* ---------------- 新建聊天页：能力卡片 ---------------- */
+/* 「chat」是文字对话，永远可用；其余四种对应设置里的多模态能力。
+ * 模板文案是点击卡片时自动填进输入框的占位 —— 真实生成还没接入，
+ * 但卡片的视觉与状态要完整呈现，让用户在接入前就能看清形态。
+ * 「requiredKey」告诉 UI：该能力是否依赖设置里的多模态能力开关。 */
+interface AbilityCard {
+  key: 'chat' | AbilityKey
+  label: string
+  hint: string
+  icon: ReactNode
+  /** 点击卡片时自动填入的起始文案；空串表示不覆盖用户已有输入 */
+  template: string
+  /** 输入框的占位说明：依据能力不同给一句更具体的引导 */
+  placeholder: string
+  /** 能力类别：纯文本 / 图片 / 视频 —— 用来给卡片分组配色 */
+  group: 'text' | 'image' | 'video'
+}
+
+const ABILITY_CARDS: AbilityCard[] = [
+  {
+    key: 'chat',
+    label: '对话',
+    hint: '文字问答 · 资料库检索',
+    icon: <IconMessage size={18} />,
+    template: '',
+    placeholder: '给「风候」下达指令…（Enter 发送 / Shift+Enter 换行）',
+    group: 'text',
+  },
+  {
+    key: 'textToImage',
+    label: '文生图',
+    hint: '用文字描述生成图片',
+    icon: <IconImage size={18} />,
+    template: '请帮我生成一张图片：',
+    placeholder: '描述你想生成的画面，例如：雨后的霓虹小巷，一只橘猫回望镜头',
+    group: 'image',
+  },
+  {
+    key: 'imageToImage',
+    label: '图生图',
+    hint: '基于上传图片改造或补全',
+    icon: <IconImagePlus size={18} />,
+    template: '请基于这张图片',
+    placeholder: '从左侧资料库选一张图片，再描述想要的改造方向…',
+    group: 'image',
+  },
+  {
+    key: 'textToVideo',
+    label: '文生视频',
+    hint: '用文字描述生成视频',
+    icon: <IconVideo size={18} />,
+    template: '请帮我生成一段视频：',
+    placeholder: '描述场景与动作，例如：海浪拍打礁石，慢动作，傍晚光线',
+    group: 'video',
+  },
+  {
+    key: 'imageToVideo',
+    label: '图生视频',
+    hint: '让上传图片动起来',
+    icon: <IconVideoPlus size={18} />,
+    template: '请把这张图片变成一段视频',
+    placeholder: '从左侧资料库选一张图片，再描述想要的动态效果…',
+    group: 'video',
+  },
+]
+
+/** 能力是否「已配置可用」：纯文本对话永远可用；其它四项看设置里的开关 + provider/model */
+function abilityReady(key: AbilityCard['key'], abilities: Record<AbilityKey, AbilityConfig> | undefined) {
+  if (key === 'chat') return true
+  if (!abilities) return false
+  const cfg = abilities[key]
+  return Boolean(cfg && cfg.enabled && cfg.provider && cfg.model)
+}
+
+/** 去掉 Electron IPC 包装的 "Error invoking remote method ..." 前缀 */
+function cleanErr(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e)
+  const marker = 'Error: '
+  const i = raw.lastIndexOf(marker)
+  return (i >= 0 ? raw.slice(i + marker.length) : raw).trim()
+}
+
+export default function App() {
+  const [agent, setAgent] = useState<Agent>(AGENTS[0])
+  const [info, setInfo] = useState<AppInfo | null>(null)
+  const [settings, setSettings] = useState<SettingsState | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [msgs, setMsgs] = useState<Msg[]>([])
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  /** 新建聊天页里选中的能力。空会话切到该视图时默认为 chat；
+   * 切到 chat 视图后该状态不再被读取，但保留以便重新进入空状态时恢复。 */
+  const [mode, setMode] = useState<AbilityCard['key']>('chat')
+
+  /* 侧边栏折叠状态。
+   * 存 localStorage：这是纯界面偏好，与账户无关，不需要按用户隔离。
+   * 默认全展开 —— 首次打开应看到完整功能，而不是一排收起的标题。 */
+  const [collapsedSecs, setCollapsedSecs] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('fenghou.sidebar.collapsed') || '{}')
+    } catch {
+      return {}
+    }
+  })
+
+  const toggleSection = (id: string) =>
+    setCollapsedSecs((prev) => {
+      const next = { ...prev, [id]: !prev[id] }
+      try {
+        localStorage.setItem('fenghou.sidebar.collapsed', JSON.stringify(next))
+      } catch {
+        /* 无痕模式等场景下 localStorage 不可写，忽略即可 */
+      }
+      return next
+    })
+
+  // 主题：状态提到这里，UserDock 只负责展示与切换，避免两处各自持有一份
+  const { mode: themeMode, setMode: setThemeMode } = useTheme()
+
+  // 账户（本地账户）
+  const [auth, setAuth] = useState<AuthStatus | null>(null)
+
+  // 会话
+  const [convList, setConvList] = useState<ConversationMeta[]>([])
+  const [convId, setConvId] = useState<string | null>(null)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameText, setRenameText] = useState('')
+  const [confirmDelId, setConfirmDelId] = useState<string | null>(null)
+  /** 打开了「⋯」菜单的会话 id —— 同一时刻只允许一个 */
+  const [convMenuId, setConvMenuId] = useState<string | null>(null)
+  /* 批量选择模式。
+     每个会话的选择状态都在这个集合里，操作只作用于被选中的 id，
+     不存在"误伤其他会话"的路径 —— 会话之间彼此独立。 */
+  const [selectMode, setSelectMode] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [confirmBatchDel, setConfirmBatchDel] = useState(false)
+
+  // 本地资料
+  const [wsRoot, setWsRoot] = useState<string | null>(null)
+  const [relDir, setRelDir] = useState('.')
+  const [entries, setEntries] = useState<FileEntry[]>([])
+  const [attached, setAttached] = useState<Attached[]>([])
+
+  // 资料库检索（BM25）：索引只在主进程内存里，撤销授权即消失
+  const [kb, setKb] = useState<IndexStatus | null>(null)
+  const [kbProgress, setKbProgress] = useState<KbProgress | null>(null)
+  const [useRetrieval, setUseRetrieval] = useState(true)
+
+  // 远控通道
+  const [channelOpen, setChannelOpen] = useState(false)
+  const [chStatus, setChStatus] = useState<ChannelStatus | null>(null)
+
+  // 受控写入
+  const [wr, setWr] = useState<WriteStatus | null>(null)
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const reqRef = useRef<string | null>(null)
+  /**
+   * 当前这轮回答对应的助手消息 id。
+   * 用它来定位消息，而不是假设「最后一条就是它」——
+   * 因为 chat:final 事件与 sendChat 的 Promise 结算存在竞态，
+   * 期间用户可能已经发了下一条消息。
+   */
+  const aiMsgIdRef = useRef<string | null>(null)
+  /**
+   * 当前回答所属的会话 id。
+   * 必须在发起请求时记下来：用户可能在回答还在流式输出时切到别的会话，
+   * 那时若按「当前会话」去落盘，就会把结果写进错误的会话。
+   */
+  const convIdRef = useRef<string | null>(null)
+  /** 本轮引用的资料，用于在 chat:final 时一并落盘 */
+  const lastSourcesRef = useRef<SourceRef[]>([])
+  const inElectron = typeof window.fenghou === 'object' && window.fenghou !== null
+
+  /* ---------------- 初始化 ---------------- */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) {
+      // 浏览器预览模式：没有 Electron 桥，也就没有账户体系。
+      // 这里给一个明确的「预览模式」身份让界面能跑起来，
+      // 而不是卡在读取账户那里 —— 但名字要如实写明是预览。
+      setNotice('当前是浏览器预览模式，账户与模型通道都不可用。请在桌面应用里运行（npm run app）。')
+      setAuth({
+        loggedIn: true,
+        user: { id: 'preview', name: '预览模式' },
+        hasAnyAccount: false,
+        accounts: [],
+        localOnly: true,
+        dataDir: '',
+      })
+      return
+    }
+    api.authStatus().then(setAuth).catch(() => {})
+  }, [])
+
+  /**
+   * 用户数据只在「已登录」之后加载，且换账户时全部重新加载。
+   * 依赖里放的是用户 id：这样退出再登录另一个账户，所有数据都会重取一遍，
+   * 不会把上一位用户的会话、设置残留在界面上。
+   */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api || !auth?.loggedIn) return
+
+    api.getAppInfo().then(setInfo).catch(() => {})
+    api.getSettings().then(setSettings).catch(() => {})
+    api.indexStatus().then(setKb).catch(() => {})
+    api.channelStatus().then(setChStatus).catch(() => {})
+    api.writeStatus().then(setWr).catch(() => {})
+    void bootstrapConversations()
+    api
+      .currentWorkspace()
+      .then((r) => {
+        if (r.root) {
+          setWsRoot(r.root)
+          void refreshDir('.')
+        }
+      })
+      .catch(() => {})
+  }, [auth?.loggedIn, auth?.user?.id])
+
+  /* 能力被关掉后，当前选中的模式如果变不可用，自动切回对话 ——
+   * 避免卡片还亮着 active，实际点它却弹“未配置”。 */
+  useEffect(() => {
+    if (mode !== 'chat' && !abilityReady(mode, settings?.abilities)) {
+      setMode('chat')
+    }
+  }, [mode, settings?.abilities])
+
+  /* ---------------- 建索引进度 ---------------- */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onIndexProgress((p) => {
+      setKbProgress(p.phase === 'done' ? null : p)
+    })
+  }, [])
+
+  /* ---------------- 本次回答引用了哪些资料 ---------------- */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onChatSources(({ requestId, sources }) => {
+      if (requestId !== reqRef.current) return
+      lastSourcesRef.current = sources
+      setMsgs((prev) => {
+        const last = prev[prev.length - 1]
+        if (!last || last.role !== 'assistant') return prev
+        return [...prev.slice(0, -1), { ...last, sources }]
+      })
+    })
+  }, [])
+
+  /* ---------------- 回答结束：换成干净正文，并挂上写入提议 ---------------- */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onChatFinal(({ text, proposals, errors }) => {
+      // 按消息 id 定位，不假设「最后一条就是它」：
+      // chat:final 与 sendChat 的 Promise 结算存在竞态，期间用户可能已发了下一条。
+      const targetId = aiMsgIdRef.current
+      if (!targetId) return
+
+      // 只有仍停留在该会话时才更新界面；无论是否停留，都要落盘到正确的会话
+      setMsgs((prev) =>
+        prev.map((m) =>
+          m.id === targetId
+            ? {
+                ...m,
+                content: text,
+                sources: lastSourcesRef.current.length ? lastSourcesRef.current : m.sources,
+                proposalIds: proposals.map((p) => p.id),
+                writeErrors: errors.length ? errors : undefined,
+              }
+            : m,
+        ),
+      )
+
+      const cid = convIdRef.current
+      if (cid) {
+        // 助手消息在「回答结束」时才一次性落盘：
+        // 流式过程中每个字都写盘既浪费又会把文件写得七零八落
+        void api
+          .appendConversationMessage(cid, {
+            id: targetId,
+            role: 'assistant',
+            content: text,
+            time: new Date().toLocaleTimeString('zh-CN', {
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }),
+            sources: lastSourcesRef.current,
+          })
+          .then((r) => r.list && setConvList(r.list))
+          .catch(() => {})
+      }
+
+      void api.writeStatus().then(setWr).catch(() => {})
+    })
+  }, [])
+
+  /* ---------------- 流式接收 ---------------- */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onChatChunk(({ requestId, delta }) => {
+      if (requestId !== reqRef.current) return
+      setMsgs((prev) => {
+        const last = prev[prev.length - 1]
+        if (!last || last.role !== 'assistant' || !last.streaming) return prev
+        return [...prev.slice(0, -1), { ...last, content: last.content + delta }]
+      })
+    })
+  }, [])
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
+  }, [msgs])
+
+  const needKey = Boolean(
+    settings && settings.presets[settings.provider]?.requiresKey && !settings.hasApiKey,
+  )
+
+  /* ---------------- 发送 ---------------- */
+  const send = async () => {
+    const api = window.fenghou
+    const text = input.trim()
+    if (!text || busy) return
+
+    if (!api) {
+      setNotice('模型通道不可用：请用桌面应用运行（npm run app）。')
+      return
+    }
+    if (needKey) {
+      setSettingsOpen(true)
+      setNotice('请先在「设置」里填写 API Key。')
+      return
+    }
+
+    setInput('')
+    setNotice(null)
+
+    const userMsg: Msg = {
+      id: 'u' + Date.now(),
+      role: 'user',
+      content: text + (attached.length ? '（附 ' + attached.length + ' 份资料）' : ''),
+      time: now(),
+    }
+    const aiMsg: Msg = {
+      id: 'a' + Date.now(),
+      role: 'assistant',
+      content: '',
+      time: now(),
+      streaming: true,
+    }
+    const base = msgs.filter((m) => !m.error)
+    setMsgs([...base, userMsg, aiMsg])
+    setBusy(true)
+
+    // 确保有会话可写：首次发消息、或刚删完所有会话时，会自动建一个
+    let cid = convId
+    if (!cid) {
+      const created = await api.createConversation({})
+      cid = created.conversation.id
+      setConvId(cid)
+      setConvList(created.list)
+    }
+    convIdRef.current = cid
+    lastSourcesRef.current = []
+    setAttached([])
+
+    // 用户消息立刻落盘；助手消息等回答结束再一次性落盘
+    // （流式过程中逐字写盘既浪费，也会把文件写得七零八落）
+    void api
+      .appendConversationMessage(cid, {
+        id: userMsg.id,
+        role: 'user',
+        content: userMsg.content,
+        time: userMsg.time,
+      })
+      .then((r) => r.list && setConvList(r.list))
+      .catch(() => {})
+
+    const requestId = 'r' + Date.now()
+    reqRef.current = requestId
+    aiMsgIdRef.current = aiMsg.id
+
+    const payload = [
+      ...(settings?.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []),
+      ...base.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: text + fileContext() },
+    ]
+
+    try {
+      await api.sendChat({
+        requestId,
+        messages: payload,
+        // 检索增强：仅在「已建索引 + 开关打开」时生效，由主进程做实际检索
+        useRetrieval: useRetrieval && Boolean(kb?.built),
+        // 传原始提问（不含拼接进去的文件正文），让检索聚焦在问题上
+        query: text,
+      })
+    } catch (e) {
+      const msg = cleanErr(e)
+      setNotice(msg)
+      setMsgs((prev) =>
+        prev.map((m) =>
+          m.id === aiMsg.id
+            ? { ...m, streaming: false, error: true, content: '请求失败：' + msg }
+            : m,
+        ),
+      )
+      // 失败也要落盘，否则下次打开会看到「问了一句却没有回应」
+      if (cid) {
+        void api
+          .appendConversationMessage(cid, {
+            id: aiMsg.id,
+            role: 'assistant',
+            content: '请求失败：' + msg,
+            time: aiMsg.time,
+            error: true,
+          })
+          .then((r) => r.list && setConvList(r.list))
+          .catch(() => {})
+      }
+    } finally {
+      setBusy(false)
+      // 刻意不清空 reqRef.current：chat:final 事件与这里的 Promise 结算存在竞态，
+      // 提前清空会让晚到的 final 事件被当成过期消息而丢弃。
+      // 下一轮请求会覆盖它，旧事件自然不会误配。
+      setMsgs((prev) => prev.map((m) => (m.id === aiMsg.id ? { ...m, streaming: false } : m)))
+    }
+  }
+
+  const stop = () => {
+    if (reqRef.current) window.fenghou?.abortChat(reqRef.current)
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      void send()
+    }
+  }
+
+  /* ---------------- 会话 ---------------- */
+
+  const refreshConvList = async (): Promise<ConversationMeta[]> => {
+    const api = window.fenghou
+    if (!api) return []
+    try {
+      const s = await api.listConversations()
+      setConvList(s.list)
+      return s.list
+    } catch {
+      return []
+    }
+  }
+
+  /* 分组与时间格式化都在 ./time.ts，那里是纯函数、可用固定时间点断言。
+     这里只保留需要 convList 的绑定。 */
+  const groupedConvs = groupByDay(convList)
+
+  const openConversation = async (id: string) => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.getConversation(id)
+    if (!r.ok || !r.conversation) {
+      setNotice(r.message || '会话打不开')
+      return
+    }
+    setConvId(id)
+    setMsgs(r.conversation.messages)
+    setAttached([])
+    setNotice(null)
+  }
+
+  const switchConversation = async (id: string) => {
+    if (id === convId) return
+    await openConversation(id)
+  }
+
+  /** 启动时：有历史就打开最近一个，没有就新建一个空的 */
+  const bootstrapConversations = async () => {
+    const api = window.fenghou
+    if (!api) return
+    const list = await refreshConvList()
+    if (list.length > 0) {
+      await openConversation(list[0].id)
+    } else {
+      const r = await api.createConversation({})
+      setConvId(r.conversation.id)
+      setConvList(r.list)
+      setMsgs([])
+    }
+  }
+
+  const newConversation = async () => {
+    const api = window.fenghou
+    if (!api) return
+    // 当前会话还是空的就直接复用，免得连点几次堆出一串空会话
+    const cur = convList.find((c) => c.id === convId)
+    if (cur && cur.messageCount === 0) {
+      setMsgs([])
+      setAttached([])
+      setNotice(null)
+      setInput('')
+      setMode('chat')
+      return
+    }
+    const r = await api.createConversation({})
+    setConvId(r.conversation.id)
+    setConvList(r.list)
+    setMsgs([])
+    setAttached([])
+    setNotice(null)
+    /* 切到新会话时，把能力选择与输入框一并重置 —— 让用户面对一份
+       干净的「新建聊天」落地页，而不是上一个会话残留的能力卡片状态。 */
+    setInput('')
+    setMode('chat')
+  }
+
+  /** 点击新建聊天页的能力卡片。
+   *  - 对话（chat）永远可用，切换即生效；
+   *  - 其余四种能力要求设置里已开启且填了 provider/model，否则弹窗并打开设置；
+   *  - 已有的草稿不被覆盖 —— 避免用户写了一半的内容被模板替换掉。 */
+  const pickMode = (card: AbilityCard) => {
+    const ready = abilityReady(card.key, settings?.abilities)
+    if (!ready) {
+      setNotice('「' + card.label + '」尚未配置：请先在「设置 → 多模态能力」启用并填写模型。')
+      setSettingsOpen(true)
+      return
+    }
+    setMode(card.key)
+    if (card.template && !input.trim()) {
+      setInput(card.template)
+    }
+  }
+
+  const startRename = (c: ConversationMeta) => {
+    setRenamingId(c.id)
+    setRenameText(c.title)
+    setConfirmDelId(null)
+  }
+
+  const commitRename = async () => {
+    const api = window.fenghou
+    if (!api || !renamingId) return
+    const r = await api.renameConversation(renamingId, renameText)
+    if (r.list) setConvList(r.list)
+    setRenamingId(null)
+  }
+
+  const deleteConversation = async (c: ConversationMeta) => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.removeConversation(c.id)
+    setConfirmDelId(null)
+    const list = r.list || []
+    setConvList(list)
+    if (r.message) setNotice(r.message)
+    if (c.id === convId) {
+      setConvId(null)
+      if (list.length > 0) {
+        await openConversation(list[0].id)
+      } else {
+        const nr = await api.createConversation({})
+        setConvId(nr.conversation.id)
+        setConvList(nr.list)
+        setMsgs([])
+      }
+    }
+  }
+
+  /* ---------------- 会话：批量选择 ----------------
+   * 每个会话的选中状态由 id 集合决定，删除只作用于被选中的 id。
+   * 不存在"影响范围扩散"的路径 —— 这是"每个会话独立"的保障点。
+   * ------------------------------------------------ */
+
+  const allSelected = convList.length > 0 && selected.length === convList.length
+
+  const enterSelectMode = (presetId?: string) => {
+    setSelectMode(true)
+    setSelected(presetId ? [presetId] : [])
+    // 进入选择模式时收掉其它浮层，避免菜单和选择态叠在一起
+    setConvMenuId(null)
+    setConfirmDelId(null)
+    setRenamingId(null)
+    setConfirmBatchDel(false)
+  }
+
+  const exitSelectMode = () => {
+    setSelectMode(false)
+    setSelected([])
+    setConfirmBatchDel(false)
+  }
+
+  const toggleSelect = (id: string) =>
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+
+  const toggleSelectAll = () => setSelected(allSelected ? [] : convList.map((c) => c.id))
+
+  const deleteSelected = async () => {
+    const api = window.fenghou
+    if (!api || selected.length === 0) return
+    const ids = [...selected]
+    const r = await api.removeConversations(ids)
+    const list = r.list || []
+    setConvList(list)
+
+    // 如实报告：删除失败与"文件仍残留"是两回事，后者界面最容易撒谎
+    const parts: string[] = []
+    if (r.removed) parts.push('已删除 ' + r.removed + ' 个会话')
+    if (r.failed && r.failed.length) parts.push(r.failed.length + ' 个删除失败')
+    if (r.leftovers && r.leftovers.length) {
+      parts.push(r.leftovers.length + ' 个文件仍残留在磁盘上')
+    }
+    setNotice((parts.length ? parts.join('，') : '没有会话被删除') + '。')
+
+    // 当前打开的会话被删掉了：切到剩下的第一个；一个都不剩就新建
+    if (convId && ids.includes(convId)) {
+      if (list.length > 0) {
+        await openConversation(list[0].id)
+      } else {
+        const nr = await api.createConversation({})
+        setConvId(nr.conversation.id)
+        setConvList(nr.list)
+        setMsgs([])
+      }
+    }
+
+    // 目标已不存在，留在选择模式里没有意义
+    setSelectMode(false)
+    setSelected([])
+    setConfirmBatchDel(false)
+  }
+
+  const wipeConversations = async () => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.clearConversations()
+    setConfirmDelId(null)
+    const nr = await api.createConversation({})
+    setConvList(nr.list)
+    setConvId(nr.conversation.id)
+    setMsgs([])
+    setAttached([])
+    setNotice(
+      r.failed > 0
+        ? '已清空 ' + r.removed + ' 个会话，但有 ' + r.failed + ' 个文件没能删除，可能仍残留在磁盘上。'
+        : '已清空全部会话。',
+    )
+  }
+
+  /* ---------------- 本地资料 ---------------- */
+
+  const refreshDir = async (dir: string) => {
+    const api = window.fenghou
+    if (!api) return
+    try {
+      const r = await api.listDir(dir)
+      if (r && r.ok) {
+        setEntries(r.entries)
+        setRelDir(r.relDir)
+      }
+    } catch (e) {
+      setNotice(cleanErr(e))
+    }
+  }
+
+  const pickWorkspace = async () => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.pickWorkspace()
+    if (r && r.ok && r.root) {
+      setWsRoot(r.root)
+      setAttached([])
+      // 换了目录，旧索引立即作废
+      await api.clearIndex().catch(() => {})
+      setKb({ built: false, building: false, stats: null, files: [] })
+      await refreshDir('.')
+      setNotice('已授权资料目录。风候只能读取这个目录里的文件，且全程只读。')
+    }
+  }
+
+  /* ---------------- 资料库检索 ---------------- */
+
+  const doBuildIndex = async () => {
+    const api = window.fenghou
+    if (!api || !wsRoot) return
+    setNotice(null)
+    setKbProgress({ phase: 'parse', done: 0, total: 1, current: '' })
+    try {
+      const r = await api.buildIndex()
+      if (!r.ok) {
+        setNotice(r.message || '建立索引失败')
+        return
+      }
+      const s = r.stats
+      setKb({ built: true, building: false, stats: s || null, files: r.files || [] })
+      setNotice(
+        s
+          ? '索引完成：' +
+              s.indexed +
+              ' 个文件 / ' +
+              s.chunks +
+              ' 个片段' +
+              (s.truncated ? '（文件较多，已达上限）' : '') +
+              (s.failed ? '，' + s.failed + ' 个文件解析失败已跳过' : '')
+          : '索引完成',
+      )
+    } catch (e) {
+      setNotice('建立索引失败：' + cleanErr(e))
+    } finally {
+      setKbProgress(null)
+      api.indexStatus().then(setKb).catch(() => {})
+    }
+  }
+
+  const doCancelIndex = async () => {
+    await window.fenghou?.cancelIndex()
+    setNotice('已请求中止索引。')
+  }
+
+  const doClearIndex = async () => {
+    await window.fenghou?.clearIndex()
+    setKb({ built: false, building: false, stats: null, files: [] })
+    setNotice('索引已清空。')
+  }
+
+  /* ---------------- 受控写入 ---------------- */
+
+  const toggleWrite = async (on: boolean) => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.enableWrite(on)
+    if (r.status) setWr(r.status)
+    if (!r.ok && r.message) setNotice(r.message)
+    else if (on) {
+      setNotice('写入能力已开启。模型只能「提议」写入，每条都需要你确认后才会落盘。')
+    }
+  }
+
+  /** 确认写入：这是整套审批流里唯一真正落盘的动作 */
+  const doConfirmWrite = async (id: string) => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.confirmWrite(id)
+    setWr(r.status)
+    setNotice(
+      r.ok
+        ? '已写入「' + r.rel + '」' + (r.overwrote ? '（覆盖了原文件，可撤销）' : '')
+        : '写入失败：' + r.message,
+    )
+    dropProposalFromMsgs(id)
+  }
+
+  const doDiscardWrite = async (id: string) => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.discardWrite(id)
+    setWr(r.status)
+    dropProposalFromMsgs(id)
+  }
+
+  const doUndoWrite = async () => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.undoWrite()
+    setWr(r.status)
+    setNotice(
+      r.ok
+        ? r.restored
+          ? '已把「' + r.rel + '」恢复到写入之前的内容'
+          : '已删除新建的「' + r.rel + '」'
+        : '撤销失败：' + r.message,
+    )
+  }
+
+  const dropProposalFromMsgs = (id: string) => {
+    setMsgs((prev) =>
+      prev.map((m) =>
+        m.proposalIds ? { ...m, proposalIds: m.proposalIds.filter((x) => x !== id) } : m,
+      ),
+    )
+  }
+
+  /** 按 id 从当前快照里取提议详情 */
+  const proposalById = (id: string): WriteProposal | undefined =>
+    wr?.pending.find((p) => p.id === id)
+
+  const revoke = async () => {
+    await window.fenghou?.revokeWorkspace()
+    setWsRoot(null)
+    setEntries([])
+    setAttached([])
+    setRelDir('.')
+    // 主进程已连带清空索引，这里同步界面状态
+    setKb({ built: false, building: false, stats: null, files: [] })
+    setKbProgress(null)
+  }
+
+  const goUp = () => {
+    if (relDir === '.' || relDir === '') return
+    const parts = relDir.split('/')
+    parts.pop()
+    void refreshDir(parts.length ? parts.join('/') : '.')
+  }
+
+  const openEntry = async (e: FileEntry) => {
+    const api = window.fenghou
+    if (!api) return
+    if (e.isDir) {
+      await refreshDir(e.rel)
+      return
+    }
+    if (e.denied) {
+      setNotice('「' + e.name + '」被安全策略拦截：这类文件可能包含密钥或口令。')
+      return
+    }
+    if (attached.some((a) => a.rel === e.rel)) {
+      setNotice('「' + e.name + '」已经在上下文里了。')
+      return
+    }
+    try {
+      const r = await api.extractFile(e.rel)
+      setAttached((prev) => [
+        ...prev,
+        {
+          rel: r.rel,
+          name: e.name,
+          content: r.text,
+          kind: r.kind,
+          truncated: r.truncated,
+        },
+      ])
+      setNotice(
+        '已解析「' + e.name + '」：' + r.kind + '，' + r.chars + ' 字' +
+          (r.truncated ? '（内容较长，已截断）' : '') +
+          '。发送时会一并发给模型。',
+      )
+    } catch (err) {
+      setNotice('「' + e.name + '」解析失败：' + cleanErr(err))
+    }
+  }
+
+  const detach = (rel: string) => setAttached((prev) => prev.filter((a) => a.rel !== rel))
+
+  /** 把已附加文件的内容拼成一段上下文，随消息一起发出 */
+  const fileContext = () => {
+    if (attached.length === 0) return ''
+    const parts = attached.map((a) => '【' + a.rel + '】\n' + a.content.slice(0, 20000))
+    return '\n\n以下是用户提供的资料，请结合它们回答：\n\n' + parts.join('\n\n')
+  }
+
+  const fmtSize = (n: number) => {
+    if (n < 1024) return n + ' B'
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
+    return (n / 1024 / 1024).toFixed(1) + ' MB'
+  }
+
+  const rootName = wsRoot ? wsRoot.split(/[\\/]/).filter(Boolean).pop() || wsRoot : ''
+
+  /* ---------------- 渲染 ---------------- */
+  /* ---------------- 账户 ---------------- */
+
+  const doLogout = async () => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.logout()
+    // 清空全部「跟随用户」的界面状态。
+    // 主进程那边也已把资料目录授权、检索索引、写入开关、通道监听关掉了；
+    // 这里必须同步清界面，否则下一位用户会看到上一位的残留。
+    setMsgs([])
+    setConvList([])
+    setConvId(null)
+    setAttached([])
+    setWsRoot(null)
+    setEntries([])
+    setKb(null)
+    setWr(null)
+    setChStatus(null)
+    setSettings(null)
+    setNotice(null)
+    setSettingsOpen(false)
+    setChannelOpen(false)
+    setAuth(r.status)
+  }
+
+  /* ---------------- 登录门禁 ---------------- */
+
+  if (!auth) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-loading">正在读取账户…</div>
+      </div>
+    )
+  }
+  if (!auth.loggedIn) {
+    return <AuthScreen status={auth} onDone={setAuth} />
+  }
+
+  const empty = msgs.length === 0
+
+  return (
+    <div className="app">
+      {/* ---------- 侧边栏 ---------- */}
+      <aside className={`sidebar ${sidebarOpen ? '' : 'collapsed'}`}>
+        <div className="brand">
+          <div className="brand-mark">风</div>
+          <div className="brand-text">
+            <div className="brand-name">风候</div>
+            <div className="brand-sub">{info ? `Desktop ${info.version}` : 'Desktop · v0.0.1'}</div>
+          </div>
+        </div>
+
+        {/* ---------- 功能菜单 ----------
+            常驻入口区，刻意不参与折叠：这是产品的主要动作入口，
+            收起来会让新用户找不到该从哪开始。
+            后续功能项直接追加在这个容器里。 */}
+        <div className="section section-menu">
+          <MenuItem
+            primary
+            icon={<IconPlus size={15} />}
+            label="新建聊天"
+            hint="开始一段新的对话"
+            onClick={() => void newConversation()}
+          />
+        </div>
+
+        <SidebarSection
+          title="我的智能体"
+          icon={<IconSparkles size={13} />}
+          collapsed={Boolean(collapsedSecs.agents)}
+          onToggle={() => toggleSection('agents')}
+        >
+          <div className="agent-list">
+            {AGENTS.map((a) => (
+              <button
+                key={a.id}
+                className={`agent-item ${a.id === agent.id ? 'active' : ''} ${a.ready ? '' : 'off'}`}
+                onClick={() =>
+                  a.ready
+                    ? setAgent(a)
+                    : setNotice('「' + a.name + '」还没有实现，目前只是规划中的入口。')
+                }
+              >
+                <span className="agent-badge" style={{ background: a.color }}>
+                  {a.badge}
+                </span>
+                <span className="agent-meta">
+                  <span className="agent-name">{a.name}</span>
+                  <span className="agent-desc">{a.desc}</span>
+                </span>
+                {!a.ready && <em className="agent-off">未启用</em>}
+              </button>
+            ))}
+          </div>
+        </SidebarSection>
+
+        <SidebarSection
+          title="资料库"
+          icon={<IconFolder size={13} />}
+          collapsed={Boolean(collapsedSecs.kb)}
+          onToggle={() => toggleSection('kb')}
+          actions={
+            wsRoot ? (
+              <button className="link-btn" onClick={() => void revoke()}>
+                <IconX size={12} />
+                取消授权
+              </button>
+            ) : undefined
+          }
+        >
+
+          {!wsRoot ? (
+            <button className="pick-btn" onClick={() => void pickWorkspace()}>
+              <span className="pick-plus">
+                <IconPlus size={14} />
+              </span>
+              <span className="pick-text">
+                选择资料目录
+                <em>风候只能读取你选定的目录，且只读</em>
+              </span>
+            </button>
+          ) : (
+            <div className="ws">
+              <div className="ws-path" title={wsRoot}>
+                <span className="ws-name">{rootName}</span>
+                <span className="ws-sub">{relDir === '.' ? '根目录' : relDir}</span>
+              </div>
+              <div className="file-list">
+                {relDir !== '.' && relDir !== '' && (
+                  <button className="file-item up" onClick={goUp}>
+                    <IconFolderOpen size={14} />
+                    <span className="file-name">返回上级</span>
+                  </button>
+                )}
+                {entries.length === 0 && (
+                  <div className="empty-hint">
+                    <IconFolder size={14} />
+                    此目录为空
+                  </div>
+                )}
+                {entries.map((e) => (
+                  <button
+                    key={e.rel}
+                    className={`file-item ${e.isDir ? 'dir' : ''} ${e.denied ? 'denied' : ''}`}
+                    onClick={() => void openEntry(e)}
+                    title={e.denied ? '已被安全策略拦截' : e.rel}
+                  >
+                    {/* 图标即状态：文件夹 / 可解析 / 不支持 / 被安全策略拦截 */}
+                    {e.isDir ? (
+                      <IconFolder size={14} />
+                    ) : e.denied ? (
+                      <IconAlert size={14} />
+                    ) : e.extractable ? (
+                      <IconFileText size={14} />
+                    ) : (
+                      <IconFile size={14} />
+                    )}
+                    <span className="file-name">{e.name}</span>
+                    {!e.isDir && (
+                      <span className={`file-size ${e.extractable ? 'ok' : ''}`}>
+                        {e.denied ? '受限' : e.extractable ? fmtSize(e.size) : '不支持'}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              {/* 检索索引 */}
+              <div className="kb-box">
+                {kbProgress ? (
+                  <>
+                    <div className="kb-line">
+                      <span className="kb-line-ic">
+                        <IconRefresh size={13} />
+                        正在建立索引…
+                      </span>
+                      <button className="link-btn" onClick={() => void doCancelIndex()}>
+                        <IconX size={12} />
+                        中止
+                      </button>
+                    </div>
+                    <div className="kb-bar">
+                      <span
+                        style={{
+                          width:
+                            (kbProgress.total
+                              ? Math.min(100, Math.round((kbProgress.done / kbProgress.total) * 100))
+                              : 0) + '%',
+                        }}
+                      />
+                    </div>
+                    <div className="kb-tip">
+                      {kbProgress.done} / {kbProgress.total}
+                      {kbProgress.current ? ' · ' + kbProgress.current : ''}
+                    </div>
+                  </>
+                ) : kb?.built && kb.stats ? (
+                  <>
+                    <div className="kb-line">
+                      <span className="kb-ok">
+                        <IconCheck size={13} />
+                        已索引 {kb.stats.indexed} 个文件
+                      </span>
+                      <button className="link-btn danger" onClick={() => void doClearIndex()}>
+                        <IconTrash size={12} />
+                        清空
+                      </button>
+                    </div>
+                    <div className="kb-tip">
+                      {kb.stats.chunks} 个片段 · 约 {fmtSize(kb.stats.chars)} 文本
+                      {kb.stats.truncated ? ' · 已达文件数上限' : ''}
+                      {kb.stats.failed ? ' · ' + kb.stats.failed + ' 个解析失败' : ''}
+                    </div>
+                    <button className="ghost-btn kb-btn" onClick={() => void doBuildIndex()}>
+                      <IconRefresh size={13} />
+                      重建索引
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="ghost-btn kb-btn" onClick={() => void doBuildIndex()}>
+                      <IconDatabase size={13} />
+                      建立索引（本机检索）
+                    </button>
+                    <div className="kb-tip">
+                      在本机切分并建立检索索引，提问时只取命中的片段，无需把整篇文档塞进上下文。
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* 受控写入 */}
+              <div className={`wr-box ${wr?.enabled ? 'on' : ''}`}>
+                <div className="kb-line">
+                  <span className={wr?.enabled ? 'kb-ok' : 'kb-line-ic'}>
+                    {wr?.enabled ? <IconCheck size={13} /> : <IconFilePlus size={13} />}
+                    {wr?.enabled ? '写入能力已开启' : '写入能力关闭'}
+                  </span>
+                  <label className="tool-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(wr?.enabled)}
+                      onChange={(e) => void toggleWrite(e.target.checked)}
+                    />
+                  </label>
+                </div>
+                <div className="kb-tip">
+                  {wr?.enabled
+                    ? '模型只能提议写入，每条都要你确认才会落盘；单文件上限 ' +
+                      Math.round((wr.maxBytes || 0) / 1024) +
+                      ' KB，覆盖前会留底可撤销。'
+                    : '开启后，模型可以提议把内容写进资料库 —— 每条都需要你确认。'}
+                </div>
+                {wr && wr.canUndo > 0 && (
+                  <button className="ghost-btn kb-btn" onClick={() => void doUndoWrite()}>
+                    撤销上次写入（还有 {wr.canUndo} 次可撤）
+                  </button>
+                )}
+                {wr && wr.pending.length > 0 && (
+                  <div className="wr-pending-tip">
+                    有 {wr.pending.length} 条写入提议待确认（在对话里）
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </SidebarSection>
+
+        <SidebarSection
+          title="会话"
+          grow
+          icon={<IconMessage size={13} />}
+          collapsed={Boolean(collapsedSecs.convs)}
+          onToggle={() => toggleSection('convs')}
+          actions={
+            convList.length > 1 ? (
+              <button className="link-btn danger" onClick={() => void wipeConversations()}>
+                <IconTrash size={12} />
+                清空
+              </button>
+            ) : undefined
+          }
+        >
+
+          {/* 批量操作工具条。只在选择模式出现，且始终显示已选数量 ——
+              批量删除是不可逆的，选中范围必须一直可见。 */}
+          {selectMode && (
+            <div className="conv-selectbar">
+              <label className="sel-all">
+                <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
+                <span>全选</span>
+              </label>
+              <span className="sel-count">已选 {selected.length}</span>
+              <div className="spacer" />
+              {confirmBatchDel ? (
+                <>
+                  <button
+                    className="link-btn danger strong"
+                    onClick={() => void deleteSelected()}
+                    disabled={selected.length === 0}
+                  >
+                    <IconTrash size={12} />
+                    确认删除
+                  </button>
+                  <button className="link-btn" onClick={() => setConfirmBatchDel(false)}>
+                    取消
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="link-btn danger"
+                    disabled={selected.length === 0}
+                    onClick={() => setConfirmBatchDel(true)}
+                  >
+                    <IconTrash size={12} />
+                    删除
+                  </button>
+                  <button className="link-btn" onClick={exitSelectMode}>
+                    退出
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="conv-list">
+            {/* 空状态不渲染任何提示 —— 用户要的就是「展示空列表即可」，
+                顶部的「新建聊天」按钮已是入口。 */}
+            {groupedConvs.map((g) => (
+              <div className="conv-group" key={g.label}>
+                <div className="conv-group-label">{g.label}</div>
+                {g.items.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`conv-item ${c.id === convId ? 'active' : ''} ${
+                      selectMode ? 'selectable' : ''
+                    } ${selected.includes(c.id) ? 'checked' : ''} ${convMenuId === c.id ? 'menu-open' : ''}`}
+                    onClick={() =>
+                      selectMode ? toggleSelect(c.id) : void switchConversation(c.id)
+                    }
+                    title={[
+                      c.title,
+                      c.preview ? '\n' + c.preview : '',
+                      '\n创建于 ' + fmtFullTime(c.createdAt),
+                      '\n最后更新 ' + fmtFullTime(c.updatedAt),
+                    ].join('')}
+                  >
+                    {/* 选择模式下左侧出现勾选框；整条都可点，不必精确点到方框 */}
+                    {selectMode && (
+                      <span className={`conv-check ${selected.includes(c.id) ? 'on' : ''}`}>
+                        {selected.includes(c.id) && <IconCheck size={11} />}
+                      </span>
+                    )}
+
+                    {renamingId === c.id ? (
+                      <input
+                        className="conv-rename"
+                        value={renameText}
+                        autoFocus
+                        onChange={(e) => setRenameText(e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void commitRename()
+                          if (e.key === 'Escape') setRenamingId(null)
+                        }}
+                        onBlur={() => void commitRename()}
+                      />
+                    ) : (
+                      <>
+                        <IconMessage size={14} />
+                        <span className="conv-main">
+                          <span className="conv-title">{c.title}</span>
+                          {/* 创建时间与条数分列两端：单行拼接在窄侧栏里很容易被省略号吃掉，
+                              而且这两个信息各自独立，分开更好扫读。 */}
+                          <span className="conv-sub">
+                            <span className="conv-created">创建 {fmtRelTime(c.createdAt)}</span>
+                            <span className="conv-count">{c.messageCount} 条</span>
+                          </span>
+                        </span>
+
+                        {/* 「⋯」平时隐藏、悬浮或菜单打开时显示。
+                            删除处于二次确认时也常驻，否则鼠标一移开按钮就消失了。 */}
+                        {!selectMode && (
+                          <span
+                            className={`conv-ops ${
+                              confirmDelId === c.id || convMenuId === c.id ? 'pinned' : ''
+                            }`}
+                          >
+                            {confirmDelId === c.id ? (
+                              <>
+                                <button
+                                  className="conv-op confirm"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void deleteConversation(c)
+                                  }}
+                                >
+                                  删除
+                                </button>
+                                <button
+                                  className="conv-op"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setConfirmDelId(null)
+                                  }}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                className="conv-op"
+                                title="更多操作"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setConvMenuId((prev) => (prev === c.id ? null : c.id))
+                                }}
+                              >
+                                <IconMoreHorizontal size={15} />
+                              </button>
+                            )}
+                          </span>
+                        )}
+
+                        {/* 菜单挂在对应条目内部（条目是 position:relative），
+                            因此每个会话的菜单彼此独立，不会串到别的条目上。 */}
+                        {!selectMode && convMenuId === c.id && (
+                          <PopMenu
+                            items={[
+                              {
+                                key: 'batch',
+                                label: '批量操作',
+                                icon: <IconListChecks size={14} />,
+                                onClick: () => enterSelectMode(c.id),
+                              },
+                              {
+                                key: 'rename',
+                                label: '重命名',
+                                icon: <IconPencil size={14} />,
+                                onClick: () => startRename(c),
+                              },
+                              {
+                                key: 'remove',
+                                label: '删除会话',
+                                icon: <IconTrash size={14} />,
+                                danger: true,
+                                onClick: () => setConfirmDelId(c.id),
+                              },
+                            ]}
+                            onClose={() => setConvMenuId(null)}
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </SidebarSection>
+
+        <UserDock
+          user={auth.user as { id: string; name: string }}
+          modelLine={
+            settings
+              ? (settings.presets[settings.provider]?.label ?? settings.provider) +
+                ' · ' +
+                settings.model
+              : '未配置模型'
+          }
+          keyState={
+            !settings
+              ? 'warn'
+              : settings.presets[settings.provider]?.requiresKey
+                ? settings.hasApiKey
+                  ? 'ok'
+                  : 'warn'
+                : 'local'
+          }
+          channelOn={Boolean(chStatus?.enabled)}
+          themeMode={themeMode}
+          onThemeChange={setThemeMode}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenChannel={() => setChannelOpen(true)}
+          onLogout={() => void doLogout()}
+          onNotice={setNotice}
+          onAuthChange={setAuth}
+        />
+      </aside>
+
+      {/* ---------- 主区 ---------- */}
+      <main className="main">
+        <header className="topbar">
+          <button className="icon-btn" onClick={() => setSidebarOpen((v) => !v)} title="折叠侧栏">
+            <IconPanelLeft size={16} />
+          </button>
+          <div className="topbar-title">
+            <span className="topbar-name">{agent.name}</span>
+            <span className="tag">{agent.desc}</span>
+          </div>
+          <div className="topbar-right">
+            {/* 只在「需要你处理」时才提示，平时不占地方。
+                设置、远控通道等入口已统一收进左下角的用户区。 */}
+            {needKey && (
+              <button className="key-state warn as-btn" onClick={() => setSettingsOpen(true)}>
+                Key 未配置 · 点此填写
+              </button>
+            )}
+          </div>
+        </header>
+
+        {notice && (
+          <div className="banner warn-banner">
+            <span>{notice}</span>
+            <button className="link-btn" onClick={() => setNotice(null)}>
+              <IconX size={12} />
+              知道了
+            </button>
+          </div>
+        )}
+
+        {empty ? (
+          <div className="newchat">
+            <div className="newchat-head">
+              <div className="newchat-mark">风</div>
+              <h1>新建聊天</h1>
+              <p className="newchat-sub">选择你需要做些什么，然后输入指令</p>
+            </div>
+
+            <div className="newchat-modes">
+              {ABILITY_CARDS.map((card) => {
+                const ready = abilityReady(card.key, settings?.abilities)
+                const isActive = mode === card.key
+                return (
+                  <button
+                    key={card.key}
+                    type="button"
+                    className={`mode-card ${isActive ? 'active' : ''} ${ready ? '' : 'off'} mode-${card.group}`}
+                    onClick={() => pickMode(card)}
+                    title={
+                      ready
+                        ? card.hint
+                        : '该能力尚未配置，请先在「设置 → 多模态能力」中启用并填写模型'
+                    }
+                  >
+                    <span className="mode-card-icon">{card.icon}</span>
+                    <span className="mode-card-text">
+                      <strong>{card.label}</strong>
+                      <span>{card.hint}</span>
+                    </span>
+                    {isActive && <IconCheckDot size={14} className="mode-card-check" />}
+                    {!ready && <em className="mode-card-flag">未配置</em>}
+                  </button>
+                )
+              })}
+            </div>
+
+            {attached.length > 0 && (
+              <div className="attach-row">
+                {attached.map((a) => (
+                  <span key={a.rel} className={`attach-chip ${a.truncated ? 'cut' : ''}`}>
+                    <IconFileText size={12} />
+                    <span className="attach-name">{a.name}</span>
+                    {a.truncated && <span className="attach-flag">截断</span>}
+                    <button className="attach-del" onClick={() => detach(a.rel)} title="移除">
+                      <IconX size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="composer-box newchat-box">
+              <textarea
+                className="newchat-textarea"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={onKeyDown}
+                placeholder={
+                  ABILITY_CARDS.find((c) => c.key === mode)?.placeholder ??
+                  '给「风候」下达指令…'
+                }
+                rows={2}
+              />
+              <div className="composer-actions">
+                {busy ? (
+                  <button className="send-btn stop" onClick={stop}>
+                    <IconStop size={14} />
+                    停止
+                  </button>
+                ) : (
+                  <button
+                    className="send-btn"
+                    onClick={() => void send()}
+                    disabled={!input.trim()}
+                  >
+                    发送
+                    <IconArrowUp size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="newchat-tools">
+              {/* 资料库检索开关：与底部 composer 保持一致行为，
+                  新建聊天页里同样允许「开检索」提问。 */}
+              <label className={`tool-toggle ${kb?.built ? '' : 'off'}`}>
+                <input
+                  type="checkbox"
+                  checked={useRetrieval && Boolean(kb?.built)}
+                  disabled={!kb?.built}
+                  onChange={(e) => setUseRetrieval(e.target.checked)}
+                  title={
+                    kb?.built
+                      ? '开启后只把命中的资料片段送进上下文，而不是整篇文档'
+                      : '先在左侧「资料库」点「建立索引」即可启用'
+                  }
+                />
+                <IconSearch size={12} />
+                <span>资料库检索</span>
+              </label>
+              {!inElectron && (
+                <span className="newchat-tools-note">浏览器预览模式 · 模型与文件能力需在桌面应用中运行</span>
+              )}
+            </div>
+            <div className="composer-hint">内容由 AI 生成，请核实核心信息</div>
+          </div>
+        ) : (
+          <div className="msg-list" ref={listRef}>
+            {msgs.map((m) => (
+              <div key={m.id} className={`msg ${m.role}`}>
+                <div className="avatar">{m.role === 'user' ? '我' : agent.badge}</div>
+                <div className="bubble-wrap">
+                  <div className={`bubble ${m.error ? 'bubble-error' : ''}`}>
+                    {m.content
+                      ? m.content.split('\n').map((line, i) => <p key={i}>{line}</p>)
+                      : m.streaming
+                        ? null
+                        : null}
+                    {m.streaming && <span className="caret" />}
+                  </div>
+                  {m.sources && m.sources.length > 0 && (
+                    <div className="src-row">
+                      <span className="src-label">引用了</span>
+                      {m.sources.map((s) => (
+                        <span key={s.rel + '#' + s.seq} className="src-chip" title={s.rel}>
+                          <IconFileText size={11} />
+                          {s.rel}
+                          <em>#{s.seq + 1}</em>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {m.writeErrors && m.writeErrors.length > 0 && (
+                    <div className="proposal-errors">
+                      {m.writeErrors.map((e, i) => (
+                        <div key={i}>写入提议被拒绝：{e}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {m.proposalIds && m.proposalIds.length > 0 && (
+                    <div className="proposal-list">
+                      {m.proposalIds.map((id) => {
+                        const p = proposalById(id)
+                        if (!p) return null
+                        return (
+                          <div key={id} className={`proposal ${p.overwrite ? 'overwrite' : ''}`}>
+                            <div className={`proposal-head ${p.overwrite ? 'overwrite' : ''}`}>
+                              <span className="proposal-badge">
+                                {p.overwrite ? <IconAlert size={11} /> : <IconFilePlus size={11} />}
+                                {p.overwrite ? '覆盖已有文件' : '新建文件'}
+                              </span>
+                              <span className="proposal-path" title={p.rel}>
+                                {p.rel}
+                              </span>
+                              <span className="proposal-size">{fmtSize(p.bytes)}</span>
+                            </div>
+                            <pre className="proposal-preview">{p.preview}</pre>
+                            <div className="proposal-actions">
+                              <button
+                                className={`send-btn sm ${p.overwrite ? 'danger' : ''}`}
+                                onClick={() => void doConfirmWrite(id)}
+                              >
+                                <IconCheck size={13} />
+                                {p.overwrite ? '确认覆盖写入' : '确认写入'}
+                              </button>
+                              <button className="ghost-btn sm" onClick={() => void doDiscardWrite(id)}>
+                                <IconX size={13} />
+                                放弃
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  <div className="msg-time">{m.time}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 底部 composer 只在「已有对话」时显示。
+            新建聊天页自己包含输入区，避免出现两个输入框。 */}
+        {!empty && (
+        <footer className="composer">
+          {attached.length > 0 && (
+            <div className="attach-row">
+              {attached.map((a) => (
+                <span key={a.rel} className={`attach-chip ${a.truncated ? 'cut' : ''}`}>
+                  <IconFileText size={12} />
+                  <span className="attach-name">{a.name}</span>
+                  {a.truncated && <span className="attach-flag">截断</span>}
+                  <button className="attach-del" onClick={() => detach(a.rel)} title="移除">
+                    <IconX size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="composer-box">
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={`给「${agent.name}」下达指令…  (Enter 发送 / Shift+Enter 换行)`}
+              rows={1}
+            />
+            <div className="composer-actions">
+              {busy ? (
+                <button className="send-btn stop" onClick={stop}>
+                  <IconStop size={14} />
+                  停止
+                </button>
+              ) : (
+                <button className="send-btn" onClick={() => void send()} disabled={!input.trim()}>
+                  发送
+                  <IconArrowUp size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="composer-tools">
+            {/* 原来的两行说明文字已去掉：功能说明挪到悬停提示里，
+                输入框下方只留一句必要的提示。 */}
+            <label className={`tool-toggle ${kb?.built ? '' : 'off'}`}>
+              <input
+                type="checkbox"
+                checked={useRetrieval && Boolean(kb?.built)}
+                disabled={!kb?.built}
+                onChange={(e) => setUseRetrieval(e.target.checked)}
+                title={
+                  kb?.built
+                    ? '开启后只把命中的资料片段送进上下文，而不是整篇文档'
+                    : '先在左侧「资料库」点「建立索引」即可启用'
+                }
+              />
+              <IconSearch size={12} />
+              <span>资料库检索</span>
+            </label>
+          </div>
+          <div className="composer-hint">内容由 AI 生成，请核实核心信息</div>
+        </footer>
+        )}
+      </main>
+
+      {/* ---------- 设置面板 ---------- */}
+      {settingsOpen && settings && (
+        <SettingsPanel
+          settings={settings}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={(next) => {
+            setSettings(next)
+            setNotice(null)
+          }}
+        />
+      )}
+      {channelOpen && chStatus && (
+        <ChannelPanel status={chStatus} onStatus={setChStatus} onClose={() => setChannelOpen(false)} />
+      )}
+    </div>
+  )
+}
+
+/* ============================================================
+ * 设置面板
+ * ============================================================ */
+
+function SettingsPanel({
+  settings,
+  onClose,
+  onSaved,
+}: {
+  settings: SettingsState
+  onClose: () => void
+  onSaved: (s: SettingsState) => void
+}) {
+  const [provider, setProvider] = useState(settings.provider)
+  const [baseUrl, setBaseUrl] = useState(settings.baseUrl)
+  const [model, setModel] = useState(settings.model)
+  const [apiKey, setApiKey] = useState('')
+  const [temperature, setTemperature] = useState(settings.temperature)
+  const [systemPrompt, setSystemPrompt] = useState(settings.systemPrompt)
+  const [abilities, setAbilities] = useState<Record<AbilityKey, AbilityConfig>>(
+    settings.abilities ?? defaultAbilities(),
+  )
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [models, setModels] = useState<string[]>([])
+  const [loadingModels, setLoadingModels] = useState(false)
+
+  const preset = settings.presets[provider]
+
+  const pickProvider = (p: string) => {
+    setProvider(p)
+    const pr = settings.presets[p]
+    if (pr) {
+      setBaseUrl(pr.baseUrl)
+      setModel(pr.model)
+    }
+    setTestResult(null)
+  }
+
+  const save = async (alsoClose = true) => {
+    const patch: Record<string, unknown> = {
+      provider,
+      baseUrl,
+      model,
+      temperature,
+      systemPrompt,
+      abilities,
+    }
+    if (apiKey.trim()) patch.apiKey = apiKey.trim()
+    await window.fenghou?.saveSettings(patch)
+    const next = await window.fenghou?.getSettings()
+    if (next) onSaved(next)
+    setApiKey('')
+    if (alsoClose) onClose()
+  }
+
+  const test = async () => {
+    setTesting(true)
+    setTestResult(null)
+    await save(false)
+    const r = await window.fenghou?.testConnection()
+    setTestResult(r ? { ok: r.ok, message: r.message + (r.sample ? `（返回：${r.sample.slice(0, 20)}）` : '') } : null)
+    setTesting(false)
+  }
+
+  const fetchModels = async () => {
+    setLoadingModels(true)
+    setTestResult(null)
+    // 先把当前服务商 / 地址 / Key 落盘，否则拉取用的还是旧配置
+    await save(false)
+    const r = await window.fenghou?.listModels()
+    if (r && r.ok && r.models) {
+      setModels(r.models)
+      setTestResult({
+        ok: true,
+        message: '找到 ' + r.count + ' 个可用模型，点下方模型名输入框即可看到列表。',
+      })
+    } else {
+      setTestResult({ ok: false, message: (r && r.message) || '拉取失败' })
+    }
+    setLoadingModels(false)
+  }
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="panel" onClick={(e) => e.stopPropagation()}>
+        <div className="panel-head">
+          <h2>模型设置</h2>
+          <button className="icon-btn plain" onClick={onClose} title="关闭">
+            <IconX size={15} />
+          </button>
+        </div>
+
+        <div className="panel-body">
+          <label className="field">
+            <span className="field-label">服务商</span>
+            <div className="provider-row">
+              {Object.entries(settings.presets).map(([k, v]) => (
+                <button
+                  key={k}
+                  className={`provider-chip ${k === provider ? 'active' : ''}`}
+                  onClick={() => pickProvider(k)}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+            {preset && <span className="field-note">{preset.note}</span>}
+          </label>
+
+          {preset?.requiresKey && (
+            <label className="field">
+              <span className="field-label">
+                API Key
+                {settings.hasApiKey && <em className="ok-tag">已保存</em>}
+              </span>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={settings.hasApiKey ? '已配置（留空则不修改）' : '粘贴你的 API Key'}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <span className="field-note">
+                密钥经系统安全存储加密后保存在本机
+                {settings.encryptionAvailable ? '' : '（当前系统不支持加密，将无法保存）'}，
+                仅主进程读取，不会进入页面。
+              </span>
+            </label>
+          )}
+
+          <label className="field">
+            <span className="field-label">接口地址</span>
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} spellCheck={false} />
+          </label>
+
+          <label className="field">
+            <span className="field-label">
+              模型名称
+              <button
+                className="link-btn"
+                onClick={() => void fetchModels()}
+                disabled={loadingModels}
+              >
+                <IconRefresh size={12} />
+                {loadingModels ? '拉取中…' : '拉取可用模型'}
+              </button>
+            </span>
+            <input
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              list="fenghou-model-options"
+              spellCheck={false}
+              placeholder="例如 deepseek-chat"
+            />
+            <datalist id="fenghou-model-options">
+              {models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+            <span className="field-note">
+              第三方网关的模型名常与官方不同。先点「拉取可用模型」，再从下拉里选，最稳。
+            </span>
+          </label>
+
+          <label className="field">
+            <span className="field-label">
+              温度 <em className="val">{temperature.toFixed(1)}</em>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              value={temperature}
+              onChange={(e) => setTemperature(Number(e.target.value))}
+            />
+            <span className="field-note">越低越稳定保守，越高越发散</span>
+          </label>
+
+          <label className="field">
+            <span className="field-label">系统提示词</span>
+            <textarea
+              rows={3}
+              value={systemPrompt}
+              onChange={(e) => setSystemPrompt(e.target.value)}
+            />
+          </label>
+
+          {/* ---------- 多模态能力（预留配置） ----------
+              四种能力各自独立配置模型：文生图/视频的模型与对话模型完全不同，
+              且可能来自不同服务商，不能共用上方的 model 字段。
+              enabled=false 的能力在主界面不显示入口 —— 与其让用户点了没反应，
+              不如先不出现。 */}
+          <div className="field abilities-block">
+            <span className="field-label">
+              多模态能力
+              <em className="field-note-inline">预留 · 生成调用待接入</em>
+            </span>
+            <div className="ability-list">
+              {(
+                [
+                  ['textToImage', '文生图', '输入文字生成图片'],
+                  ['imageToImage', '图生图', '基于参考图生成新图'],
+                  ['textToVideo', '文生视频', '输入文字生成短视频'],
+                  ['imageToVideo', '图生视频', '让静态图片动起来'],
+                ] as Array<[AbilityKey, string, string]>
+              ).map(([key, label, hint]) => {
+                const cfg = abilities[key]
+                return (
+                  <div key={key} className={`ability-row ${cfg.enabled ? 'on' : ''}`}>
+                    <label className="ability-toggle">
+                      <input
+                        type="checkbox"
+                        checked={cfg.enabled}
+                        onChange={(e) =>
+                          setAbilities((prev) => ({
+                            ...prev,
+                            [key]: { ...prev[key], enabled: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span className="ability-name">{label}</span>
+                      <span className="ability-hint">{hint}</span>
+                    </label>
+                    {cfg.enabled && (
+                      <div className="ability-cfg">
+                        <input
+                          className="ability-provider"
+                          value={cfg.provider}
+                          onChange={(e) =>
+                            setAbilities((prev) => ({
+                              ...prev,
+                              [key]: { ...prev[key], provider: e.target.value },
+                            }))
+                          }
+                          placeholder="供应商"
+                          spellCheck={false}
+                        />
+                        <input
+                          className="ability-model"
+                          value={cfg.model}
+                          onChange={(e) =>
+                            setAbilities((prev) => ({
+                              ...prev,
+                              [key]: { ...prev[key], model: e.target.value },
+                            }))
+                          }
+                          placeholder="模型名"
+                          spellCheck={false}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+            <span className="field-note">
+              现在保存的是配置本身；对应的生成功能会在后续版本接入。API Key 沿用上方统一配置。
+            </span>
+          </div>
+
+          {testResult && (
+            <div className={`test-result ${testResult.ok ? 'ok' : 'err'}`}>{testResult.message}</div>
+          )}
+        </div>
+
+        <div className="panel-foot">
+          <button className="ghost-btn text" onClick={() => void test()} disabled={testing}>
+            <IconPlug size={13} />
+            {testing ? '测试中…' : '测试连接'}
+          </button>
+          <div className="spacer" />
+          <button className="ghost-btn text" onClick={onClose}>
+            取消
+          </button>
+          <button className="send-btn" onClick={() => void save()}>
+            <IconCheck size={13} />
+            保存
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

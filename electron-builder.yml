@@ -1,0 +1,72 @@
+# ============================================================
+# electron-builder 打包配置
+#
+# 用独立的 yml 而不是 package.json 里的 "build" 字段：
+# 本项目的 package.json 带 "type": "module"，把配置混在里面
+# 会让 ESM/CJS 的解析规则变得难以预料，独立文件最稳。
+#
+# 为什么这些项要显式写：
+#   - files 用白名单而非黑名单 —— 默认会把源码、脚本、测试一起打进产物
+#   - asar 开启 —— 避免用户直接翻看与修改应用代码
+#   - asarUnpack 放行 .node —— 原生模块（@napi-rs/canvas）无法从 asar 内加载
+# ============================================================
+
+appId: com.fenghou.desktop
+productName: 风候
+copyright: Copyright © 2026 风候
+
+directories:
+  output: release
+  buildResources: build
+
+# ---------- 打进产物的内容 ----------
+# node_modules 里的生产依赖由 electron-builder 自动处理，无需在此列出。
+files:
+  - app/**/*
+  - dist/**/*
+  - package.json
+  - "!**/*.map"
+  - "!**/*.ts"
+  - "!**/tsconfig*.json"
+
+# 第三方许可声明随包分发。
+# 放在 extraResources 而不是 asar 内：用户与合规审查需要能直接看到它，
+# asar 里的文件用普通编辑器打不开。
+extraResources:
+  - from: THIRD-PARTY-NOTICES.md
+    to: THIRD-PARTY-NOTICES.md
+
+asar: true
+# 原生模块必须解包到 asar 外面，否则 require 会失败
+asarUnpack:
+  - "**/*.node"
+  - "**/@napi-rs/**"
+
+# ---------- Windows ----------
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: 风候-${version}-安装包.${ext}
+
+nsis:
+  # 不做一键安装：安装位置由用户决定，卸载也能在控制面板找到
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 风候
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  installerSidebar: build/installerSidebar.bmp
+  installerHeader: build/installerHeader.bmp
+  # 简体中文安装界面
+  language: "2052"
+  # 卸载时询问是否保留用户数据 —— 默认为「保留」，
+  # 避免用户重装时丢失会话与配置
+  deleteAppDataOnUninstall: false

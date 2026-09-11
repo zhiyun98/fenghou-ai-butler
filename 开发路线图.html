@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN" data-page-node-id="KkOMpA1k2gQ8cJWlDYue09">
+<head data-page-node-id="XWw17meaoGCi9ktPPqpXnm">
+<meta charset="UTF-8" data-page-node-id="mJ6wJDl8i1zXMpYZK9fyHZ" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="UrcFnKJraGKX59EcUfXlDX" />
+<title>风候 · 后续开发路线图</title>
+<style>
+  :root {
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --panel-2: #fafbfc;
+    --border: #e6e9ee;
+    --border-strong: #d8dde5;
+    --text: #1f2329;
+    --text-2: #5c636e;
+    --text-3: #8b919b;
+    --accent: #2f6bff;
+    --accent-soft: #eef3ff;
+    --ok: #0d9f6e;
+    --ok-soft: rgba(13,159,110,.08);
+    --warn: #d97706;
+    --warn-soft: #fff8ec;
+    --danger: #d93f3f;
+    --danger-soft: #fff5f5;
+    --purple: #6b4dff;
+    --shadow-sm: 0 1px 2px rgba(20,28,45,.05);
+    --shadow-md: 0 4px 16px rgba(20,28,45,.08);
+    --radius: 10px;
+    --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0 0 60px;
+    font-family: var(--font); font-size: 14.5px; line-height: 1.75;
+    color: var(--text); background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 0 22px; }
+
+  header {
+    background: linear-gradient(135deg, #2f6bff, #6b4dff);
+    color: #fff; padding: 38px 0 32px; margin-bottom: 30px;
+  }
+  header h1 { margin: 0 0 8px; font-size: 27px; letter-spacing: 1px; }
+  header .sub { opacity: .88; font-size: 13.5px; }
+  header .meta { margin-top: 14px; font-size: 12.5px; opacity: .8; }
+
+  h2 {
+    font-size: 19px; margin: 40px 0 14px; padding-bottom: 9px;
+    border-bottom: 2px solid var(--border); letter-spacing: .3px;
+  }
+  h2 .n {
+    display: inline-grid; place-items: center;
+    width: 25px; height: 25px; margin-right: 9px;
+    background: var(--accent); color: #fff;
+    border-radius: 7px; font-size: 13px; vertical-align: 1px;
+  }
+  h3 { font-size: 15.5px; margin: 22px 0 9px; }
+  p { margin: 9px 0; color: var(--text-2); }
+  strong { color: var(--text); }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 17px 20px; margin: 14px 0;
+    box-shadow: var(--shadow-sm);
+  }
+
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13.5px; background: var(--panel); }
+  th, td { padding: 9px 11px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { background: var(--panel-2); font-weight: 600; font-size: 12.5px; color: var(--text-2); }
+  td code, p code, li code { background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: .5px 5px; font-family: var(--mono); font-size: 12.5px; }
+
+  ul, ol { padding-left: 22px; margin: 9px 0; color: var(--text-2); }
+  li { margin: 5px 0; }
+
+  /* 阶段卡 */
+  .phase {
+    background: var(--panel); border: 1px solid var(--border);
+    border-left: 4px solid var(--accent);
+    border-radius: var(--radius); padding: 18px 21px; margin: 18px 0;
+    box-shadow: var(--shadow-sm);
+  }
+  .phase.p2 { border-left-color: var(--purple); }
+  .phase.p3 { border-left-color: #0d9f6e; }
+  .phase.p4 { border-left-color: var(--warn); }
+  .phase.p5 { border-left-color: #8b919b; }
+  .phase-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  .phase-head h3 { margin: 0; font-size: 17px; }
+  .badge {
+    font-size: 11.5px; padding: 2px 9px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(47,107,255,.22);
+    white-space: nowrap;
+  }
+  .badge.purple { background: rgba(107,77,255,.08); color: var(--purple); border-color: rgba(107,77,255,.22); }
+  .badge.green { background: var(--ok-soft); color: var(--ok); border-color: rgba(13,159,110,.24); }
+  .badge.amber { background: var(--warn-soft); color: var(--warn); border-color: rgba(217,119,6,.24); }
+  .badge.gray { background: var(--panel-2); color: var(--text-3); border-color: var(--border-strong); }
+  .phase-goal { font-size: 13.5px; color: var(--text-2); margin: 0 0 12px; }
+
+  .kv { display: grid; grid-template-columns: 92px 1fr; gap: 7px 12px; font-size: 13.5px; margin: 12px 0 0; }
+  .kv dt { color: var(--text-3); font-size: 12.5px; padding-top: 2px; }
+  .kv dd { margin: 0; color: var(--text-2); }
+  .kv dd ul { margin: 0; }
+
+  .note {
+    border-radius: 8px; padding: 11px 14px; margin: 13px 0; font-size: 13px;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text-2);
+  }
+  .note.warn { background: var(--warn-soft); border-color: #f0cd93; color: #8a5a08; }
+  .note.danger { background: var(--danger-soft); border-color: rgba(217,63,63,.3); color: #a32525; }
+  .note.ok { background: var(--ok-soft); border-color: rgba(13,159,110,.28); color: #0a7a54; }
+  .note b { color: inherit; }
+
+  .done-item { display: flex; gap: 8px; align-items: baseline; font-size: 13.5px; margin: 6px 0; color: var(--text-2); }
+  .tick { color: var(--ok); font-weight: 700; flex: 0 0 auto; }
+  .cross { color: var(--text-3); font-weight: 700; flex: 0 0 auto; }
+
+  footer { margin-top: 46px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-3); }
+
+  @media print {
+    body { background: #fff; }
+    header { background: #2f6bff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .phase, .card, table { break-inside: avoid; }
+  }
+  @media (max-width: 700px) {
+    .kv { grid-template-columns: 1fr; gap: 2px; }
+    .kv dt { padding-top: 7px; }
+  }
+</style>
+</head>
+<body data-page-node-id="SNtJr8QOG3r4UusN8PLEX5">
+
+<header data-page-node-id="OlVaRSle02LGeVCW7LTOvA">
+  <div class="wrap" data-page-node-id="ES8icxgKccLJEO3KfyDHWM">
+    <h1 data-page-node-id="piX5jJ3IxES5VNIHX35AlJ">风候 · 后续开发路线图</h1>
+    <div class="sub" data-page-node-id="GveQfZot3aCp6oSbVARLWM">从当前 v0.2.0（可安装、可对话、可检索、可受控写入）到 v1.0 的分阶段计划</div>
+    <div class="meta" data-page-node-id="y6SifptuyLkXh8lQG1B4Ps">编制于 2026-09-10 ｜ 依据「AI 智能体管家 3.0 需求功能清单」102 项 ｜ 顺序按依赖关系与风险量级排定，不按清单条目顺序</div>
+  </div>
+</header>
+
+<div class="wrap" data-page-node-id="cRLzAj66co2HXGojlnWnOn">
+
+<h2 data-page-node-id="nXxlWlYgoLMrcnNWeobceL"><span class="n" data-page-node-id="hEgpXjexwwDym5sAqlqoV9">1</span>现在有什么</h2>
+
+<p data-page-node-id="AhGlvLbO0eTOGRHSUVchBM">下面这些是<strong data-page-node-id="3sLxLDgrG3CAGVo6GB0UnM">已验证可用</strong>的能力（都有自动化断言守着，不是"写完就算"）：</p>
+
+<div class="card" data-page-node-id="JAVHFEfBw1RVnEPicO8TmV">
+  <div class="done-item" data-page-node-id="MvdSp77YjSDCaH0TwZZx6D"><span class="tick" data-page-node-id="Rvc8IxlSrsjtQQ663fzv3b">✓</span><span data-page-node-id="RckajVn3kHsmxnSLNjeVDD"><strong data-page-node-id="p7NdIKPQmiHayGXs03yT09">对话</strong> — 流式输出、可中途停止、支持 DeepSeek / 通义 / 本地 Ollama</span></div>
+  <div class="done-item" data-page-node-id="CSpOOOzoARH5nUySyNq2p9"><span class="tick" data-page-node-id="pAbMkQ6j5gXIjh3atqsGbC">✓</span><span data-page-node-id="gkr5nu3RCj7y01TxqsApZQ"><strong data-page-node-id="VLhnqlLcdIQYXxB6GDLtCs">资料库</strong> — 授权目录、浏览文件、解析 PDF / Word / Excel 及 40+ 文本格式</span></div>
+  <div class="done-item" data-page-node-id="hQZ5hyZG4btNyjgqPHnOpN"><span class="tick" data-page-node-id="7Q88WOLfGFCu3HIkU7pytS">✓</span><span data-page-node-id="b4tEJgxfqhuvYsiPUUIPFj"><strong data-page-node-id="zC6BoqLPOaJVwtJY9kHPLQ">本地检索</strong> — BM25 关键词检索，只把命中片段送进上下文</span></div>
+  <div class="done-item" data-page-node-id="ukIviBmv3J2GuBTxM3uJVG"><span class="tick" data-page-node-id="6U2uQSf6MqqybLNgsZtYH7">✓</span><span data-page-node-id="GJnyptTcPF2FfHzXOBMRXq"><strong data-page-node-id="Jh5RPCDlqwRFKlnJr0fmfl">受控写入</strong> — 模型只能提议，人确认后才落盘，可撤销</span></div>
+  <div class="done-item" data-page-node-id="otUGxhu895B4SlFE2wEXfj"><span class="tick" data-page-node-id="nVlwiXAjenRyOcycWsKQRQ">✓</span><span data-page-node-id="PHdO1WFAGsrAGG0Tvwf9I5"><strong data-page-node-id="uLbK9Gdhl9hNjQGv9MZw8q">远控通道</strong> — 手机连同一网络即可给电脑下指令（令牌鉴权）</span></div>
+  <div class="done-item" data-page-node-id="MOZvwtd5nHpz4rXw1ADm85"><span class="tick" data-page-node-id="zB0ikRgwjgZj91fgj2cimu">✓</span><span data-page-node-id="CrDJKxduZozMjBH5wpaATT"><strong data-page-node-id="en3vouJibnBHKTGk3Ff3Fr">多会话 + 持久化</strong> — 会话独立、可重命名删除、关掉应用不丢</span></div>
+  <div class="done-item" data-page-node-id="DpqSUNeYQiOkp3LNYlHx3p"><span class="tick" data-page-node-id="JM59sqLERl8QjAcufPHpEt">✓</span><span data-page-node-id="XfbMkPa35wWXeL0LLm76YP"><strong data-page-node-id="bjky0yJvTnfiNPMAeWGHbi">本机账户</strong> — 注册 / 登录 / 改密，不同用户数据互相隔离</span></div>
+  <div class="done-item" data-page-node-id="Ruh4vzcpLOpSFHIpeNprVd"><span class="tick" data-page-node-id="GWRcL7MsXBLUuFUNgys2ld">✓</span><span data-page-node-id="4bsHtfLO9DJLLGTbpTA6DA"><strong data-page-node-id="zkfzXpEK4m0xVk0WiFvn7a">可安装的安装包</strong> — 122MB，含开源许可声明，已实测安装通过</span></div>
+</div>
+
+<p data-page-node-id="9teH1P4lXqjJbzsHgCmwlQ">对照清单 102 项，当前覆盖约 <strong data-page-node-id="F4QnbiteheQjhfr6iGALOz">三成</strong>。剩下的不是零散补功能，而是有一条主轴没打通。</p>
+
+<h2 data-page-node-id="A5lNsvwCtB2s1NaOqi7Poz"><span class="n" data-page-node-id="TfxEFSv67PyylEEfA7DjcL">2</span>排序依据：为什么先做工具调用</h2>
+
+<p data-page-node-id="DjFvaH4NNslf1WHRqdZA6R">清单里有 9 个模块，但它们的<strong data-page-node-id="eA84SmYi99EBISCCR6eGi7">依赖关系不是平行的</strong>。有一条地基没打通，后面每一项都得各写一套临时方案。</p>
+
+<div class="card" data-page-node-id="nsWoDY2D7mUlXx8Iboumye">
+  <h3 style="margin-top:0" data-page-node-id="NNJbTECFIhiIERxCN7Jksi">这条地基就是「工具调用」</h3>
+  <p data-page-node-id="aOartq4PxWABdWUrM1a1wR">现在的产品，模型<strong data-page-node-id="DNDrIva22OgIMVdxOjAESP">不能主动调用任何东西</strong>。唯一的例外是「写入」——它是靠让模型在回复末尾输出一段 <code data-page-node-id="57A17XmqjTZPOJCwoKi7FG">&lt;fenghou-write&gt;{...}&lt;/fenghou-write&gt;</code> 标记、再由程序解析实现的。</p>
+  <p data-page-node-id="eNAZ84YpY0OETivGpxZSPj">这是当初为了快速验证而采取的权宜之计，它有三个硬伤：</p>
+  <ul data-page-node-id="oV8VomD3qoGmsXc6si1NOA">
+    <li data-page-node-id="HdqLI5jBZJEtI1vozXvbzY"><strong data-page-node-id="YgVgrXwxrxvlwoAA5FzCeU">只能做一件事</strong> — 想加"读某个文件"、"搜索历史会话"，就得再发明一套标记，模型要同时记住多种格式</li>
+    <li data-page-node-id="yGAtaasXCq9nJfgR8ttVZf"><strong data-page-node-id="fC04Ck70SR3gciItvea7u2">格式一错就静默失效</strong> — 表现为"让它存文件它不存"，而界面看起来一切正常</li>
+    <li data-page-node-id="bEkXa1ruJ3zXqeIE5acgbC"><strong data-page-node-id="87JVTZ31cWGgX5pUFYCU3q">模型无法多步自主</strong> — 它不能在"先查资料 → 再写文件 → 再检查"之间自己决定下一步</li>
+  </ul>
+  <p data-page-node-id="LcpZ1PwsizGvqWm6gbJnUD">而「我的智能体」「专家协作」「定时任务」这三块，全都建立在"模型能自己决定调用工具"之上。<strong data-page-node-id="cHrjCjl0DhWUMuFgaK5VCI">先做它们等于在沙地上盖楼。</strong></p>
+</div>
+
+<div class="note warn" data-page-node-id="mtxgIHXVmsTWwU262aA6FJ">
+  <b data-page-node-id="cIbtvCPQL84r3gnXfxieWO">但它同时是风险开关。</b>
+  工具调用意味着模型能主动执行动作。它一旦与「文档内容是不可信输入」和「能读取敏感文件」同时存在，就构成了方案第 11 章标记的<b data-page-node-id="Fksbvt6EM0P4o8CrhJDIqn">致命三要素</b>——提示词注入不再只是"说错话"，而是"把你的电脑交出去"。<br  data-page-node-id="JQSi9j5raFpodWm2K21zPb"/><br  data-page-node-id="Pvo4A4FoAuUKxKtguk1lNM"/>
+  所以这一阶段<b data-page-node-id="eAYjtC87SRfzgJrRWeOdvH">必须把权限与审批框架和工具调用一起做</b>，不能先做功能后补安全。这也是把它排在第一位而不是第三位的第二个原因。
+</div>
+
+<h2 data-page-node-id="K6l2JEGG3OHtuHGHqc09K0"><span class="n" data-page-node-id="sGVuJuqXCbzBwVX7Mu2phs">3</span>五个阶段</h2>
+
+<div class="phase" data-page-node-id="NhM6bgd0Btbnz6uVQ2uqOE">
+  <div class="phase-head" data-page-node-id="jzXjXLUVLz6eVsxBD87nxF">
+    <h3 data-page-node-id="zynngOOfyg83wjRkSRigCo">Phase 1 · 工具调用与动作审批</h3>
+    <span class="badge" data-page-node-id="guqd2bRD5ZcJfZh1C61zgF">地基</span>
+    <span class="badge gray" data-page-node-id="xRVsN2hWCkKo0FJiaPGEiH">约 2–3 周</span>
+  </div>
+  <p class="phase-goal" data-page-node-id="K6Opd50ruxdR5U4G29J5SZ">让模型能自主调用工具完成任务，同时保证每一次动作都在你的控制之下。</p>
+
+  <dl class="kv" data-page-node-id="BHahAkIJb4kNzc8g2hyjFr">
+    <dt data-page-node-id="IECQcERyT4y4henwhTxcZ3">交付物</dt>
+    <dd data-page-node-id="bgvAi8mc8jGI1D1DTlacVs">
+      <ul data-page-node-id="2XHJahf6V7WRjOjmREx1i3">
+        <li data-page-node-id="IaLf6sAC5e6Wv6DSnE1x6U"><strong data-page-node-id="5cTtgYHC16DHRt72GO1CHt">工具注册表</strong>：每个工具声明式登记——名称、用途说明、参数 schema、<strong data-page-node-id="DWNBGeJ8TKAdaw3F12BRXq">风险等级</strong>、是否需要人工确认</li>
+        <li data-page-node-id="9uiEDiEFuOUx2WciE3hu4h"><strong data-page-node-id="eDLUOhOGI4AbGj63KcXq51">模型侧接入</strong>：使用 OpenAI 兼容的 <code data-page-node-id="uPPxjVgrZDysv8aOzqhjQA">tools</code> 参数（DeepSeek / 通义均支持），模型可自主决定调用哪个工具、传什么参数</li>
+        <li data-page-node-id="x7g5QjVadnOkZ9az9J7HFk"><strong data-page-node-id="I6vEKZqbljQGU1Rfofg1p9">通用动作审批流</strong>：把现有「写入确认」抽象成可复用的确认卡片，任何高风险工具都走它</li>
+        <li data-page-node-id="DmmW1l0EA3WbiqFsomDqDn"><strong data-page-node-id="jBsumzyL8mvwi91ZVx8RaF">首批内置工具</strong>：列目录、读文件、检索资料库、写入文件（迁移现有实现）、搜索历史会话</li>
+      </ul>
+    </dd>
+    <dt data-page-node-id="uWgedRJSh6GPArv8E4YBpN">关键设计</dt>
+    <dd data-page-node-id="PtGm3sqGkGrtfZ9lcPILQo">
+      <ul data-page-node-id="DD0bxmELNkYTWnRD3wGHnB">
+        <li data-page-node-id="sm2wRIwfc9n1TCR8zRhUjl"><strong data-page-node-id="7G2Z2o1hx5Ripv45h0LABM">风险分级</strong>：只读类自动放行；写入 / 覆盖 / 联网类<strong data-page-node-id="tkZUqVlDKpMENzH7ItNzwD">必须逐次确认</strong>——不做"记住我的选择"</li>
+        <li data-page-node-id="u1cHgO1ECq3K0Z8GLGXBuU"><strong data-page-node-id="EmbC0EGGTcfEDeVUt0HUAj">能力边界不变</strong>：工具只能碰你已授权的目录，密钥类文件一律拒绝（复用现有规则，不新写一套）</li>
+        <li data-page-node-id="gAlbJYVCeI7zLSE7HjygCp"><strong data-page-node-id="aD0EsfzdFqpBnf2FOzf452">默认拒绝出网</strong>：新的联网类工具默认关闭，开启需显式操作</li>
+        <li data-page-node-id="pJRCO1hdXKcnDfV8qPTgfr"><strong data-page-node-id="jSoLph6GV1fwz2Pcs4FEgn">工具返回值标记为不可信</strong>：工具读到的内容不得直接触发下一个高风险动作（这是注入防护的关键一环）</li>
+        <li data-page-node-id="6szGqSED7HmlF5AAjUB9ma"><strong data-page-node-id="93lmOqierBZVvJCSvVWYIp">全程审计</strong>：每次调用记录工具名、参数、结果、耗时</li>
+      </ul>
+    </dd>
+    <dt data-page-node-id="CA7Z5aziA5wpti8XPGfm6U">验收</dt>
+    <dd data-page-node-id="wPAz3FTesE7TaHxue89ZHr">给它一句"把资料库里关于 X 的要点整理成一份 md 存起来"，它能<strong data-page-node-id="hVn7MfhMnNk9RxPG9RiGrW">自己完成"检索 → 汇总 → 提议写入"三步</strong>，且写入前停下来等你确认。</dd>
+  </dl>
+</div>
+
+<div class="phase p2" data-page-node-id="FUPr6zj5Im0QSkVAY5mkpQ">
+  <div class="phase-head" data-page-node-id="C53fVS6jWH1byXsaa3ZNGu">
+    <h3 data-page-node-id="j8mQjEeSnejEFmWiUPEXP9">Phase 2 · 我的智能体</h3>
+    <span class="badge purple" data-page-node-id="hEZ00FRbg9gy2yXDevJUSC">产品差异化载体</span>
+    <span class="badge gray" data-page-node-id="TsXQXk07EDOZLtx7r0bgmO">约 2 周</span>
+  </div>
+  <p class="phase-goal" data-page-node-id="kGFSkNUDgwDJOlczmmd802">让用户能创建、配置、保存自己的智能体——这是清单里 8 项，目前只有入口。</p>
+
+  <dl class="kv" data-page-node-id="vMzxcdcAzNeX6mN3krgpwX">
+    <dt data-page-node-id="QID05fphc2sAmSWdovfv3G">交付物</dt>
+    <dd data-page-node-id="0I0faguUS2p9DsaaWDnQMx">
+      <ul data-page-node-id="XZLa9TfEkgyBBYUO5OeW1j">
+        <li data-page-node-id="uLL8jhqcEm0Faooa97S27i"><strong data-page-node-id="y4Q1gktRz6FjjHeNmY0wt5">智能体定义</strong>：名称、图标、系统提示词、<strong data-page-node-id="zkrl58LhaiEzCec4aK6pzH">可用工具集</strong>、知识库范围、模型与参数</li>
+        <li data-page-node-id="ILeV69wlERkuXFp3V5NQOH">创建 / 编辑 / 复制 / 删除；<strong data-page-node-id="r0NhDNZqoJY0qbOlAi1Ato">导入导出</strong>（单个智能体存成 <code data-page-node-id="a2hkniBP5cwAqr29aAUFNs">.json</code>，可分享给他人）</li>
+        <li data-page-node-id="i8wop40LzTGvlIPbtu6KvG">会话与智能体绑定；侧边栏现有那三个"未启用"入口正式启用</li>
+      </ul>
+    </dd>
+    <dt data-page-node-id="Sz73M2g6ccjZkR3nY3iYbB">关键设计</dt>
+    <dd data-page-node-id="tMfbHH706UiSce7Sb8vvJP">
+      <ul data-page-node-id="n8pphcsaM55CPIj8I0A1Y6">
+        <li data-page-node-id="yztY6mTsCYZBh54OVTOzVG"><strong data-page-node-id="4Wu8IYt1W1VteBLN7rfdMQ">工具集是最有价值的部分</strong>：一个"只读资料、不许写入"的智能体，比一个什么都能干的智能体更有用也更安全</li>
+        <li data-page-node-id="7NE3syrkSrMDJcCBbDIFyd">导入的智能体<strong data-page-node-id="79tOetJBjnbDKiTB4sMc7z">不自动获得工具权限</strong>——导入只带来定义，权限仍需你逐项开启</li>
+      </ul>
+    </dd>
+    <dt data-page-node-id="Yz3sWhSGU6DkpSiIcLTnmW">验收</dt>
+    <dd data-page-node-id="NLf83QKSEwD0QWx56C8aSx">能创建一个"资料整理助手"（只开只读工具 + 绑定某目录），在会话里选用它并正确工作。</dd>
+  </dl>
+</div>
+
+<div class="phase p3" data-page-node-id="zchNJZB67RcaLP9B1W3Qn6">
+  <div class="phase-head" data-page-node-id="Krli55z5Ykd4dAoljxwCKk">
+    <h3 data-page-node-id="ei1tqpKkExn2l8eBt8rJwt">Phase 3 · 专家协作编排</h3>
+    <span class="badge green" data-page-node-id="VGKpFvQlXCsoFeGPz5zepF">清单里唯一的真差异化</span>
+    <span class="badge gray" data-page-node-id="FwcoBF0NPZGmv1mA7Zl60O">约 2–3 周</span>
+  </div>
+  <p class="phase-goal" data-page-node-id="97Q5cdBhCbEUCDlnrzZm8U">让多个智能体围绕一个任务分工协作——这是清单 EXP-007~009，也是别人最难抄的一块。</p>
+
+  <dl class="kv" data-page-node-id="cpuGpG7kEhGpF2XKBGJW2b">
+    <dt data-page-node-id="FQVa3OCkMn8nRujdlbo6IK">交付物</dt>
+    <dd data-page-node-id="iJaZd31L4GB4LzBZlBiaQg">
+      <ul data-page-node-id="iQqlXxcInEHEB7dA4zw2Ln">
+        <li data-page-node-id="bz8SHmkP7kDRmHKlaabTvi"><strong data-page-node-id="1pPxkf2DGyO7js21Wn8pZF">任务拆解</strong>：一个主智能体把大任务拆成子任务，分派给不同角色的智能体</li>
+        <li data-page-node-id="PAiv19hOwwUmG0y14ZVaeo"><strong data-page-node-id="LNDlfgYF0tD9wC0yLcOsIv">执行可视化</strong>：每个子任务的负责人、状态、产出都可见，可中途干预或叫停</li>
+        <li data-page-node-id="dTMIkCay7ln2YzmklT3eEL"><strong data-page-node-id="olM8iQ5UhQXRL95ng4StpB">产出溯源</strong>：最终结果标明每一部分来自哪个智能体、依据哪些资料</li>
+      </ul>
+    </dd>
+    <dt data-page-node-id="2S8xNjgYCHXZqXTvUeOrNh">依赖</dt>
+    <dd data-page-node-id="MPS2FMtfz5BOr9FpZUX0EU">Phase 1（工具调用）+ Phase 2（智能体定义）——<strong data-page-node-id="BcmE3G6P8Vp4X9giiVirdh">这两项不做完，这一阶段无法开始</strong>。</dd>
+    <dt data-page-node-id="S2wDFoCyPosJwTr0fetDPL">验收</dt>
+    <dd data-page-node-id="eEfg2rmflcO8WAT8HUCV5D">给它一个需要多步骤的真实任务（如"读这三份材料，出一份对比分析，再按模板生成报告"），能自动分工完成，且每一步可追溯。</dd>
+  </dl>
+</div>
+
+<div class="phase p4" data-page-node-id="O1k5mpjfNefgoVZvuffJsi">
+  <div class="phase-head" data-page-node-id="u9n6v4wsvKEMU7c8GOicVU">
+    <h3 data-page-node-id="JgzZRbi2WevShxelp4Sckx">Phase 4 · 定时任务（本地诚实版）</h3>
+    <span class="badge amber" data-page-node-id="E4aE9ivpeRWHhmtLLCkrVa">有硬限制，需如实标注</span>
+    <span class="badge gray" data-page-node-id="NIuuMZrpKAmg7yJndYoBwp">约 1–2 周</span>
+  </div>
+  <p class="phase-goal" data-page-node-id="4b2INdpRhHW4dZpN4X3vx6">清单里 10 项定时任务。但由于没有服务端，只能做本地版。</p>
+
+  <div class="note warn" data-page-node-id="pTsh9q98NZ1VSO5Q6g4kQq">
+    <b data-page-node-id="ITBnQtVB4FN3BTDzGie3lP">必须如实告知的限制：</b>应用没运行时任务不会执行。清单里要求的「失败重试」「离线兜底」在纯客户端形态下只能做有限实现。界面上要明确写"应用未运行时不执行"，<b data-page-node-id="3MwbkQtAVCDjqUlNXr6tlj">不要假装它是服务端调度</b>。
+  </div>
+
+  <dl class="kv" data-page-node-id="nP0RuFgdatAVhlv1bugABj">
+    <dt data-page-node-id="v9aQS7gSVi5PrSfmFqETlJ">交付物</dt>
+    <dd data-page-node-id="wXeMN5Hmzz3otG62yANxCH">
+      <ul data-page-node-id="OGsTJQ2EqwDBXeUqHhwt1q">
+        <li data-page-node-id="kl7qOftOm8XxDZkAL2Sh8p">按时间 / 按周期配置任务，指定使用哪个智能体、做什么</li>
+        <li data-page-node-id="mMAfmHn735rZFMmg9XqD7T">执行记录（成功了、失败了、产出了什么）</li>
+        <li data-page-node-id="X1NErINNSq6Z8w2oWAm7e3">手动立即执行；系统托盘常驻（否则关窗即停）</li>
+      </ul>
+    </dd>
+    <dt data-page-node-id="SHOWQsqDhw2fqRsJ4qOO6Q">验收</dt>
+    <dd data-page-node-id="6iaB0Y8HAXfoSHJjc0ErBQ">配置一个"每天早上把某目录新增文件整理成摘要"的任务，在应用运行时能按点执行并留下记录。</dd>
+  </dl>
+</div>
+
+<div class="phase p5" data-page-node-id="fJbmUagC9PfXm0c0RGozMy">
+  <div class="phase-head" data-page-node-id="j0nCjG7g7ZPYFeDtr9wxar">
+    <h3 data-page-node-id="p5sM63TTGp57fDLGKPuTlU">Phase 5 · 体验与可观测性</h3>
+    <span class="badge gray" data-page-node-id="YON8iCkf6DUwUAOF6fyZjr">可与前面并行</span>
+    <span class="badge gray" data-page-node-id="q58BjyASWviy2vyHfGdNaG">约 1–2 周</span>
+  </div>
+  <p class="phase-goal" data-page-node-id="vxFYA4oze3wq9Kr2FLt7uT">不新增能力，但决定"用起来顺不顺"。建议拆散穿插在前面各阶段之间做。</p>
+
+  <dl class="kv" data-page-node-id="PbDGBjP1x1s0VgfCgBepdp">
+    <dt data-page-node-id="Bs3pfFZqZl0Z8uo66SOaiM">交付物</dt>
+    <dd data-page-node-id="EQzXVWFQsZFVuai2nQdagB">
+      <ul data-page-node-id="URMcCEJJ8oZPtLvtxenLFH">
+        <li data-page-node-id="bw8V4OMsDAx5yFkLHPMRQq">会话搜索、导出（Markdown / JSON）、快捷键</li>
+        <li data-page-node-id="vqAoqP38Vs0O6g1304XFSh">错误日志本地留存（可选上报，默认关闭）</li>
+        <li data-page-node-id="bLmZhG3gsSlziSYJ3HDfbh"><strong data-page-node-id="k2A0CrsfyKKA3iplz0k1EQ">自动更新</strong>——但需先有代码签名，否则更新包同样会被拦</li>
+      </ul>
+    </dd>
+  </dl>
+</div>
+
+<h2 data-page-node-id="S3zuY8GTNeTymZLbuO1hQv"><span class="n" data-page-node-id="uDLmC0QefFW02GFA0p6zq5">4</span>现在不做的三项</h2>
+
+<p data-page-node-id="CDKhaforqNnJQOMgiuXxo4">这三项在清单里都有，但<strong data-page-node-id="1J9I94vr5skBbjLn0cEUFI">现在做不了或不该做</strong>，原因各不相同：</p>
+
+<table data-page-node-id="aqmm9XY1tSKBv5m9PFGe7u">
+  <thead data-page-node-id="gPr65ODzQqqP02soHJCF5G">
+    <tr data-page-node-id="uGdoLabC4QOi8dxaJHE3EW"><th style="width:130px" data-page-node-id="7svwHEDCGbOBfMG2rsbuoP">功能</th><th style="width:110px" data-page-node-id="DMnXqYT3GA7kGTAjA0Kant">清单规模</th><th data-page-node-id="NgjrnFtutUUdEDfi9isU8H">为什么现在不做</th></tr>
+  </thead>
+  <tbody data-page-node-id="rgI4bL40DlkesSBap85WQ3">
+    <tr data-page-node-id="O1BByjXOWJTXTDk3u5tU9i">
+      <td data-page-node-id="EpkqUaUPHgfpjWSG5hBtIA"><strong data-page-node-id="ZSILn7wIfRSWxgvOPzHkXE">企业微信通道</strong></td>
+      <td data-page-node-id="1mfWjCWEp9NFWtFzRpnFaA">AST 系列<br  data-page-node-id="MPzd3jE6vWUbb6crHjCz1v"/>手机助理 32 项的核心</td>
+      <td data-page-node-id="dTiTA3bdNSZDKhZVOGRCqL">需要<strong data-page-node-id="IpmsHgAIk0AjPmrGEl6KEf">企业主体认证 + 自建应用凭据 + 可信 IP 或长连接配置</strong>，三样齐备才能接入。现在写出来的代码无法真实验证，等于"看起来完成了"。<br  data-page-node-id="G8WMvlDfI9E8oPDRBEMAQP"/><br  data-page-node-id="SKDqbGkUpyP4Roh0Ab6QZ2"/><strong data-page-node-id="CEiSFnMdzDNRFYuFUgSD3L">好消息</strong>：腾讯企微团队已发布官方 OpenClaw 通道插件（MIT），届时可参考，不必从零自研。且现有远控通道的会话、去重、回执、审计逻辑<strong data-page-node-id="FteJy6NKR3mHO3ypQaX3MC">一行都不用改</strong>，只需新增一个通道适配器。</td>
+    </tr>
+    <tr data-page-node-id="qH9U7pbl4sPI0WiIuV76xl">
+      <td data-page-node-id="mbHJmy1aZ1LMdxD6PWrDnN"><strong data-page-node-id="foAwrmXVgNOqjezpjj0eJf">语义向量检索</strong></td>
+      <td data-page-node-id="GVmRgbQYmmEJDwm9cZ6jEo">KB 系列</td>
+      <td data-page-node-id="o3PJJo4u27zmro3j9weEmV">要引入向量模型，必须再走一轮<strong data-page-node-id="VOujP2hCh7jALvNwz56rXK">许可证核查 + 数据出境评估</strong>。云端 embedding 会让文档内容离开本机，直接撞上 PIPL 出境条款；本地模型则需引入数百 MB 权重。<br  data-page-node-id="mTx2VAuCCeSMd9qxyfEg8M"/><br  data-page-node-id="U4VIM4ZBY4KDfp1Kq7FzUj"/>现有 BM25 已能做到"只取命中片段"这个核心价值，同义改写是体验提升而非能力缺失。</td>
+    </tr>
+    <tr data-page-node-id="g4C8bQmGCip54RE89KDOcB">
+      <td data-page-node-id="cD3luWmt62lKf47zXQB0bN"><strong data-page-node-id="KQVSigM9tEM3RqKvheHLPO">执行命令</strong></td>
+      <td data-page-node-id="K9ZmikZILgaU0CHvVTupB8">AGENT / 本地能力</td>
+      <td data-page-node-id="GwJpAKthK8X6etxlUAgIhP"><strong data-page-node-id="W0JTbees0tld9qhyf8YBlE">风险量级与前面所有功能都不在一个层级。</strong>写文件最多改坏一个文件；执行命令可以装软件、改系统配置、发数据出去。它需要一套独立的沙箱与白名单设计，而不是"顺手加上去"。<br  data-page-node-id="K6e5Cdfqiw4Bug2u2YjPlK"/><br  data-page-node-id="ogBWcH5pzsELKN9vA02zqV"/>现有能力已能覆盖大量真实场景，建议长期保持不做，除非有明确且不可替代的需求。</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 data-page-node-id="JKSLQ0yn60oEDsHjGtbC7B"><span class="n" data-page-node-id="gqsn3POkglEOqfAw1CNHB4">5</span>正式对外发布前必做</h2>
+
+<table data-page-node-id="cgnuSnjZZ4ZKupLNqFBmG8">
+  <thead data-page-node-id="RARLaFernofmDUsQ8fFSvY">
+    <tr data-page-node-id="HA5DSFhG0MkyTFDaSNAuoG"><th style="width:150px" data-page-node-id="H5LdFBVTFMsdwTEXuN8fa4">事项</th><th data-page-node-id="9xnExUYSaGtlRpTCXTq6nt">说明</th><th style="width:90px" data-page-node-id="sBne6MbjZi2XF2uDYpsv7x">性质</th></tr>
+  </thead>
+  <tbody data-page-node-id="YYAgYlBIQ1c9uw1JRvjHDa">
+    <tr data-page-node-id="ScRsYNq9dx6NRjKQaB0Mfg">
+      <td data-page-node-id="T7d1kabUwNLvYcEjV8arP7"><strong data-page-node-id="jql1UPhcKmsOURooKvELjX">代码签名证书</strong></td>
+      <td data-page-node-id="PeLMTrtUctnx23wR9byvFN">未签名 → 每个用户都会看到 SmartScreen 拦截，超过一半会放弃。OV 证书约 ¥1200–1800/年。<br  data-page-node-id="ElI7RXpC2P48DvvSDpDh9P"/><span style="color:#8b919b" data-page-node-id="p32ZwTsanH0uShU0eSyfTB">注：网上说"买 EV 就立刻不拦"的说法 2024 年起已失效，别为此多花钱。</span></td>
+      <td data-page-node-id="OgBCY1C0GKSq5iifUhef7w">花钱即可</td>
+    </tr>
+    <tr data-page-node-id="8xOFTjcMxYt6W1AiOPIJlB">
+      <td data-page-node-id="ngohOvQmlC7JGF8XAOxcbL"><strong data-page-node-id="EEzGvKr6mkIax7ApGcI09g">备案与资质</strong></td>
+      <td data-page-node-id="dTQfCxVdUV8GEjjWdpSa48">公开发布需：生成式 AI 服务备案或登记 + 算法备案 + 软件备案。<strong data-page-node-id="yhcKCPtNXIWECsp8rNLLvb">全部要求企业主体</strong>，材料 30–100 页，周期 3–6 个月。<br  data-page-node-id="wX7pKRmxl0xVIDMqxoMbM1"/><strong data-page-node-id="QggLNHZqvn0C31rWYizImf">一旦收费即需经营性 ICP 许可证</strong> —— 这一条会让"纯本地工具"路径失效。</td>
+      <td data-page-node-id="GjXBwzk2Y422KDCznKAAC3">法律问题</td>
+    </tr>
+    <tr data-page-node-id="hQ7z298JV5hLsvtMgaOkyS">
+      <td data-page-node-id="utYeHn8QFH1KzBqyspp6BP"><strong data-page-node-id="IlIG64tWjla9Mk4Nmp9gLl">依赖许可自动化</strong></td>
+      <td data-page-node-id="AVYvzOoSCF4jyLkBLMe7N6">现有 95 个组件的声明已由脚本生成，但其中 <code data-page-node-id="IMFIrj9vJBFZK9ao9PEKbm">buffers@0.1.1</code> <strong data-page-node-id="5ChSoij7PDJjjVUucuT8gL">无许可证声明且上游仓库已消失</strong>，对外发布前应评估替换。建议接入 SCA 工具做持续检查。</td>
+      <td data-page-node-id="cEToOP32poPZEwSmhS2nQe">合规义务</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note danger" data-page-node-id="DTn7SIxWF0uYbl3FeqvcyN">
+  <b data-page-node-id="aqce5S5ItBmTvUCMO4esN2">发给熟人测试不受以上限制</b>，但<b data-page-node-id="6QW8PLnuFA3rNnVfGRqgF4">公开发布到网站供人下载</b>则会触发。这两件事性质不同，别混为一谈。
+</div>
+
+<h2 data-page-node-id="EpYMjKAC8Y9wNVcQFnPPTf"><span class="n" data-page-node-id="nb7EmAFcSvJPHE7DANfQCh">6</span>时间预期（现实版）</h2>
+
+<table data-page-node-id="VeGd2uCCNDiQ3ANgnzf6JO">
+  <thead data-page-node-id="UKF4ipMTaCiwwd3YExoiVQ">
+    <tr data-page-node-id="auxoKv3vUNKueqTEWTu3AP"><th data-page-node-id="nGEHKn5xmY83MQt9JvVeF6">阶段</th><th data-page-node-id="oEzT45SxnQLO0Mb3yV3rqA">工时</th><th data-page-node-id="9sorNYyK7bsPh6Tv7HuEWM">累计</th><th data-page-node-id="sXx2MddEN6S4DG3McP2sqY">备注</th></tr>
+  </thead>
+  <tbody data-page-node-id="VqqvY0rJ7miPdiOQJRGCqY">
+    <tr data-page-node-id="0TMKwqSsZVBgwHSpEL3Cuy"><td data-page-node-id="lKe4DfRWPBMiT3QEK4IZCH">Phase 1 工具调用 + 审批</td><td data-page-node-id="LZND2P7lrslDEKByMfB9QY">2–3 周</td><td data-page-node-id="eUmZKRVcDvM08EqMUqjhgZ">2–3 周</td><td data-page-node-id="F0AXzryBRsldNtwv668Jwr">地基，越早越好</td></tr>
+    <tr data-page-node-id="ovdoiH9Sgl53uSJOlAGOPM"><td data-page-node-id="8jC00wakI3c2NqUDbUfHMx">Phase 2 我的智能体</td><td data-page-node-id="Hr1bT0QAxEJuMoAqfY1ne0">2 周</td><td data-page-node-id="kW4BADzLOamZiBneEXwROb">4–5 周</td><td data-page-node-id="yWlnMA4yFEvFSfW9vLUyb4">依赖 Phase 1</td></tr>
+    <tr data-page-node-id="Gs76xgotvxDXsbBsvT1xWf"><td data-page-node-id="ESy5OI3kXhq8Zs7juWRU9Y">Phase 3 专家协作</td><td data-page-node-id="nE8OoFApOQKfJbWVrW8urp">2–3 周</td><td data-page-node-id="Xv4ytPq7WciCiDnGi24jee">6–8 周</td><td data-page-node-id="JR72o15doDg9i4hMnMhsPe">依赖 1 + 2，是全项目最值钱的一块</td></tr>
+    <tr data-page-node-id="emNeLMpAKgp6BZ9jytFsbG"><td data-page-node-id="9E8GQdqcoZAiFIaXXEODQL">Phase 4 定时任务</td><td data-page-node-id="wJAJ7AfyZt89iAAEogtqTC">1–2 周</td><td data-page-node-id="Or7jIDTmeAdupTQfKoYYb2">7–10 周</td><td data-page-node-id="WjoUsq26FuOeCd5oqPcb2D">有硬限制，需如实标注</td></tr>
+    <tr data-page-node-id="QscIRvt06QAggtoBe3pU5T"><td data-page-node-id="MVi80oika4q192iuPozKwh">Phase 5 体验打磨</td><td data-page-node-id="qNf8UT1Ck7EX6FV51KZpzZ">1–2 周</td><td data-page-node-id="C24A0jGJUgjA38JxkFa4kO">穿插进行</td><td data-page-node-id="mT4oz7bL3JWzilBU1FJ52X">建议拆散，不要堆到最后</td></tr>
+  </tbody>
+</table>
+
+<p data-page-node-id="Jclzlzn4D9dKHC7yS2TEsV">按「我写代码 + 你做决策和验证」的节奏估算。<strong data-page-node-id="oM5DFZT5IAX0FNuSk5AA3H">如果你自己动手写，乘以 3 到 5 倍。</strong></p>
+
+<h2 data-page-node-id="jAaTtnC8EHnM0xyXPR2u79"><span class="n" data-page-node-id="292PdIs5wSkwDio1MjQKZH">7</span>第一件事</h2>
+
+<div class="card" data-page-node-id="bhE1DNfvSJh4KIvPw3VYH1">
+  <h3 style="margin-top:0" data-page-node-id="VcGWrU47Efsa0DrvKTgZqI">建议的起手式（约 3 天，风险最低）</h3>
+  <ol data-page-node-id="4ZAiJkbI4aXKkZRa997hKP">
+    <li data-page-node-id="Nx75e0OQ3jRV4IOyGBctUn"><strong data-page-node-id="o6IiU6dAmHjnIt91B5qfuF">先做工具注册表 + 一个只读工具</strong>（列目录），跑通"模型自主决定调用 → 返回结果 → 模型据结果回答"这个完整闭环</li>
+    <li data-page-node-id="zK6MkctA1EmHY4OgAADCfe"><strong data-page-node-id="Sb5Q4APDtvh6JFGEzfXSjB">把现有写入能力迁移到这套框架上</strong>，验证审批流可以被复用——这一步做通，后面所有高风险工具都能直接用</li>
+    <li data-page-node-id="kxBQKtgqWBfWTJAyxh0Msj"><strong data-page-node-id="yzG4CeCvDAgTQSaDnpYFZF">加入注入防护的骨架</strong>：工具返回值标记为不可信，禁止工具结果直接触发下一个高风险动作</li>
+  </ol>
+  <p data-page-node-id="FcddqAlg8dHC2uOcTlgBXB">这三天能验证整个 Phase 1 的架构是否成立。如果架构有问题，损失 3 天；如果等到做了六个工具才发现要重构，损失就是三周。</p>
+</div>
+
+<div class="note ok" data-page-node-id="HPx9cVHJinMdFQDOPF3C7g">
+  <b data-page-node-id="pwdLdPQTGt5TDaH2k2BYy5">与验证并行推进。</b>建议把现有安装包发给 2–3 个熟人用一周，重点看两件事：<b data-page-node-id="fcyvmTaXR8bK42zXUBBI8i">他们会不会用第二次</b>、<b data-page-node-id="9qq6uNLmjP60yIqyrasnHF">哪些功能他们根本不碰</b>。<br  data-page-node-id="opVJGv1eZFzEQS4HN9NtBi"/>
+  「用户到底愿不愿意用手机给电脑派活」这个最关键的假设，到今天还没有被真实验证过 —— 而验证它的成本，比继续开发的成本低一到两个数量级。
+</div>
+
+<footer data-page-node-id="HGQ4xgWO7D5QHoEtLlI3cj">
+  本路线图依据「AI 智能体管家 3.0 需求功能清单」（102 项）与当前项目实际进度编制。<br  data-page-node-id="oCk07ECsAcOTKUS5jvBA4E"/>
+  顺序按依赖关系与风险量级排定；工时按 AI 协助开发的节奏估算，实际受需求变更与验证结果影响。<br  data-page-node-id="soK4VFMj4iYacmFpxEZ6d0"/>
+  合规相关内容为风险提示，不构成法律意见 —— 正式发布前请咨询执业律师并向属地网信办确认。
+</footer>
+
+</div>
+</body>
+</html>
