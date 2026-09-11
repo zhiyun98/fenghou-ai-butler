@@ -112,6 +112,7 @@ class FenghouServerClient {
     })
   }
   cancelTask(taskId) { return this.post(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {}) }
+  retryTask(taskId) { return this.post(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`, {}) }
   claimTask(deviceId) { return this.post(`/api/v1/devices/${encodeURIComponent(deviceId)}/tasks/claim`, {}) }
   startTask(taskId, leaseToken) {
     return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/start`, {

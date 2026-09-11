@@ -36,6 +36,7 @@ const api = {
   platformTaskEvents: (taskId, limit) => ipcRenderer.invoke('platform:taskEvents', taskId, limit),
   platformCreateTask: (payload) => ipcRenderer.invoke('platform:createTask', payload),
   platformCancelTask: (taskId) => ipcRenderer.invoke('platform:cancelTask', taskId),
+  platformRetryTask: (taskId) => ipcRenderer.invoke('platform:retryTask', taskId),
   platformExecuteNextTask: () => ipcRenderer.invoke('platform:executeNextTask'),
   platformExecutorStatus: () => ipcRenderer.invoke('platform:executorStatus'),
   platformSetExecutorEnabled: (enabled) => ipcRenderer.invoke('platform:setExecutorEnabled', enabled),

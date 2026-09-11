@@ -31,6 +31,11 @@ before(async () => {
       response.end(JSON.stringify({ code: 'OK', data: { id: 'event-1' } }))
       return
     }
+    if (request.url === '/api/v1/tasks/task-1/retry' && request.method === 'POST') {
+      lastRequest = { url: request.url, authorization: request.headers.authorization }
+      response.end(JSON.stringify({ code: 'OK', data: { status: 'QUEUED' } }))
+      return
+    }
     if (request.url === '/api/v1/tasks/task-1/events?limit=25' && request.method === 'GET') {
       lastRequest = { url: request.url, authorization: request.headers.authorization }
       response.end(JSON.stringify({ code: 'OK', data: [{ id: 'event-1', eventType: 'MODEL_STARTED' }] }))
@@ -97,4 +102,12 @@ test('reports and reads task execution events', async () => {
     url: '/api/v1/tasks/task-1/events?limit=25',
     authorization: 'Bearer access-token',
   })
+})
+
+test('requeues a failed task for retry', async () => {
+  const client = new FenghouServerClient({ baseUrl })
+  client.setAccessToken('access-token')
+  const result = await client.retryTask('task-1')
+  assert.equal(result.data.status, 'QUEUED')
+  assert.deepEqual(lastRequest, { url: '/api/v1/tasks/task-1/retry', authorization: 'Bearer access-token' })
 })

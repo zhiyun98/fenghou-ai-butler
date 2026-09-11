@@ -96,6 +96,18 @@ public class TaskController {
         return ApiResponse.ok(getTask(tenant, taskId));
     }
 
+    @PostMapping("/{taskId}/retry")
+    @Transactional
+    ApiResponse<TaskView> retry(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId) {
+        UUID tenant = tenant(jwt), user = UUID.fromString(jwt.getSubject());
+        Integer allowed = jdbc.queryForObject("SELECT COUNT(*) FROM agent_task t JOIN tenant_member m ON m.tenant_id=t.tenant_id AND m.user_id=? AND m.status='ACTIVE' WHERE t.id=? AND t.tenant_id=? AND (t.requested_by=? OR m.role IN ('OWNER','ADMIN'))", Integer.class, user, taskId, tenant, user);
+        if (allowed == null || allowed == 0) throw new ApiException(HttpStatus.FORBIDDEN, "TASK_RETRY_FORBIDDEN", "没有重试该任务的权限");
+        int updated = jdbc.update("UPDATE agent_task SET status='QUEUED',assigned_device_id=assigned_device_id,result_json=NULL,error_code=NULL,started_at=NULL,completed_at=NULL,lease_token_hash=NULL,lease_expires_at=NULL,next_attempt_at=NULL,retry_count=retry_count+1,updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status='FAILED' AND retry_count<max_retries", OffsetDateTime.now(ZoneOffset.UTC), taskId, tenant);
+        if (updated != 1) throw new ApiException(HttpStatus.CONFLICT, "TASK_NOT_RETRYABLE", "任务不是失败状态或已达到最大重试次数");
+        audit(tenant, user, "TASK_RETRY", taskId);
+        return ApiResponse.ok(getTask(tenant, taskId));
+    }
+
     private TaskView getTask(UUID tenant, UUID id) {
         try { return jdbc.queryForObject("SELECT * FROM agent_task WHERE id=? AND tenant_id=?", (rs, row) -> view(rs), id, tenant); }
         catch (EmptyResultDataAccessException missing) { throw new ApiException(HttpStatus.NOT_FOUND, "TASK_NOT_FOUND", "任务不存在"); }

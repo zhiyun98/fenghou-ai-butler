@@ -2329,6 +2329,8 @@ ipcMain.handle('platform:createTask', async (_event, payload) => withPlatformSes
 }))
 ipcMain.handle('platform:cancelTask', async (_event, taskId) =>
   withPlatformSession(() => platformClient.cancelTask(String(taskId || ''))))
+ipcMain.handle('platform:retryTask', async (_event, taskId) =>
+  withPlatformSession(() => platformClient.retryTask(String(taskId || ''))))
 ipcMain.handle('platform:approvals', async (_event, status, limit) => withPlatformSession(() =>
   platformClient.approvals(String(status || 'PENDING'), Math.min(Math.max(Number(limit) || 50, 1), 100))))
 ipcMain.handle('platform:toolCatalog', () => {

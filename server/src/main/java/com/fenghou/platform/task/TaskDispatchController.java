@@ -49,8 +49,8 @@ public class TaskDispatchController {
         requireOwnedDevice(tenant, user, deviceId);
         OffsetDateTime now = now();
         List<UUID> candidates = jdbc.query(
-                "SELECT id FROM agent_task WHERE tenant_id=? AND status='QUEUED' AND (assigned_device_id IS NULL OR assigned_device_id=?) ORDER BY created_at LIMIT 20",
-                (rs, row) -> rs.getObject("id", UUID.class), tenant, deviceId);
+                "SELECT id FROM agent_task WHERE tenant_id=? AND status='QUEUED' AND (next_attempt_at IS NULL OR next_attempt_at<=?) AND (assigned_device_id IS NULL OR assigned_device_id=?) ORDER BY created_at LIMIT 20",
+                (rs, row) -> rs.getObject("id", UUID.class), tenant, now, deviceId);
         for (UUID taskId : candidates) {
             String lease = UUID.randomUUID() + "." + UUID.randomUUID();
             int updated = jdbc.update("UPDATE agent_task SET assigned_device_id=?,status='DISPATCHED',lease_token_hash=?,lease_expires_at=?,updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status='QUEUED'",
