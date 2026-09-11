@@ -227,6 +227,48 @@ paths:
       responses:
         "200":
           description: 发布成功
+  /api/v1/tasks:
+    get:
+      operationId: listTasks
+      summary: 查询当前租户任务
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 任务列表
+    post:
+      operationId: createTask
+      summary: 基于已发布智能体创建幂等任务
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+      responses:
+        "200":
+          description: 创建成功或返回相同幂等任务
+  /api/v1/tasks/{taskId}:
+    get:
+      operationId: getTask
+      summary: 查询任务状态与结果
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 任务详情
+  /api/v1/tasks/{taskId}/cancel:
+    post:
+      operationId: cancelTask
+      summary: 取消尚未开始执行的任务
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 已取消
 components:
   securitySchemes:
     bearerAuth:

@@ -41,6 +41,18 @@ class AgentFlowTest {
         mockMvc.perform(get("/api/v1/agents").header("Authorization", "Bearer " + owner))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1));
 
+        String taskRequest = "{\"agentId\":\"" + id + "\",\"input\":{\"prompt\":\"审阅这份合同\"}}";
+        String taskBody = mockMvc.perform(post("/api/v1/tasks").header("Authorization", "Bearer " + owner)
+                        .header("Idempotency-Key", "agent-flow-task-1").contentType(MediaType.APPLICATION_JSON).content(taskRequest))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("QUEUED"))
+                .andExpect(jsonPath("$.data.agentVersion").value(2)).andReturn().getResponse().getContentAsString();
+        String taskId = json.readTree(taskBody).get("data").get("id").asText();
+        mockMvc.perform(post("/api/v1/tasks").header("Authorization", "Bearer " + owner)
+                        .header("Idempotency-Key", "agent-flow-task-1").contentType(MediaType.APPLICATION_JSON).content(taskRequest))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(taskId));
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/cancel").header("Authorization", "Bearer " + owner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
+
         String outsider = register("agent-outsider");
         mockMvc.perform(get("/api/v1/agents/" + id).header("Authorization", "Bearer " + outsider))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("AGENT_NOT_FOUND"));
