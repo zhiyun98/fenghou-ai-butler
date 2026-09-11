@@ -115,6 +115,11 @@ class FenghouServerClient {
       method: 'POST', headers: { 'x-task-lease': leaseToken },
     })
   }
+  renewTaskLease(taskId, leaseToken) {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/lease/renew`, {
+      method: 'POST', headers: { 'x-task-lease': leaseToken },
+    })
+  }
   completeTask(taskId, leaseToken, result) {
     return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/complete`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-task-lease': leaseToken },

@@ -91,6 +91,20 @@ public class TaskDispatchController {
         return ApiResponse.ok(task);
     }
 
+    @PostMapping("/tasks/{taskId}/lease/renew")
+    @Transactional
+    ApiResponse<ExecutionTask> renewLease(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
+            @RequestHeader("X-Task-Lease") String lease) {
+        UUID tenant = tenant(jwt);
+        OffsetDateTime now = now();
+        int updated = jdbc.update("UPDATE agent_task SET lease_expires_at=?,updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status='RUNNING' AND lease_token_hash=? AND lease_expires_at>?",
+                now.plusMinutes(LEASE_MINUTES), now, taskId, tenant, hash(lease), now);
+        if (updated != 1) throw transitionError();
+        ExecutionTask task = execution(tenant, taskId);
+        audit(tenant, task.deviceId(), "TASK_LEASE_RENEW", taskId);
+        return ApiResponse.ok(task);
+    }
+
     @PostMapping("/tasks/{taskId}/fail")
     @Transactional
     ApiResponse<ExecutionTask> fail(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,

@@ -48,6 +48,12 @@ class TaskDispatchFlowTest {
         mockMvc.perform(post("/api/v1/tasks/" + task + "/start").header("Authorization", "Bearer " + token)
                         .header("X-Task-Lease", lease))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("RUNNING"));
+        mockMvc.perform(post("/api/v1/tasks/" + task + "/lease/renew").header("Authorization", "Bearer " + token)
+                        .header("X-Task-Lease", "wrong"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TASK_LEASE_INVALID"));
+        mockMvc.perform(post("/api/v1/tasks/" + task + "/lease/renew").header("Authorization", "Bearer " + token)
+                        .header("X-Task-Lease", lease))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("RUNNING"));
         mockMvc.perform(post("/api/v1/tasks/" + task + "/complete").header("Authorization", "Bearer " + token)
                         .header("X-Task-Lease", lease).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"result\":{\"answer\":\"done\"}}"))

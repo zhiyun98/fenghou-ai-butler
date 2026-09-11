@@ -44,6 +44,7 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
   const [deviceId, setDeviceId] = useState('')
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
+  const [executing, setExecuting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -81,14 +82,14 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
   }
 
   const executeNext = async () => {
-    if (!api || busy) return
-    setBusy(true); setError(''); setNotice('')
+    if (!api || executing) return
+    setExecuting(true); setError(''); setNotice('任务执行中；如出现高风险动作，请在下方审批。')
     try {
       const result = await api.platformExecuteNextTask() as { claimed?: boolean; task?: Task }
       setNotice(result.claimed ? '任务执行完成，结果已回传服务端。' : '当前没有分配给本机的待执行任务。')
       await reload()
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); await reload().catch(() => {}) }
-    finally { setBusy(false) }
+    finally { setExecuting(false) }
   }
 
   const cancel = async (task: Task) => {
@@ -122,11 +123,11 @@ export function TaskCenterPanel({ onClose }: { onClose: () => void }) {
         <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="输入要交给智能体执行的任务…" maxLength={8000} />
         <div className="platform-actions">
           <button className="send-btn sm" disabled={busy || !agentId || !deviceId || !prompt.trim()} onClick={() => void create()}>创建任务</button>
-          <button className="ghost-btn sm" disabled={busy} onClick={() => void executeNext()}>{busy ? '处理中…' : '领取并执行下一项'}</button>
+          <button className="ghost-btn sm" disabled={executing} onClick={() => void executeNext()}>{executing ? '执行中，等待结果…' : '领取并执行下一项'}</button>
           <button className="ghost-btn sm" disabled={busy} onClick={() => void reload()}>刷新</button>
         </div>
       </div>
-      <p className="task-safety">当前云端任务只允许模型推理，不会自动读取文件、写入磁盘或执行命令。</p>
+      <p className="task-safety">任务只能使用智能体已授权的工具；读取类工具可直接执行，写入等高风险动作必须在下方逐次审批，当前不开放命令执行。</p>
       {notice && <div className="test-result ok">{notice}</div>}
       {error && <div className="test-result err">{error}</div>}
       <h3>待审批动作 <small>（{approvals.length}）</small></h3>

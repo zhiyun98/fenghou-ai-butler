@@ -21,6 +21,11 @@ before(async () => {
       response.end(JSON.stringify({ code: 'OK', data: { claimed: false } }))
       return
     }
+    if (request.url === '/api/v1/tasks/task-1/lease/renew' && request.method === 'POST') {
+      lastRequest = { url: request.url, lease: request.headers['x-task-lease'] }
+      response.end(JSON.stringify({ code: 'OK', data: { status: 'RUNNING' } }))
+      return
+    }
     response.statusCode = 404
     response.end(JSON.stringify({ message: 'not found' }))
   })
@@ -56,5 +61,16 @@ test('claims a task using the authenticated device route', async () => {
   assert.deepEqual(lastRequest, {
     url: '/api/v1/devices/device-1/tasks/claim',
     authorization: 'Bearer access-token',
+  })
+})
+
+test('renews a running task lease with the lease token', async () => {
+  const client = new FenghouServerClient({ baseUrl })
+  client.setAccessToken('access-token')
+  const result = await client.renewTaskLease('task-1', 'lease-token')
+  assert.equal(result.data.status, 'RUNNING')
+  assert.deepEqual(lastRequest, {
+    url: '/api/v1/tasks/task-1/lease/renew',
+    lease: 'lease-token',
   })
 })
