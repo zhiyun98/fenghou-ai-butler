@@ -269,7 +269,89 @@ paths:
       responses:
         "200":
           description: 已取消
+  /api/v1/devices/{deviceId}/tasks/claim:
+    post:
+      operationId: claimTask
+      summary: 设备原子领取一个待执行任务并获得短期租约
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 返回领取结果；队列为空时 claimed 为 false
+        "404":
+          description: 设备不存在或不属于当前用户
+  /api/v1/tasks/{taskId}/start:
+    post:
+      operationId: startTask
+      summary: 使用有效租约将已派发任务切换为执行中
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+        - $ref: "#/components/parameters/TaskLease"
+      responses:
+        "200": { description: 任务已开始 }
+        "409": { description: 状态或租约无效 }
+  /api/v1/tasks/{taskId}/complete:
+    post:
+      operationId: completeTask
+      summary: 回传执行结果并完成任务
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+        - $ref: "#/components/parameters/TaskLease"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [result]
+              properties:
+                result: {}
+      responses:
+        "200": { description: 任务已完成 }
+        "409": { description: 状态或租约无效 }
+  /api/v1/tasks/{taskId}/fail:
+    post:
+      operationId: failTask
+      summary: 回传执行错误并结束任务
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+        - $ref: "#/components/parameters/TaskLease"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [errorCode]
+              properties:
+                errorCode: { type: string, maxLength: 80 }
+                result: {}
+      responses:
+        "200": { description: 任务已标记失败 }
+        "409": { description: 状态或租约无效 }
 components:
+  parameters:
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TaskLease:
+      name: X-Task-Lease
+      in: header
+      required: true
+      schema: { type: string }
   securitySchemes:
     bearerAuth:
       type: http

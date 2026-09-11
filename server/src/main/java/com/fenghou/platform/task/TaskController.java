@@ -57,8 +57,8 @@ public class TaskController {
         }
         UUID id = UUID.randomUUID(), user = UUID.fromString(jwt.getSubject());
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        jdbc.update("INSERT INTO agent_task(id,tenant_id,agent_id,agent_version,requested_by,assigned_device_id,status,input_json,idempotency_key,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                id, tenant, request.agentId(), agentVersion, user, request.deviceId(), "QUEUED", encode(request.input()), idempotencyKey, now);
+        jdbc.update("INSERT INTO agent_task(id,tenant_id,agent_id,agent_version,requested_by,assigned_device_id,status,input_json,idempotency_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                id, tenant, request.agentId(), agentVersion, user, request.deviceId(), "QUEUED", encode(request.input()), idempotencyKey, now, now);
         audit(tenant, user, "TASK_CREATE", id);
         return ApiResponse.ok(getTask(tenant, id));
     }
