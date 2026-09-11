@@ -1,0 +1,24 @@
+[Unit]
+Description=Fenghou AI Butler Server
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=fenghou
+Group=fenghou
+WorkingDirectory=/opt/fenghou
+EnvironmentFile=/etc/fenghou/fenghou.env
+ExecStart=/usr/bin/java -XX:MaxRAMPercentage=55 -jar /opt/fenghou/server.jar
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/fenghou
+
+[Install]
+WantedBy=multi-user.target
