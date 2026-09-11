@@ -17,7 +17,7 @@
  *   并把「删除会话」「清空全部」做得足够容易。若将来要加密，必须同时给出
  *   导出/备份能力，否则不要做。
  *
- * 隐私相关：只保存用户输入的提问与模型的回复文本；
+ * 隐私相关：只保存用户输入、模型回复、可折叠思考内容与回答耗时；
  *   检索时注入给模型的资料片段**不会**被写入（那些内容属于资料库，
  *   留在资料库里，不该在会话文件中再复制一份）。
  * ============================================================ */
@@ -48,6 +48,13 @@ function sanitizeMessage(m) {
     time: String(src.time || ''),
   }
   if (src.error) out.error = true
+  if (src.reasoning) {
+    out.reasoning = String(src.reasoning).slice(0, MAX_CONTENT_CHARS)
+  }
+  const durationMs = Number(src.durationMs)
+  if (Number.isFinite(durationMs) && durationMs >= 0) {
+    out.durationMs = Math.min(Math.round(durationMs), 24 * 60 * 60 * 1000)
+  }
   if (Array.isArray(src.sources) && src.sources.length > 0) {
     out.sources = src.sources.slice(0, 12).map((s) => ({
       rel: String(s.rel || ''),

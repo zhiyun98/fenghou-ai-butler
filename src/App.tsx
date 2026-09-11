@@ -13,6 +13,7 @@ import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, groupByDay } from './time'
 import { useTheme } from './theme'
+import { MarkdownMessage, splitDisplayContent } from './MarkdownMessage'
 import {
   IconAlert,
   IconArrowUp,
@@ -109,6 +110,8 @@ interface Msg {
   time: string
   streaming?: boolean
   error?: boolean
+  reasoning?: string
+  durationMs?: number
   /** 本次回答引用了资料库里的哪些片段 */
   sources?: SourceRef[]
   /** 本次回答提出的写入提议（已登记、未落盘，等用户确认） */
@@ -120,6 +123,14 @@ interface Msg {
 interface ChatChunk {
   requestId: string
   delta: string
+  kind?: 'content' | 'reasoning'
+}
+
+interface RequestMeta {
+  messageId: string
+  conversationId: string
+  startedAt: number
+  sources: SourceRef[]
 }
 
 interface FileEntry {
@@ -403,6 +414,8 @@ interface FenghouApi {
     cb: (d: {
       requestId: string
       text: string
+      reasoning?: string
+      durationMs?: number
       proposals: { id: string; rel: string; bytes: number; overwrite: boolean }[]
       errors: string[]
     }) => void,
@@ -503,6 +516,14 @@ const AGENTS: Agent[] = [
 
 const now = () =>
   new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+const formatDuration = (durationMs: number) => {
+  if (durationMs < 1000) return `${Math.max(0, Math.round(durationMs))} 毫秒`
+  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(durationMs < 10_000 ? 1 : 0)} 秒`
+  const minutes = Math.floor(durationMs / 60_000)
+  const seconds = Math.round((durationMs % 60_000) / 1000)
+  return `${minutes} 分 ${seconds} 秒`
+}
 
 /* ---------------- 新建聊天页：能力卡片 ---------------- */
 /* 「chat」是文字对话，永远可用；其余四种对应设置里的多模态能力。
@@ -691,6 +712,8 @@ export default function App() {
   const convIdRef = useRef<string | null>(null)
   /** 本轮引用的资料，用于在 chat:final 时一并落盘 */
   const lastSourcesRef = useRef<SourceRef[]>([])
+  const requestStartedAtRef = useRef(0)
+  const requestMetaRef = useRef(new Map<string, RequestMeta>())
   const inElectron = typeof window.fenghou === 'object' && window.fenghou !== null
 
   /* ---------------- 初始化 ---------------- */
@@ -762,12 +785,12 @@ export default function App() {
     const api = window.fenghou
     if (!api) return
     return api.onChatSources(({ requestId, sources }) => {
-      if (requestId !== reqRef.current) return
-      lastSourcesRef.current = sources
+      const meta = requestMetaRef.current.get(requestId)
+      if (!meta) return
+      meta.sources = sources
+      if (requestId === reqRef.current) lastSourcesRef.current = sources
       setMsgs((prev) => {
-        const last = prev[prev.length - 1]
-        if (!last || last.role !== 'assistant') return prev
-        return [...prev.slice(0, -1), { ...last, sources }]
+        return prev.map((m) => (m.id === meta.messageId ? { ...m, sources } : m))
       })
     })
   }, [])
@@ -776,10 +799,12 @@ export default function App() {
   useEffect(() => {
     const api = window.fenghou
     if (!api) return
-    return api.onChatFinal(({ text, proposals, errors }) => {
+    return api.onChatFinal(({ requestId, text, reasoning, durationMs, proposals, errors }) => {
+      const meta = requestMetaRef.current.get(requestId)
+      if (!meta) return
       // 按消息 id 定位，不假设「最后一条就是它」：
       // chat:final 与 sendChat 的 Promise 结算存在竞态，期间用户可能已发了下一条。
-      const targetId = aiMsgIdRef.current
+      const targetId = meta.messageId
       if (!targetId) return
 
       // 只有仍停留在该会话时才更新界面；无论是否停留，都要落盘到正确的会话
@@ -789,7 +814,10 @@ export default function App() {
             ? {
                 ...m,
                 content: text,
-                sources: lastSourcesRef.current.length ? lastSourcesRef.current : m.sources,
+                reasoning: reasoning || m.reasoning,
+                durationMs,
+                streaming: false,
+                sources: meta.sources.length ? meta.sources : m.sources,
                 proposalIds: proposals.map((p) => p.id),
                 writeErrors: errors.length ? errors : undefined,
               }
@@ -797,7 +825,7 @@ export default function App() {
         ),
       )
 
-      const cid = convIdRef.current
+      const cid = meta.conversationId
       if (cid) {
         // 助手消息在「回答结束」时才一次性落盘：
         // 流式过程中每个字都写盘既浪费又会把文件写得七零八落
@@ -811,13 +839,16 @@ export default function App() {
               minute: '2-digit',
               hour12: false,
             }),
-            sources: lastSourcesRef.current,
+            reasoning,
+            durationMs,
+            sources: meta.sources,
           })
           .then((r) => r.list && setConvList(r.list))
           .catch(() => {})
       }
 
       void api.writeStatus().then(setWr).catch(() => {})
+      requestMetaRef.current.delete(requestId)
     })
   }, [])
 
@@ -825,12 +856,17 @@ export default function App() {
   useEffect(() => {
     const api = window.fenghou
     if (!api) return
-    return api.onChatChunk(({ requestId, delta }) => {
-      if (requestId !== reqRef.current) return
+    return api.onChatChunk(({ requestId, delta, kind }) => {
+      const meta = requestMetaRef.current.get(requestId)
+      if (!meta) return
       setMsgs((prev) => {
-        const last = prev[prev.length - 1]
-        if (!last || last.role !== 'assistant' || !last.streaming) return prev
-        return [...prev.slice(0, -1), { ...last, content: last.content + delta }]
+        const targetId = meta.messageId
+        return prev.map((m) => {
+          if (m.id !== targetId || m.role !== 'assistant' || !m.streaming) return m
+          return kind === 'reasoning'
+            ? { ...m, reasoning: (m.reasoning || '') + delta }
+            : { ...m, content: m.content + delta }
+        })
       })
     })
   }, [])
@@ -906,6 +942,13 @@ export default function App() {
     const requestId = 'r' + Date.now()
     reqRef.current = requestId
     aiMsgIdRef.current = aiMsg.id
+    requestStartedAtRef.current = Date.now()
+    requestMetaRef.current.set(requestId, {
+      messageId: aiMsg.id,
+      conversationId: cid,
+      startedAt: requestStartedAtRef.current,
+      sources: [],
+    })
 
     const payload = [
       ...((agentPrompt || settings?.systemPrompt) ? [{ role: 'system', content: agentPrompt || settings!.systemPrompt }] : []),
@@ -924,11 +967,13 @@ export default function App() {
       })
     } catch (e) {
       const msg = cleanErr(e)
+      const meta = requestMetaRef.current.get(requestId)
+      const durationMs = Math.max(0, Date.now() - (meta?.startedAt || requestStartedAtRef.current))
       setNotice(msg)
       setMsgs((prev) =>
         prev.map((m) =>
           m.id === aiMsg.id
-            ? { ...m, streaming: false, error: true, content: '请求失败：' + msg }
+            ? { ...m, streaming: false, error: true, content: '请求失败：' + msg, durationMs }
             : m,
         ),
       )
@@ -941,10 +986,12 @@ export default function App() {
             content: '请求失败：' + msg,
             time: aiMsg.time,
             error: true,
+            durationMs,
           })
           .then((r) => r.list && setConvList(r.list))
           .catch(() => {})
       }
+      requestMetaRef.current.delete(requestId)
     } finally {
       setBusy(false)
       // 刻意不清空 reqRef.current：chat:final 事件与这里的 Promise 结算存在竞态，
@@ -956,6 +1003,15 @@ export default function App() {
 
   const stop = () => {
     if (reqRef.current) window.fenghou?.abortChat(reqRef.current)
+  }
+
+  const jumpToInstruction = (messageId: string) => {
+    const target = document.getElementById(`instruction-${messageId}`)
+    if (!target) return
+    window.history.replaceState(null, '', `#instruction-${messageId}`)
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    target.classList.remove('anchor-flash')
+    requestAnimationFrame(() => target.classList.add('anchor-flash'))
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2033,16 +2089,32 @@ export default function App() {
           </div>
         ) : (
           <div className="msg-list" ref={listRef}>
-            {msgs.map((m) => (
-              <div key={m.id} className={`msg ${m.role}`}>
-                <div className="avatar">{m.role === 'user' ? '我' : agent.badge}</div>
+            {msgs.map((m, index) => {
+              const display = m.role === 'assistant'
+                ? splitDisplayContent(m.content, m.reasoning)
+                : { content: m.content, reasoning: '' }
+              const instruction = m.role === 'assistant'
+                ? msgs.slice(0, index).reverse().find((item) => item.role === 'user')
+                : m
+              return (
+              <div
+                key={m.id}
+                id={m.role === 'user' ? `instruction-${m.id}` : undefined}
+                className={`msg ${m.role}`}
+              >
                 <div className="bubble-wrap">
+                  {m.role === 'assistant' && display.reasoning && (
+                    <details className="reasoning-block">
+                      <summary>思考过程</summary>
+                      <MarkdownMessage content={display.reasoning} />
+                    </details>
+                  )}
                   <div className={`bubble ${m.error ? 'bubble-error' : ''}`}>
-                    {m.content
-                      ? m.content.split('\n').map((line, i) => <p key={i}>{line}</p>)
-                      : m.streaming
-                        ? null
-                        : null}
+                    {display.content && (
+                      m.role === 'assistant'
+                        ? <MarkdownMessage content={display.content} />
+                        : <span className="user-content">{display.content}</span>
+                    )}
                     {m.streaming && <span className="caret" />}
                   </div>
                   {m.sources && m.sources.length > 0 && (
@@ -2102,10 +2174,27 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="msg-time">{m.time}</div>
+                  <div className="msg-meta">
+                    <span>{m.time}</span>
+                    {m.role === 'assistant' && typeof m.durationMs === 'number' && (
+                      <span>用时 {formatDuration(m.durationMs)}</span>
+                    )}
+                    {instruction && (
+                      <button
+                        className="instruction-anchor"
+                        type="button"
+                        title={m.role === 'user' ? '定位到这条指令' : '返回对应指令'}
+                        aria-label={m.role === 'user' ? '定位到这条指令' : '返回对应指令'}
+                        onClick={() => jumpToInstruction(instruction.id)}
+                      >
+                        {m.role === 'user' ? '#' : '↑ 指令'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
 

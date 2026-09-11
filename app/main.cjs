@@ -40,6 +40,7 @@ const { RemotePipeline, createLocalChannel, generateToken } = require('./channel
 const { ControlledWriter } = require('./writer.cjs')
 const { ToolRegistry, actionFingerprint } = require('./tool-registry.cjs')
 const { ConversationStore } = require('./conversations.cjs')
+const { splitChatContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL } = require('./server-client.cjs')
 
@@ -603,7 +604,7 @@ function buildRetrievalMessage(sources) {
  *   2. 远端通道（管线 → 累积完整结果后异步推送，因为企微要求 3 分钟内回复）
  * 此前这段逻辑内嵌在 streamChat 里，导致远端通道无法复用、也无法被测试。
  *
- * @param {{messages: Array, onDelta?: Function, signal?: AbortSignal, tools?: Array, executeTool?: Function, maxToolRounds?: number}} p
+ * @param {{messages: Array, onDelta?: Function, onReasoning?: Function, signal?: AbortSignal, tools?: Array, executeTool?: Function, maxToolRounds?: number}} p
  * @returns {Promise<string>} 完整回复文本
  */
 async function runCompletion(p) {
@@ -653,7 +654,11 @@ async function runCompletion(p) {
         const packet = JSON.parse(chunk)
         const delta = packet.choices && packet.choices[0] && packet.choices[0].delta
         const text = delta && delta.content
+        const reasoning = delta && (delta.reasoning_content || delta.reasoning || delta.thinking)
         if (text) { roundText += text; if (p.onDelta) p.onDelta(text) }
+        if (typeof reasoning === 'string' && reasoning) {
+          if (p.onReasoning) p.onReasoning(reasoning)
+        }
         for (const part of (delta && delta.tool_calls) || []) {
           const index = Number(part.index) || 0
           const current = calls.get(index) || { id: '', name: '', arguments: '' }
@@ -739,9 +744,11 @@ async function streamChat(event, payload) {
   const controller = new AbortController()
   activeChats.set(requestId, controller)
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const startedAt = Date.now()
 
   try {
     let full = ''
+    let reasoning = ''
     await runCompletion({
       messages,
       signal: controller.signal,
@@ -751,7 +758,15 @@ async function streamChat(event, payload) {
           event.sender.send('chat:chunk', { requestId, delta: text })
         }
       },
+      onReasoning: (text) => {
+        reasoning += text
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('chat:chunk', { requestId, delta: text, kind: 'reasoning' })
+        }
+      },
     })
+
+    const separated = splitChatContent(full, reasoning)
 
     /* ---------------- 写入提议 ----------------
      * 只在写入能力开启时才解析。返回的 clean 正文已经把提议块去掉，
@@ -761,13 +776,15 @@ async function streamChat(event, payload) {
      * 远端通道（手机来的指令）刻意不解析提议 —— 确认动作必须在电脑前完成。
      * ------------------------------------------ */
     const parsed = writer.enabled
-      ? writer.propose(full, 'model')
-      : { clean: full, accepted: [], errors: [] }
+      ? writer.propose(separated.content, 'model')
+      : { clean: separated.content, accepted: [], errors: [] }
 
     if (!event.sender.isDestroyed()) {
       event.sender.send('chat:final', {
         requestId,
         text: parsed.clean,
+        reasoning: separated.reasoning,
+        durationMs: Date.now() - startedAt,
         proposals: parsed.accepted.map((p) => ({
           id: p.id,
           rel: p.rel,
