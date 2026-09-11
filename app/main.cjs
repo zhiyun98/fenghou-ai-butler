@@ -929,6 +929,49 @@ function getTaskToolRegistry() {
     return { path: rel, size: stat.size, content: content.toString('utf8') }
   })
   registry.register({
+    name: 'workspace.search', risk: 'READ', description: '在用户已授权目录中按文件名或文本内容搜索非敏感文件',
+    inputSchema: {
+      type: 'object', required: ['query'], additionalProperties: false,
+      properties: { query: { type: 'string', minLength: 1, maxLength: 120 }, path: { type: 'string' }, content: { type: 'boolean' } },
+    },
+  }, async (args) => {
+    const query = String(args.query || '').trim().toLowerCase()
+    if (!query) throw new Error('搜索关键词不能为空')
+    const startRel = String(args.path || '.').trim() || '.'
+    const start = resolveInWorkspace(startRel)
+    const includeContent = args.content === true
+    const results = []
+    const queue = [{ abs: start, rel: startRel, depth: 0 }]
+    while (queue.length && results.length < 100) {
+      const current = queue.shift()
+      let entries
+      try { entries = await fs.promises.readdir(current.abs, { withFileTypes: true }) } catch { continue }
+      for (const entry of entries) {
+        if (results.length >= 100) break
+        const rel = path.join(current.rel, entry.name).replace(/\\/g, '/')
+        const abs = path.join(current.abs, entry.name)
+        if (entry.isDirectory()) {
+          if (current.depth < 4 && !isSensitive(abs)) queue.push({ abs, rel, depth: current.depth + 1 })
+          continue
+        }
+        if (!entry.isFile() || isSensitive(abs) || entry.name.startsWith('.')) continue
+        const nameHit = entry.name.toLowerCase().includes(query)
+        let contentHit = false
+        if (includeContent && !nameHit) {
+          try {
+            const stat = await fs.promises.stat(abs)
+            if (stat.size <= 256 * 1024) {
+              const data = await fs.promises.readFile(abs)
+              if (!data.includes(0)) contentHit = data.toString('utf8').toLowerCase().includes(query)
+            }
+          } catch { /* 文件可能在搜索期间消失 */ }
+        }
+        if (nameHit || contentHit) results.push({ path: rel, match: contentHit ? 'content' : 'name' })
+      }
+    }
+    return { query, path: startRel, items: results, truncated: queue.length > 0 }
+  })
+  registry.register({
     name: 'knowledge.search', risk: 'READ', description: '检索当前已建立的本地资料库索引',
     inputSchema: { type: 'object', required: ['query'], properties: { query: { type: 'string' } }, additionalProperties: false },
   }, async (args) => {
