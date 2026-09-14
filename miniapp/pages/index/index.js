@@ -1,12 +1,13 @@
 const { request } = require('../../api')
 Page({
-  data: { baseUrl: '', token: '', text: '', reply: '', busy: false, error: '', messages: [] },
+  data: { baseUrl: '', token: '', text: '', reply: '', busy: false, error: '', messages: [], statusText: '未配置连接', statusClass: 'offline' },
   onLoad() {
     let userId = wx.getStorageSync('fenghou_user_id')
     if (!userId) { userId = `miniapp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; wx.setStorageSync('fenghou_user_id', userId) }
     const messages = wx.getStorageSync('fenghou_messages') || []
     const savedTitle = wx.getStorageSync('fenghou_session_title') || ''
-    this.setData({ baseUrl: wx.getStorageSync('fenghou_base_url') || '', token: wx.getStorageSync('fenghou_token') || '', messages, sessions: messages.length ? [{ id: 'main', title: savedTitle || messages.find(m => m.role === 'user')?.content?.slice(0, 18) || '当前会话', preview: messages[messages.length - 1]?.content || '', time: '刚刚' }] : [], userId })
+    const baseUrl = wx.getStorageSync('fenghou_base_url') || ''; const token = wx.getStorageSync('fenghou_token') || ''
+    this.setData({ baseUrl, token, statusText: baseUrl && token ? '已配置桌面端' : '未配置连接', statusClass: baseUrl && token ? 'configured' : 'offline', messages, sessions: messages.length ? [{ id: 'main', title: savedTitle || messages.find(m => m.role === 'user')?.content?.slice(0, 18) || '当前会话', preview: messages[messages.length - 1]?.content || '', time: '刚刚' }] : [], userId })
   },
   save(e) {
     const { baseUrl, token } = e.detail.value
