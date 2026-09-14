@@ -1,0 +1,1 @@
+Page({data:{step:'login',pairCode:'',busy:false},authorize(){this.setData({busy:true});setTimeout(()=>this.setData({busy:false,step:'bind'}),500)},input(e){this.setData({pairCode:e.detail.value})},bindDesktop(){if(!this.data.pairCode.trim())return;this.setData({busy:true});setTimeout(()=>{this.setData({busy:false});wx.switchTab({url:'/pages/index/index'})},500)}})
