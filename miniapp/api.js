@@ -27,6 +27,7 @@ const login = (serverUrl, code) => platformRequest(serverUrl, '', '/api/v1/minia
 const bindDevice = (serverUrl, accessToken, clientDeviceId, name) =>
   platformRequest(serverUrl, accessToken, '/api/v1/miniapp/devices', 'POST', { clientDeviceId, name })
 const listDevices = (serverUrl, accessToken) => platformRequest(serverUrl, accessToken, '/api/v1/devices')
+const listAgents = (serverUrl, accessToken) => platformRequest(serverUrl, accessToken, '/api/v1/agents')
 const unbindDevice = (serverUrl, accessToken, deviceId) =>
   platformRequest(serverUrl, accessToken, `/api/v1/miniapp/devices/${encodeURIComponent(deviceId)}`, 'DELETE')
 const createTask = (serverUrl, accessToken, payload, idempotencyKey) => new Promise((resolve, reject) => {
@@ -54,4 +55,4 @@ const waitTask = async (serverUrl, accessToken, taskId, onUpdate, options = {}) 
   throw new Error('任务处理超时')
 }
 
-module.exports = { request, login, bindDevice, listDevices, unbindDevice, createTask, getTask, getTaskEvents, cancelTask, waitTask }
+module.exports = { request, login, bindDevice, listDevices, listAgents, unbindDevice, createTask, getTask, getTaskEvents, cancelTask, waitTask }
