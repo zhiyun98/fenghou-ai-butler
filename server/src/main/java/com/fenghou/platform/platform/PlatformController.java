@@ -17,6 +17,15 @@ public class PlatformController {
         this.version = version;
     }
 
+    @GetMapping("/")
+    ApiResponse<Map<String, Object>> root() {
+        return ApiResponse.ok(Map.of(
+                "service", "fenghou-server",
+                "status", "UP",
+                "version", version,
+                "health", "/api/v1/platform/health"));
+    }
+
     @GetMapping("/health")
     ApiResponse<Map<String, Object>> health() {
         return ApiResponse.ok(Map.of(
