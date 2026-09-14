@@ -5,7 +5,8 @@ Page({
     let userId = wx.getStorageSync('fenghou_user_id')
     if (!userId) { userId = `miniapp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; wx.setStorageSync('fenghou_user_id', userId) }
     const messages = wx.getStorageSync('fenghou_messages') || []
-    this.setData({ baseUrl: wx.getStorageSync('fenghou_base_url') || '', token: wx.getStorageSync('fenghou_token') || '', messages, sessions: messages.length ? [{ id: 'main', title: messages.find(m => m.role === 'user')?.content?.slice(0, 18) || '当前会话', preview: messages[messages.length - 1]?.content || '', time: '刚刚' }] : [], userId })
+    const savedTitle = wx.getStorageSync('fenghou_session_title') || ''
+    this.setData({ baseUrl: wx.getStorageSync('fenghou_base_url') || '', token: wx.getStorageSync('fenghou_token') || '', messages, sessions: messages.length ? [{ id: 'main', title: savedTitle || messages.find(m => m.role === 'user')?.content?.slice(0, 18) || '当前会话', preview: messages[messages.length - 1]?.content || '', time: '刚刚' }] : [], userId })
   },
   save(e) {
     const { baseUrl, token } = e.detail.value
@@ -19,7 +20,7 @@ Page({
     this.setData({ busy: true, reply: '', error: '' })
     try {
       const prompt = text.trim(); const r = await request(baseUrl, token, prompt, this.data.userId)
-      if (r.ok) { const messages = [...this.data.messages, { role: 'user', content: prompt }, { role: 'assistant', content: r.reply || '已完成' }]; wx.setStorageSync('fenghou_messages', messages); this.setData({ reply: r.reply || '已完成', messages, sessions: [{ id: 'main', title: this.data.sessions?.[0]?.title || prompt.slice(0, 18), preview: r.reply || '已完成', time: '刚刚' }], text: '' }) }
+      if (r.ok) { const messages = [...this.data.messages, { role: 'user', content: prompt }, { role: 'assistant', content: r.reply || '已完成' }]; const title = this.data.sessions?.[0]?.title || prompt.slice(0, 18); wx.setStorageSync('fenghou_messages', messages); wx.setStorageSync('fenghou_session_title', title); this.setData({ reply: r.reply || '已完成', messages, sessions: [{ id: 'main', title, preview: r.reply || '已完成', time: '刚刚' }], text: '' }) }
       else this.setData({ error: r.reason || '执行失败' })
     }
     catch (e) { this.setData({ error: e.errMsg || '连接失败' }) }
