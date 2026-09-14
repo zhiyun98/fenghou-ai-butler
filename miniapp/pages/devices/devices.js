@@ -1,0 +1,1 @@
+Page({data:{baseUrl:'',online:false},onShow(){const baseUrl=wx.getStorageSync('fenghou_base_url')||'';const token=wx.getStorageSync('fenghou_token')||'';this.setData({baseUrl,online:Boolean(baseUrl&&token)})},unbind(){wx.showModal({title:'解绑设备',content:'解绑后手机将不能向此桌面端发送指令，历史会话不会删除。',success:r=>{if(r.confirm){wx.removeStorageSync('fenghou_token');this.setData({online:false})}}})}})

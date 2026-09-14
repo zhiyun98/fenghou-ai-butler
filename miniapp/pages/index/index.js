@@ -26,3 +26,4 @@ Page({
   },
   clearMessages() { wx.removeStorageSync('fenghou_messages'); this.setData({ messages: [], reply: '', error: '' }) },
 })
+  newChat() { wx.navigateTo({ url: '/pages/chat/chat' }) },
