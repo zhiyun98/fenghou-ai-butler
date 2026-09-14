@@ -702,6 +702,7 @@ export default function App() {
 
   // 远控通道
   const [channelOpen, setChannelOpen] = useState(false)
+  const [miniappOpen, setMiniappOpen] = useState(false)
   const [platformOpen, setPlatformOpen] = useState(false)
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
@@ -2016,6 +2017,7 @@ export default function App() {
           onThemeChange={setThemeMode}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenChannel={() => setChannelOpen(true)}
+          onOpenMiniapp={() => setMiniappOpen(true)}
           onOpenPlatform={() => setPlatformOpen(true)}
           onOpenTasks={() => setTaskCenterOpen(true)}
           onLogout={() => void doLogout()}
@@ -2376,6 +2378,7 @@ export default function App() {
       {channelOpen && chStatus && (
         <ChannelPanel status={chStatus} onStatus={setChStatus} onClose={() => setChannelOpen(false)} />
       )}
+      {miniappOpen && chStatus && <div className="overlay" onClick={() => setMiniappOpen(false)}><div className="panel" onClick={(e) => e.stopPropagation()}><div className="panel-head"><h2>智能助手</h2><button className="icon-btn plain" onClick={() => setMiniappOpen(false)}>×</button></div><div className="panel-body"><h3>微信小程序连接</h3>{!chStatus.enabled ? <div className="test-result err">请先开启远控通道</div> : <><p className="field-note">使用微信扫描二维码，在小程序中打开即可绑定当前客户端。</p><div style={{textAlign:'center',padding:16}}><img alt="连接二维码" style={{width:240,height:240}} src={`https://chart.googleapis.com/chart?cht=qr&chs=300x300&chl=${encodeURIComponent(`http://${chStatus.lanIp || '127.0.0.1'}:${chStatus.port}/?token=${chStatus.token}`)}`} /></div><p className="field-note">请勿将二维码分享给他人。</p></>}</div></div></div>}
       {platformOpen && !auth.localOnly && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
       {agentPanelOpen && !auth.localOnly && <AgentPanel onClose={() => setAgentPanelOpen(false)} onChanged={setPlatformAgents} />}
       {taskCenterOpen && !auth.localOnly && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}

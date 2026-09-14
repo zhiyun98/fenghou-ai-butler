@@ -35,6 +35,7 @@ export function UserDock({
   onThemeChange,
   onOpenSettings,
   onOpenChannel,
+  onOpenMiniapp,
   onOpenPlatform,
   onOpenTasks,
   onLogout,
@@ -51,6 +52,7 @@ export function UserDock({
   onThemeChange: (m: ThemeMode) => void
   onOpenSettings: () => void
   onOpenChannel: () => void
+  onOpenMiniapp: () => void
   onOpenPlatform: () => void
   onOpenTasks: () => void
   onLogout: () => void
@@ -152,6 +154,7 @@ export function UserDock({
                 <IconSliders size={16} />
                 设置
               </button>
+              <button className="dock-item" onClick={() => { setOpen(false); onOpenMiniapp() }}><IconSmartphone size={16} />智能助手</button>
               <button
                 className="dock-item"
                 onClick={() => {
