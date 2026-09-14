@@ -10,21 +10,24 @@ const request = (baseUrl, token, text, userId) => new Promise((resolve, reject) 
   })
 })
 
-module.exports = { request }
-
-const platformRequest = (baseUrl, path, token, data, method = 'POST') => new Promise((resolve, reject) => {
-  wx.request({ url: `${baseUrl.replace(/\/$/, '')}${path}`, method, header: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, data, timeout: 15000, success: r => resolve(r.data), fail: reject })
+const platformRequest = (serverUrl, accessToken, path, method = 'GET', data) => new Promise((resolve, reject) => {
+  if (!serverUrl) { reject(new Error('请先配置风候服务端地址')); return }
+  wx.request({
+    url: `${serverUrl.replace(/\/$/, '')}${path}`,
+    method,
+    data,
+    header: { 'content-type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
+    timeout: 15000,
+    success: (res) => resolve(res.data),
+    fail: reject,
+  })
 })
 
-const login = (baseUrl) => new Promise((resolve, reject) => {
-  wx.login({ success: ({ code }) => platformRequest(baseUrl, '/api/v1/miniapp/session', '', { code }).then(resolve).catch(reject), fail: reject })
-})
+const login = (serverUrl, code) => platformRequest(serverUrl, '', '/api/v1/miniapp/session', 'POST', { code })
+const bindDevice = (serverUrl, accessToken, clientDeviceId, name) =>
+  platformRequest(serverUrl, accessToken, '/api/v1/miniapp/devices', 'POST', { clientDeviceId, name })
+const listDevices = (serverUrl, accessToken) => platformRequest(serverUrl, accessToken, '/api/v1/devices')
+const unbindDevice = (serverUrl, accessToken, deviceId) =>
+  platformRequest(serverUrl, accessToken, `/api/v1/miniapp/devices/${encodeURIComponent(deviceId)}`, 'DELETE')
 
-module.exports.platformRequest = platformRequest
-module.exports.login = login
-
-// 微信登录换取风候会话（服务端实现后启用）
-const login = (baseUrl, code) => new Promise((resolve, reject) => {
-  wx.request({ url: `${baseUrl.replace(/\/$/, '')}/api/v1/miniapp/session`, method: 'POST', data: { code }, success: r => resolve(r.data), fail: reject })
-})
-module.exports.login = login
+module.exports = { request, login, bindDevice, listDevices, unbindDevice }
