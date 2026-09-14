@@ -1,0 +1,4 @@
+{
+  "pages": ["pages/index/index"],
+  "window": { "navigationBarTitleText": "风候手机助手", "navigationBarBackgroundColor": "#ffffff" }
+}
