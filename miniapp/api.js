@@ -39,5 +39,19 @@ const createTask = (serverUrl, accessToken, payload, idempotencyKey) => new Prom
 const getTask = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}`)
 const getTaskEvents = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/events`)
 const cancelTask = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, 'POST', {})
+const waitTask = async (serverUrl, accessToken, taskId, onUpdate, options = {}) => {
+  const interval = Math.max(500, options.interval || 1500)
+  const timeout = Math.max(interval, options.timeout || 120000)
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    const task = await getTask(serverUrl, accessToken, taskId)
+    if (task.code !== 'OK') throw new Error(task.message || '任务查询失败')
+    const events = await getTaskEvents(serverUrl, accessToken, taskId)
+    onUpdate && onUpdate(task.data, events.code === 'OK' ? events.data : [])
+    if (['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(task.data.status)) return task.data
+    await new Promise(resolve => setTimeout(resolve, interval))
+  }
+  throw new Error('任务处理超时')
+}
 
-module.exports = { request, login, bindDevice, listDevices, unbindDevice, createTask, getTask, getTaskEvents, cancelTask }
+module.exports = { request, login, bindDevice, listDevices, unbindDevice, createTask, getTask, getTaskEvents, cancelTask, waitTask }
