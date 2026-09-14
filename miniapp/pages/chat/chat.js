@@ -170,6 +170,13 @@ Page({
         }
       } else {
         const result = await api.request(this.data.baseUrl, this.data.token, text, this.data.userId)
+        // 桌面端解绑过、或换过通道令牌：本地凭据已失效。
+        // 因为绑定现在是「一次性」的（重新登录不会再要求绑定），必须在这里主动清掉旧凭据
+        // 并回到登录页，否则用户会卡在「显示已绑定、但指令发不出去」的死状态。
+        if (!result.ok && (result.status === 401 || result.status === 403)) {
+          this.resetBinding(result.reason)
+          return
+        }
         answer = result.ok ? (result.reply || '已完成') : (result.reason || '执行失败')
         failed = !result.ok
       }
@@ -239,6 +246,19 @@ Page({
           this.setData({ messages: [], error: '', steps: [] })
         }
       },
+    })
+  },
+
+  /** 本地绑定已失效：清掉凭据并回到登录页重新绑定。 */
+  resetBinding(reason) {
+    wx.removeStorageSync('fenghou_base_url')
+    wx.removeStorageSync('fenghou_token')
+    wx.removeStorageSync('fenghou_device_id')
+    wx.showModal({
+      title: '需要重新绑定',
+      content: reason || '桌面端已解除绑定，请重新登录并绑定设备。',
+      showCancel: false,
+      success: () => wx.reLaunch({ url: '/pages/login/login' }),
     })
   },
 

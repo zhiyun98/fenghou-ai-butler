@@ -1,6 +1,24 @@
 const api = require('../../api')
 Page({
-  data: { step: 'login', bindMode: 'scan', busy: false, error: '', scanHint: '请使用风候桌面端生成的配对二维码', manualBaseUrl: '', manualCode: '' },
+  data: { step: 'login', bindMode: 'scan', busy: false, error: '', scanHint: '请使用风候桌面端生成的配对二维码', manualBaseUrl: '', manualCode: '', alreadyBound: false },
+
+  /**
+   * 是否已经完成过一次设备绑定。
+   * 判断依据是本地同时存有桌面通道地址与访问令牌 —— 这正是后续 /command 请求所需的凭据，
+   * 有了它就说明「绑定已经完成」，不需要再扫码/输码。
+   */
+  hasBinding() {
+    return Boolean(wx.getStorageSync('fenghou_base_url') && wx.getStorageSync('fenghou_token'))
+  },
+
+  /**
+   * 绑定是一次性动作：进入页面时先记录一次绑定状态，
+   * 之后每次打开只需微信授权登录即可进入，不再要求重新绑定。
+   */
+  onLoad() {
+    this.setData({ alreadyBound: this.hasBinding() })
+  },
+
   authorize() {
     if (this.data.busy) return
     this.setData({ busy: true, error: '' })
@@ -15,6 +33,11 @@ Page({
             wx.setStorageSync('fenghou_server_url', serverUrl)
             wx.setStorageSync('fenghou_access_token', auth.accessToken)
             if (auth.user && auth.user.id) wx.setStorageSync('fenghou_user_id', auth.user.id)
+          }
+          // 绑定是一次性的：已经绑定过就直接进入，不再要求重新扫码/输码。
+          if (this.hasBinding()) {
+            this.setData({ step: 'done', busy: false, alreadyBound: true, scanHint: '设备已绑定，可直接进入会话' })
+            return
           }
           this.setData({ step: 'bind', busy: false })
         } catch (error) { this.setData({ busy: false, error: error.message || '微信登录失败，请稍后重试' }) }

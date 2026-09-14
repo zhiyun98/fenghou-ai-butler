@@ -5,7 +5,8 @@ const request = (baseUrl, token, text, userId) => new Promise((resolve, reject) 
     header: { 'content-type': 'application/json', 'x-fenghou-token': token, 'x-fenghou-user': userId || 'miniapp-user' },
     data: { text },
     timeout: 120000,
-    success: (res) => resolve(res.data),
+    // 保留 HTTP 状态码：调用方需要据此区分「业务失败」与「本地凭据已失效」。
+    success: (res) => resolve({ ...(res.data && typeof res.data === 'object' ? res.data : {}), status: res.statusCode }),
     fail: reject,
   })
 })
