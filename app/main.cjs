@@ -706,6 +706,16 @@ async function streamChat(event, payload) {
   const { requestId, messages } = payload || {}
   if (!requestId || !Array.isArray(messages)) throw new Error('请求参数不完整')
 
+  const processSteps = []
+  const reportStatus = (key, label, status) => {
+    const step = { key, label, status }
+    const index = processSteps.findIndex((item) => item.key === key)
+    if (index >= 0) processSteps[index] = step
+    else processSteps.push(step)
+    if (!event.sender.isDestroyed()) event.sender.send('chat:status', { requestId, step })
+  }
+  reportStatus('received', '已接收指令', 'done')
+
   /* ---------------- 检索增强 ----------------
    * 开启后，先从本机索引里取出最相关的若干片段，只把这些命中内容送进上下文，
    * 而不是整篇文档 —— 既省 token，也让大文件夹真正可用。
@@ -716,6 +726,7 @@ async function streamChat(event, payload) {
    * ------------------------------------------ */
   let sources = []
   if (payload.useRetrieval && kbIndex && kbIndex.chunks.length > 0) {
+    reportStatus('retrieval', '正在检索资料库', 'active')
     const query = pickQueryText(payload.query, messages)
     sources = selectSources(kbIndex, query, RETRIEVAL_MAX_CHARS)
 
@@ -733,6 +744,11 @@ async function streamChat(event, payload) {
         sources: sources.map((s) => ({ rel: s.rel, kind: s.kind, seq: s.seq, score: s.score })),
       })
     }
+    reportStatus(
+      'retrieval',
+      sources.length > 0 ? `资料库检索完成，命中 ${sources.length} 个片段` : '资料库检索完成，未找到相关片段',
+      'done',
+    )
   }
 
   // 写入能力开启时，必须告知模型「可以提议写入」以及确切格式。
@@ -749,16 +765,24 @@ async function streamChat(event, payload) {
   try {
     let full = ''
     let reasoning = ''
+    let streamingStarted = false
+    reportStatus('model', '模型正在分析请求', 'active')
     await runCompletion({
       messages,
       signal: controller.signal,
       onDelta: (text) => {
+        if (!streamingStarted) {
+          streamingStarted = true
+          reportStatus('model', '模型分析完成', 'done')
+          reportStatus('response', '正在生成回复', 'active')
+        }
         full += text
         if (!event.sender.isDestroyed()) {
           event.sender.send('chat:chunk', { requestId, delta: text })
         }
       },
       onReasoning: (text) => {
+        if (!streamingStarted) reportStatus('model', '模型正在分析请求', 'active')
         reasoning += text
         if (!event.sender.isDestroyed()) {
           event.sender.send('chat:chunk', { requestId, delta: text, kind: 'reasoning' })
@@ -767,6 +791,9 @@ async function streamChat(event, payload) {
     })
 
     const separated = splitChatContent(full, reasoning)
+    reportStatus('model', '模型分析完成', 'done')
+    reportStatus('response', '回复生成完成', 'done')
+    reportStatus('completed', '处理完成', 'done')
 
     /* ---------------- 写入提议 ----------------
      * 只在写入能力开启时才解析。返回的 clean 正文已经把提议块去掉，
@@ -785,6 +812,7 @@ async function streamChat(event, payload) {
         text: parsed.clean,
         reasoning: separated.reasoning,
         durationMs: Date.now() - startedAt,
+        processSteps,
         proposals: parsed.accepted.map((p) => ({
           id: p.id,
           rel: p.rel,

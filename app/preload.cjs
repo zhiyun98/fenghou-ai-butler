@@ -127,6 +127,12 @@ const api = {
     ipcRenderer.on('chat:chunk', handler)
     return () => ipcRenderer.removeListener('chat:chunk', handler)
   },
+  /** 订阅回答的真实处理阶段（接收、检索、生成、完成） */
+  onChatStatus: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('chat:status', handler)
+    return () => ipcRenderer.removeListener('chat:status', handler)
+  },
   /** 订阅「本次回答引用了哪些资料」 */
   onChatSources: (cb) => {
     const handler = (_e, data) => cb(data)

@@ -29,10 +29,18 @@ test('persists bounded reasoning and response duration', () => {
     time: '10:00',
     reasoning: '简要思考',
     durationMs: 1234.4,
+    processSteps: [
+      { key: 'received', label: '已接收指令', status: 'done' },
+      { key: 'response', label: '正在生成回复', status: 'active' },
+    ],
     streaming: true,
   })
 
   assert.equal(message.reasoning, '简要思考')
   assert.equal(message.durationMs, 1234)
+  assert.deepEqual(message.processSteps, [
+    { key: 'received', label: '已接收指令', status: 'done' },
+    { key: 'response', label: '正在生成回复', status: 'active' },
+  ])
   assert.equal('streaming' in message, false)
 })

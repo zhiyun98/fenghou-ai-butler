@@ -112,6 +112,7 @@ interface Msg {
   error?: boolean
   reasoning?: string
   durationMs?: number
+  processSteps?: ProcessStep[]
   /** 本次回答引用了资料库里的哪些片段 */
   sources?: SourceRef[]
   /** 本次回答提出的写入提议（已登记、未落盘，等用户确认） */
@@ -126,11 +127,23 @@ interface ChatChunk {
   kind?: 'content' | 'reasoning'
 }
 
+interface ProcessStep {
+  key: string
+  label: string
+  status: 'active' | 'done' | 'error'
+}
+
+interface ChatStatus {
+  requestId: string
+  step: ProcessStep
+}
+
 interface RequestMeta {
   messageId: string
   conversationId: string
   startedAt: number
   sources: SourceRef[]
+  processSteps: ProcessStep[]
 }
 
 interface FileEntry {
@@ -354,6 +367,7 @@ interface FenghouApi {
   }) => Promise<void>
   abortChat: (requestId: string) => void
   onChatChunk: (cb: (d: ChatChunk) => void) => () => void
+  onChatStatus: (cb: (d: ChatStatus) => void) => () => void
   onChatSources: (cb: (d: { requestId: string; sources: SourceRef[] }) => void) => () => void
 
   /* 本地资料（只读） */
@@ -416,6 +430,7 @@ interface FenghouApi {
       text: string
       reasoning?: string
       durationMs?: number
+      processSteps?: ProcessStep[]
       proposals: { id: string; rel: string; bytes: number; overwrite: boolean }[]
       errors: string[]
     }) => void,
@@ -523,6 +538,12 @@ const formatDuration = (durationMs: number) => {
   const minutes = Math.floor(durationMs / 60_000)
   const seconds = Math.round((durationMs % 60_000) / 1000)
   return `${minutes} 分 ${seconds} 秒`
+}
+
+const upsertProcessStep = (steps: ProcessStep[] = [], step: ProcessStep): ProcessStep[] => {
+  const index = steps.findIndex((item) => item.key === step.key)
+  if (index < 0) return [...steps, step]
+  return steps.map((item, itemIndex) => (itemIndex === index ? step : item))
 }
 
 /* ---------------- 新建聊天页：能力卡片 ---------------- */
@@ -796,11 +817,25 @@ export default function App() {
     })
   }, [])
 
+  /* ---------------- 思考与处理阶段 ---------------- */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onChatStatus(({ requestId, step }) => {
+      const meta = requestMetaRef.current.get(requestId)
+      if (!meta) return
+      meta.processSteps = upsertProcessStep(meta.processSteps, step)
+      setMsgs((prev) => prev.map((m) => (
+        m.id === meta.messageId ? { ...m, processSteps: meta.processSteps } : m
+      )))
+    })
+  }, [])
+
   /* ---------------- 回答结束：换成干净正文，并挂上写入提议 ---------------- */
   useEffect(() => {
     const api = window.fenghou
     if (!api) return
-    return api.onChatFinal(({ requestId, text, reasoning, durationMs, proposals, errors }) => {
+    return api.onChatFinal(({ requestId, text, reasoning, durationMs, processSteps, proposals, errors }) => {
       const meta = requestMetaRef.current.get(requestId)
       if (!meta) return
       // 按消息 id 定位，不假设「最后一条就是它」：
@@ -817,6 +852,7 @@ export default function App() {
                 content: text,
                 reasoning: reasoning || m.reasoning,
                 durationMs,
+                processSteps: processSteps?.length ? processSteps : meta.processSteps,
                 streaming: false,
                 sources: meta.sources.length ? meta.sources : m.sources,
                 proposalIds: proposals.map((p) => p.id),
@@ -842,6 +878,7 @@ export default function App() {
             }),
             reasoning,
             durationMs,
+            processSteps: processSteps?.length ? processSteps : meta.processSteps,
             sources: meta.sources,
           })
           .then((r) => r.list && setConvList(r.list))
@@ -914,6 +951,7 @@ export default function App() {
       content: '',
       time: now(),
       streaming: true,
+      processSteps: [{ key: 'queued', label: '等待处理', status: 'active' }],
     }
     const base = msgs.filter((m) => !m.error)
     setMsgs([...base, userMsg, aiMsg])
@@ -952,6 +990,7 @@ export default function App() {
       conversationId: cid,
       startedAt: requestStartedAtRef.current,
       sources: [],
+      processSteps: aiMsg.processSteps || [],
     })
 
     const payload = [
@@ -973,11 +1012,17 @@ export default function App() {
       const msg = cleanErr(e)
       const meta = requestMetaRef.current.get(requestId)
       const durationMs = Math.max(0, Date.now() - (meta?.startedAt || requestStartedAtRef.current))
+      const failedSteps = [
+        ...(meta?.processSteps || aiMsg.processSteps || []).map((step) => (
+          step.status === 'active' ? { ...step, status: 'error' as const } : step
+        )),
+        { key: 'failed', label: '处理未完成', status: 'error' as const },
+      ]
       setNotice(msg)
       setMsgs((prev) =>
         prev.map((m) =>
           m.id === aiMsg.id
-            ? { ...m, streaming: false, error: true, content: '请求失败：' + msg, durationMs }
+            ? { ...m, streaming: false, error: true, content: '请求失败：' + msg, durationMs, processSteps: failedSteps }
             : m,
         ),
       )
@@ -991,6 +1036,7 @@ export default function App() {
             time: aiMsg.time,
             error: true,
             durationMs,
+            processSteps: failedSteps,
           })
           .then((r) => r.list && setConvList(r.list))
           .catch(() => {})
@@ -2126,10 +2172,26 @@ export default function App() {
                 className={`msg ${m.role}`}
               >
                 <div className="bubble-wrap">
-                  {m.role === 'assistant' && display.reasoning && (
+                  {m.role === 'assistant' && (
                     <details className="reasoning-block">
-                      <summary>思考过程</summary>
-                      <MarkdownMessage content={display.reasoning} />
+                      <summary>
+                        <span>{m.streaming ? '思考与处理中' : '思考与处理'}</span>
+                        {m.streaming && <i className="process-pulse" />}
+                      </summary>
+                      <div className="process-steps">
+                        {(m.processSteps?.length ? m.processSteps : [{ key: 'legacy', label: '回复已生成', status: 'done' as const }]).map((step) => (
+                          <div key={step.key} className={`process-step ${step.status}`}>
+                            <span className="process-dot" />
+                            <span>{step.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {display.reasoning && (
+                        <div className="reasoning-summary">
+                          <span>模型提供的思考内容</span>
+                          <MarkdownMessage content={display.reasoning} />
+                        </div>
+                      )}
                     </details>
                   )}
                   <div className={`bubble ${m.error ? 'bubble-error' : ''}`}>

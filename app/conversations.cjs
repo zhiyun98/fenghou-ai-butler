@@ -51,6 +51,15 @@ function sanitizeMessage(m) {
   if (src.reasoning) {
     out.reasoning = String(src.reasoning).slice(0, MAX_CONTENT_CHARS)
   }
+  if (Array.isArray(src.processSteps) && src.processSteps.length > 0) {
+    out.processSteps = src.processSteps.slice(0, 12).map((step) => ({
+      key: String(step && step.key || '').slice(0, 40),
+      label: String(step && step.label || '').slice(0, 160),
+      status: ['active', 'done', 'error'].includes(String(step && step.status))
+        ? String(step.status)
+        : 'done',
+    })).filter((step) => step.key && step.label)
+  }
   const durationMs = Number(src.durationMs)
   if (Number.isFinite(durationMs) && durationMs >= 0) {
     out.durationMs = Math.min(Math.round(durationMs), 24 * 60 * 60 * 1000)
