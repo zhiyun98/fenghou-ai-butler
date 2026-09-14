@@ -2749,7 +2749,9 @@ function consumePairing(code, clientId, userId) {
   if (!clientId || !userId) return { ok: false, reason: '缺少小程序身份信息' }
   miniappBinding = { clientId, userId, boundAt: Date.now() }
   pairingCode = null
-  return { ok: true, boundAt: miniappBinding.boundAt }
+  // 首次配对时将当前通道令牌安全地交给小程序，用于后续 /command 请求。
+  // 令牌只在绑定成功响应中返回，之后仍可在桌面端解绑并重新生成。
+  return { ok: true, boundAt: miniappBinding.boundAt, token: currentToken() }
 }
 
 function unbindMiniapp() {

@@ -32,6 +32,7 @@ Page({
   },
   handleScanResult(rawValue) {
     const parsed = this.parsePairPayload(rawValue)
+    if (parsed.pairCode && parsed.baseUrl) { this.bindDesktopPair(parsed); return }
     if (!parsed.clientDeviceId) { this.setData({ busy: false, error: '二维码无效，请扫描风候桌面端的配对二维码', scanHint: '请使用风候桌面端生成的配对二维码' }); return }
     const serverUrl = wx.getStorageSync('fenghou_server_url') || wx.getStorageSync('fenghou_platform_url') || ''
     const accessToken = wx.getStorageSync('fenghou_access_token') || ''
@@ -46,16 +47,26 @@ Page({
       this.setData({ busy: false, step: 'done', scanHint: '设备绑定成功，可以开始发送指令' })
     }).catch((error) => this.setData({ busy: false, error: error.message || '设备绑定失败，请重试', scanHint: '请确认二维码未过期' }))
   },
+  bindDesktopPair(parsed) {
+    const userId = wx.getStorageSync('fenghou_user_id') || `miniapp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const clientId = wx.getStorageSync('fenghou_client_device_id') || `miniapp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    wx.setStorageSync('fenghou_user_id', userId); wx.setStorageSync('fenghou_client_device_id', clientId)
+    wx.request({ url: `${parsed.baseUrl}/pair`, method: 'POST', header: { 'content-type': 'application/json' }, data: { code: parsed.pairCode, clientId, userId }, timeout: 10000,
+      success: (response) => { const result = response.data || {}; if (response.statusCode < 200 || response.statusCode >= 300 || !result.ok) { this.setData({ busy: false, error: result.reason || '设备绑定失败，请确认二维码未过期', scanHint: '请重新生成二维码后扫码' }); return } if (!result.token) { this.setData({ busy: false, error: '设备已绑定，但未收到访问令牌，请重新生成二维码', scanHint: '请检查桌面端版本并重试' }); return } wx.setStorageSync('fenghou_base_url', parsed.baseUrl); wx.setStorageSync('fenghou_token', result.token); wx.setStorageSync('fenghou_device_id', clientId); this.setData({ busy: false, step: 'done', scanHint: '设备绑定成功，可以开始发送指令' }) },
+      fail: () => this.setData({ busy: false, error: '无法连接桌面端，请确认手机与电脑在同一网络', scanHint: '请检查电脑 IP 和远控通道状态' }),
+    })
+  },
   parsePairPayload(rawValue) {
     const value = String(rawValue || '').trim()
     if (!value) return {}
-    try { const json = JSON.parse(value); return { clientDeviceId: String(json.clientDeviceId || json.deviceId || json.id || ''), name: String(json.name || '') } } catch (e) {}
+    try { const json = JSON.parse(value); return { baseUrl: String(json.baseUrl || json.url || '').replace(/\/$/, ''), pairCode: String(json.pair || json.code || ''), clientDeviceId: String(json.clientDeviceId || json.deviceId || json.id || ''), name: String(json.name || '') } } catch (e) {}
     try {
-      const query = value.split('?')[1] || ''
+      const baseMatch = value.match(/^(https?:\/\/[^/?#]+)/i); const baseUrl = baseMatch ? baseMatch[1].replace(/\/$/, '') : ''; const query = value.split('?')[1] || ''
       const params = query.split('&').reduce((all, part) => { const [key, val] = part.split('='); if (key) all[decodeURIComponent(key)] = decodeURIComponent(val || ''); return all }, {})
+      if (params.pair || params.code) return { baseUrl: params.baseUrl || baseUrl, pairCode: params.pair || params.code, name: params.name || '' }
       if (params.clientDeviceId || params.deviceId || params.id) return { clientDeviceId: params.clientDeviceId || params.deviceId || params.id, name: params.name || '' }
     } catch (ignored) {}
-    return { clientDeviceId: value, name: '我的风候桌面端' }
+    return {}
   },
   finishBinding() { wx.switchTab({ url: '/pages/index/index' }) },
   backToLogin() { this.setData({ step: 'login', error: '', scanHint: '请使用风候桌面端生成的配对二维码' }) },
