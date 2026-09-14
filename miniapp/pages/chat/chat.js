@@ -144,6 +144,9 @@ Page({
     const text = this.data.text.trim()
     if (!text || this.data.busy) return
     const userMessage = { role: 'user', content: text, time: '刚刚' }
+    const sendId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    this._sendId = sendId
+    this._taskId = ''
     const messages = this.decorateMessages(this.data.messages.concat([userMessage]))
     const started = Date.now()
     this.setData({ messages, text: '', busy: true, error: '', steps: ['已发送', '思考与处理'], elapsed: 0, showProcess: false })
@@ -154,8 +157,12 @@ Page({
       if (this.data.serverUrl && this.data.accessToken && this.data.deviceId && this.data.agentId) {
         const created = await api.createTask(this.data.serverUrl, this.data.accessToken, { agentId: this.data.agentId, deviceId: this.data.deviceId, input: { text } }, `miniapp-${Date.now()}-${Math.random().toString(36).slice(2)}`)
         if (created.code !== 'OK') throw new Error(created.message || '任务创建失败')
+        this._taskId = created.data.id
         this.setData({ steps: ['已发送', '排队中'] })
-        const task = await api.waitTask(this.data.serverUrl, this.data.accessToken, created.data.id, (item, events) => this.setData({ steps: events && events.length ? ['已发送', ...events.map((event) => event.summary).slice(-4)] : ['已发送', item.status === 'QUEUED' ? '排队中' : '执行中'] }))
+        const task = await api.waitTask(this.data.serverUrl, this.data.accessToken, this._taskId, (item, events) => {
+          if (this._sendId !== sendId) return
+          this.setData({ steps: events && events.length ? ['已发送', ...events.map((event) => event.summary).slice(-4)] : ['已发送', item.status === 'QUEUED' ? '排队中' : '执行中'] })
+        })
         if (task.status === 'SUCCEEDED') answer = task.result && (task.result.text || task.result.reply) || '已完成'
         else {
           answer = task.status === 'CANCELLED' ? '用户已取消' : (task.errorCode || '执行失败')
@@ -166,11 +173,13 @@ Page({
         answer = result.ok ? (result.reply || '已完成') : (result.reason || '执行失败')
         failed = !result.ok
       }
+      if (this._sendId !== sendId) return
       const elapsed = Date.now() - started
       const next = this.decorateMessages(messages.concat([{ role: 'assistant', content: answer, time: '刚刚', elapsed, error: failed }]))
       this.setData({ messages: next, steps: failed ? ['已发送', '处理失败'] : ['已发送', '已完成'] })
       this.persistMessages(next)
     } catch (e) {
+      if (this._sendId !== sendId) return
       this.setData({ error: '连接失败，请检查桌面端是否在线', steps: ['已发送', '处理失败'] })
     } finally {
       clearInterval(this._timer)
@@ -180,6 +189,11 @@ Page({
 
   stop() {
     clearInterval(this._timer)
+    this._sendId = ''
+    if (this._taskId && this.data.serverUrl && this.data.accessToken) {
+      api.cancelTask(this.data.serverUrl, this.data.accessToken, this._taskId).catch(() => {})
+    }
+    this._taskId = ''
     const messages = this.decorateMessages(this.data.messages.concat([{ role: 'assistant', content: '用户已取消', time: '刚刚' }]))
     this.setData({ busy: false, steps: ['已发送', '用户已取消'], messages })
     this.persistMessages(messages)
