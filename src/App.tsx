@@ -824,6 +824,14 @@ export default function App() {
     })
   }, [])
 
+  /* convIdRef 必须与 convId 恒同步。
+   * 它此前只在 send() 里被赋值，于是「从侧栏点开某个会话」时 ref 仍是旧值（冷启动为 null），
+   * 手机助手回推的 conv:remoteUpdated 会被判成「不是当前会话」而静默丢弃 ——
+   * 表现为：手机发了消息，桌面端侧栏动了、当前会话正文却不刷新。 */
+  useEffect(() => {
+    convIdRef.current = convId
+  }, [convId])
+
   /* 手机助手消息落盘后即时刷新桌面会话；当前正查看该会话时同步正文。 */
   useEffect(() => {
     const api = window.fenghou
