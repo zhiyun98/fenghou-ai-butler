@@ -1,30 +1,234 @@
 const api = require('../../api')
+
 Page({
-  data: { baseUrl:'', token:'', userId:'', serverUrl:'', accessToken:'', deviceId:'', agentId:'', text:'', messages:[], busy:false, error:'', steps:[], elapsed:0, showProcess:false, sessionTitle:'新会话' },
-  async onLoad() { const title=wx.getStorageSync('fenghou_session_title')||'新会话'; this.setData({ sessionTitle:title, baseUrl:wx.getStorageSync('fenghou_base_url')||'', token:wx.getStorageSync('fenghou_token')||'', userId:wx.getStorageSync('fenghou_user_id')||'', serverUrl:wx.getStorageSync('fenghou_server_url')||'', accessToken:wx.getStorageSync('fenghou_access_token')||'', deviceId:wx.getStorageSync('fenghou_device_id')||'', agentId:wx.getStorageSync('fenghou_agent_id')||'', messages:wx.getStorageSync('fenghou_messages')||[] }); if(this.data.serverUrl&&this.data.accessToken){try{const d=await api.listDevices(this.data.serverUrl,this.data.accessToken);const device=(d.data||[]).find(x=>x.status!=='REVOKED');if(device&&!this.data.deviceId){wx.setStorageSync('fenghou_device_id',device.id);this.setData({deviceId:device.id})}const a=await api.listAgents(this.data.serverUrl,this.data.accessToken);const agent=(a.data||[]).find(x=>x.status==='PUBLISHED');if(agent&&!this.data.agentId){wx.setStorageSync('fenghou_agent_id',agent.id);this.setData({agentId:agent.id})}}catch(e){}} },
-  input(e) { this.setData({ text:e.detail.value }) },
-  async send() {
-    const text=this.data.text.trim(); if(!text||this.data.busy)return
-    const messages=this.data.messages.concat([{role:'user',content:text,time:'刚刚'}]); const started=Date.now(); this.setData({messages,text:'',busy:true,error:'',steps:['已发送','思考与处理'],elapsed:0,showProcess:false}); this._timer=setInterval(()=>this.setData({elapsed:Date.now()-started}),1000)
-    try {
-      let answer, failed=false
-      if(this.data.serverUrl&&this.data.accessToken&&this.data.deviceId&&this.data.agentId){
-        const created=await api.createTask(this.data.serverUrl,this.data.accessToken,{agentId:this.data.agentId,deviceId:this.data.deviceId,input:{text}},`miniapp-${Date.now()}-${Math.random().toString(36).slice(2)}`)
-        if(created.code!=='OK')throw new Error(created.message||'任务创建失败')
-        this.setData({steps:['已发送','排队中']})
-        const task=await api.waitTask(this.data.serverUrl,this.data.accessToken,created.data.id,(item,events)=>this.setData({steps:events&&events.length?['已发送',...events.map(e=>e.summary).slice(-4)]:['已发送',item.status==='QUEUED'?'排队中':'执行中']}))
-        if(task.status==='SUCCEEDED')answer=task.result&& (task.result.text||task.result.reply)||'已完成'; else {answer=task.status==='CANCELLED'?'用户已取消':(task.errorCode||'执行失败');failed=task.status==='FAILED'}
-      } else { const r=await api.request(this.data.baseUrl,this.data.token,text,this.data.userId); answer=r.ok?(r.reply||'已完成'):(r.reason||'执行失败'); failed=!r.ok }
-      const next=messages.concat([{role:'assistant',content:answer,time:'刚刚',error:failed}]); this.setData({messages:next,steps:failed?['已发送','处理失败']:['已发送','已完成']}); wx.setStorageSync('fenghou_messages',next)
-    }
-    catch(e){this.setData({error:'连接失败，请检查桌面端是否在线',steps:['已发送','处理失败']})} finally {clearInterval(this._timer); this.setData({busy:false})}
+  data: {
+    baseUrl: '',
+    token: '',
+    userId: '',
+    serverUrl: '',
+    accessToken: '',
+    deviceId: '',
+    agentId: '',
+    text: '',
+    messages: [],
+    busy: false,
+    error: '',
+    steps: [],
+    elapsed: 0,
+    showProcess: false,
+    sessionTitle: '新会话',
   },
-  stop(){clearInterval(this._timer); this.setData({busy:false,steps:['已发送','用户已取消'],messages:this.data.messages.concat([{role:'assistant',content:'用户已取消',time:'刚刚'}])}); wx.setStorageSync('fenghou_messages',this.data.messages)},
-  toggleProcess(){this.setData({showProcess:!this.data.showProcess})},
-  copy(e){wx.setClipboardData({data:e.currentTarget.dataset.content||''})},
-  showSessionMenu(){wx.showActionSheet({itemList:['重命名会话','清空当前会话'],success:res=>{if(res.tapIndex===0)this.renameSession();else if(res.tapIndex===1)this.clearSession()}})},
-  renameSession(){wx.showModal({title:'重命名会话',editable:true,placeholderText:'输入会话名称',content:this.data.sessionTitle,success:res=>{if(res.confirm&&res.content.trim()){const title=res.content.trim();wx.setStorageSync('fenghou_session_title',title);this.setData({sessionTitle:title})}}})},
-  clearSession(){wx.showModal({title:'清空会话',content:'将删除当前聊天记录，是否继续？',success:res=>{if(res.confirm){wx.removeStorageSync('fenghou_messages');this.setData({messages:[],error:'',steps:[]})}}})},
-  onUnload(){clearInterval(this._timer)},
-  onAction(){this.data.busy?this.stop():this.send()},
+
+  async onLoad() {
+    const title = wx.getStorageSync('fenghou_session_title') || '新会话'
+    const savedMessages = wx.getStorageSync('fenghou_messages') || []
+    this.setData({
+      sessionTitle: title,
+      baseUrl: wx.getStorageSync('fenghou_base_url') || '',
+      token: wx.getStorageSync('fenghou_token') || '',
+      userId: wx.getStorageSync('fenghou_user_id') || '',
+      serverUrl: wx.getStorageSync('fenghou_server_url') || '',
+      accessToken: wx.getStorageSync('fenghou_access_token') || '',
+      deviceId: wx.getStorageSync('fenghou_device_id') || '',
+      agentId: wx.getStorageSync('fenghou_agent_id') || '',
+      messages: this.decorateMessages(savedMessages),
+    })
+    if (this.data.serverUrl && this.data.accessToken) {
+      try {
+        const devices = await api.listDevices(this.data.serverUrl, this.data.accessToken)
+        const device = (devices.data || []).find((item) => item.status !== 'REVOKED')
+        if (device && !this.data.deviceId) {
+          wx.setStorageSync('fenghou_device_id', device.id)
+          this.setData({ deviceId: device.id })
+        }
+        const agents = await api.listAgents(this.data.serverUrl, this.data.accessToken)
+        const agent = (agents.data || []).find((item) => item.status === 'PUBLISHED')
+        if (agent && !this.data.agentId) {
+          wx.setStorageSync('fenghou_agent_id', agent.id)
+          this.setData({ agentId: agent.id })
+        }
+      } catch (e) {
+        // 平台配置未就绪时继续允许使用旧的局域网通道。
+      }
+    }
+  },
+
+  input(e) {
+    this.setData({ text: e.detail.value })
+  },
+
+  /**
+   * 将消息转换为页面可展示的块，避免把 Markdown 标记原样显示给用户。
+   * 这是轻量展示解析器，不执行 HTML，也不会改变服务端返回内容。
+   */
+  decorateMessages(messages) {
+    return (messages || []).map((message) => ({
+      ...message,
+      blocks: message.role === 'assistant'
+        ? this.parseMarkdown(message.content)
+        : [{ type: 'text', text: String(message.content || '') }],
+    }))
+  },
+
+  parseMarkdown(content) {
+    const lines = String(content || '').replace(/\r/g, '').split('\n')
+    const blocks = []
+    let codeLines = []
+    let inCode = false
+
+    const flushCode = () => {
+      if (!codeLines.length) return
+      blocks.push({ type: 'code', text: codeLines.join('\n') })
+      codeLines = []
+    }
+
+    lines.forEach((line) => {
+      const fence = line.trim().match(/^```(?:[\w+-]+)?\s*$/)
+      if (fence) {
+        if (inCode) flushCode()
+        inCode = !inCode
+        return
+      }
+      if (inCode) {
+        codeLines.push(line)
+        return
+      }
+      if (!line.trim()) {
+        blocks.push({ type: 'spacer', text: '' })
+        return
+      }
+      const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/)
+      if (heading) {
+        blocks.push({ type: 'heading', level: Math.min(heading[1].length, 4), text: this.cleanInline(heading[2]) })
+        return
+      }
+      const unordered = line.match(/^\s*[-*+]\s+(.+)$/)
+      if (unordered) {
+        blocks.push({ type: 'list', ordered: false, text: this.cleanInline(unordered[1]) })
+        return
+      }
+      const ordered = line.match(/^\s*(\d+)[.)]\s+(.+)$/)
+      if (ordered) {
+        blocks.push({ type: 'list', ordered: true, marker: `${ordered[1]}.`, text: this.cleanInline(ordered[2]) })
+        return
+      }
+      const quote = line.match(/^\s*>\s?(.*)$/)
+      if (quote) {
+        blocks.push({ type: 'quote', text: this.cleanInline(quote[1]) })
+        return
+      }
+      blocks.push({ type: 'text', text: this.cleanInline(line) })
+    })
+
+    if (inCode) flushCode()
+    if (!blocks.length) blocks.push({ type: 'text', text: '' })
+    return blocks
+  },
+
+  cleanInline(value) {
+    return String(value || '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/(^|\s)[*_]([^*_]+)[*_](?=\s|$)/g, '$1$2')
+      .trim()
+  },
+
+  persistMessages(messages) {
+    wx.setStorageSync('fenghou_messages', (messages || []).map(({ blocks, ...message }) => message))
+  },
+
+  async send() {
+    const text = this.data.text.trim()
+    if (!text || this.data.busy) return
+    const userMessage = { role: 'user', content: text, time: '刚刚' }
+    const messages = this.decorateMessages(this.data.messages.concat([userMessage]))
+    const started = Date.now()
+    this.setData({ messages, text: '', busy: true, error: '', steps: ['已发送', '思考与处理'], elapsed: 0, showProcess: false })
+    this._timer = setInterval(() => this.setData({ elapsed: Date.now() - started }), 1000)
+    try {
+      let answer
+      let failed = false
+      if (this.data.serverUrl && this.data.accessToken && this.data.deviceId && this.data.agentId) {
+        const created = await api.createTask(this.data.serverUrl, this.data.accessToken, { agentId: this.data.agentId, deviceId: this.data.deviceId, input: { text } }, `miniapp-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+        if (created.code !== 'OK') throw new Error(created.message || '任务创建失败')
+        this.setData({ steps: ['已发送', '排队中'] })
+        const task = await api.waitTask(this.data.serverUrl, this.data.accessToken, created.data.id, (item, events) => this.setData({ steps: events && events.length ? ['已发送', ...events.map((event) => event.summary).slice(-4)] : ['已发送', item.status === 'QUEUED' ? '排队中' : '执行中'] }))
+        if (task.status === 'SUCCEEDED') answer = task.result && (task.result.text || task.result.reply) || '已完成'
+        else {
+          answer = task.status === 'CANCELLED' ? '用户已取消' : (task.errorCode || '执行失败')
+          failed = task.status === 'FAILED'
+        }
+      } else {
+        const result = await api.request(this.data.baseUrl, this.data.token, text, this.data.userId)
+        answer = result.ok ? (result.reply || '已完成') : (result.reason || '执行失败')
+        failed = !result.ok
+      }
+      const elapsed = Date.now() - started
+      const next = this.decorateMessages(messages.concat([{ role: 'assistant', content: answer, time: '刚刚', elapsed, error: failed }]))
+      this.setData({ messages: next, steps: failed ? ['已发送', '处理失败'] : ['已发送', '已完成'] })
+      this.persistMessages(next)
+    } catch (e) {
+      this.setData({ error: '连接失败，请检查桌面端是否在线', steps: ['已发送', '处理失败'] })
+    } finally {
+      clearInterval(this._timer)
+      this.setData({ busy: false })
+    }
+  },
+
+  stop() {
+    clearInterval(this._timer)
+    const messages = this.decorateMessages(this.data.messages.concat([{ role: 'assistant', content: '用户已取消', time: '刚刚' }]))
+    this.setData({ busy: false, steps: ['已发送', '用户已取消'], messages })
+    this.persistMessages(messages)
+  },
+
+  toggleProcess() { this.setData({ showProcess: !this.data.showProcess }) },
+
+  copy(e) { wx.setClipboardData({ data: e.currentTarget.dataset.content || '' }) },
+
+  showSessionMenu() {
+    wx.showActionSheet({
+      itemList: ['重命名会话', '清空当前会话'],
+      success: (res) => {
+        if (res.tapIndex === 0) this.renameSession()
+        else if (res.tapIndex === 1) this.clearSession()
+      },
+    })
+  },
+
+  renameSession() {
+    wx.showModal({
+      title: '重命名会话',
+      editable: true,
+      placeholderText: '输入会话名称',
+      content: this.data.sessionTitle,
+      success: (res) => {
+        if (res.confirm && res.content.trim()) {
+          const title = res.content.trim()
+          wx.setStorageSync('fenghou_session_title', title)
+          this.setData({ sessionTitle: title })
+        }
+      },
+    })
+  },
+
+  clearSession() {
+    wx.showModal({
+      title: '清空会话',
+      content: '将删除当前聊天记录，是否继续？',
+      success: (res) => {
+        if (res.confirm) {
+          wx.removeStorageSync('fenghou_messages')
+          this.setData({ messages: [], error: '', steps: [] })
+        }
+      },
+    })
+  },
+
+  onUnload() { clearInterval(this._timer) },
+
+  onAction() { this.data.busy ? this.stop() : this.send() },
 })
