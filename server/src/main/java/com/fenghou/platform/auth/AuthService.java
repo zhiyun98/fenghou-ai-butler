@@ -64,6 +64,37 @@ public class AuthService {
         return issue(account.userId(), account.tenantId(), account.username(), account.displayName(), account.role());
     }
 
+    /**
+     * 将微信小程序的 openid 映射为风候平台账户。openid 只保存在服务端，
+     * 不回传给小程序；首次登录自动创建个人空间，后续登录复用同一账户。
+     */
+    @Transactional
+    public AuthResult loginMiniapp(String openId) {
+        String identity = openId == null ? "" : openId.trim();
+        if (identity.isBlank() || identity.length() > 128) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_WECHAT_IDENTITY", "微信身份无效");
+        }
+        try {
+            Account account = jdbc.queryForObject("SELECT u.id,u.username,u.password_hash,u.display_name,m.tenant_id,m.role FROM platform_user u JOIN tenant_member m ON m.user_id=u.id WHERE u.wechat_open_id=? AND u.status='ACTIVE' AND m.status='ACTIVE' ORDER BY m.created_at FETCH FIRST 1 ROW ONLY",
+                    (rs, row) -> account(rs), identity);
+            audit(account.tenantId(), account.userId(), "MINIAPP_LOGIN", "SUCCESS");
+            return issue(account.userId(), account.tenantId(), account.username(), account.displayName(), account.role());
+        } catch (EmptyResultDataAccessException missing) {
+            UUID userId = UUID.randomUUID(), tenantId = UUID.randomUUID();
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            String username = "wx_" + tokens.hash(identity).substring(0, 32);
+            String displayName = "微信用户";
+            jdbc.update("INSERT INTO platform_user(id,username,password_hash,display_name,wechat_open_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                    userId, username, passwords.encode(UUID.randomUUID().toString()), displayName, identity, "ACTIVE", now, now);
+            jdbc.update("INSERT INTO tenant(id,name,status,created_at,updated_at) VALUES (?,?,?,?,?)",
+                    tenantId, displayName + "的空间", "ACTIVE", now, now);
+            jdbc.update("INSERT INTO tenant_member(id,tenant_id,user_id,status,created_at,role) VALUES (?,?,?,?,?,?)",
+                    UUID.randomUUID(), tenantId, userId, "ACTIVE", now, "OWNER");
+            audit(tenantId, userId, "MINIAPP_REGISTER", "SUCCESS");
+            return issue(userId, tenantId, username, displayName, "OWNER");
+        }
+    }
+
     @Transactional
     public AuthResult refresh(String refreshToken) {
         TokenAccount account;

@@ -33,6 +33,10 @@ management:
 
 fenghou:
   version: 0.3.0-alpha
+  miniapp:
+    app-id: ${FENGHOU_MINIAPP_APP_ID:}
+    app-secret: ${FENGHOU_MINIAPP_APP_SECRET:}
+    session-url: ${FENGHOU_MINIAPP_SESSION_URL:https://api.weixin.qq.com/sns/jscode2session}
   security:
     jwt-secret: ${FENGHOU_JWT_SECRET}
     access-token-minutes: ${FENGHOU_ACCESS_TOKEN_MINUTES:15}
