@@ -1,8 +1,8 @@
 const { request } = require('../../api')
 Page({
-  data: { baseUrl: '', token: '', text: '', reply: '', busy: false, error: '' },
+  data: { baseUrl: '', token: '', text: '', reply: '', busy: false, error: '', messages: [] },
   onLoad() {
-    this.setData({ baseUrl: wx.getStorageSync('fenghou_base_url') || '', token: wx.getStorageSync('fenghou_token') || '' })
+    this.setData({ baseUrl: wx.getStorageSync('fenghou_base_url') || '', token: wx.getStorageSync('fenghou_token') || '', messages: wx.getStorageSync('fenghou_messages') || [] })
   },
   save(e) {
     const { baseUrl, token } = e.detail.value
@@ -14,8 +14,13 @@ Page({
     const { baseUrl, token, text } = this.data
     if (!baseUrl || !token || !text.trim() || this.data.busy) return
     this.setData({ busy: true, reply: '', error: '' })
-    try { const r = await request(baseUrl, token, text.trim()); this.setData(r.ok ? { reply: r.reply || '已完成' } : { error: r.reason || '执行失败' }) }
+    try {
+      const prompt = text.trim(); const r = await request(baseUrl, token, prompt)
+      if (r.ok) { const messages = [...this.data.messages, { role: 'user', content: prompt }, { role: 'assistant', content: r.reply || '已完成' }]; wx.setStorageSync('fenghou_messages', messages); this.setData({ reply: r.reply || '已完成', messages, text: '' }) }
+      else this.setData({ error: r.reason || '执行失败' })
+    }
     catch (e) { this.setData({ error: e.errMsg || '连接失败' }) }
     finally { this.setData({ busy: false }) }
   },
+  clearMessages() { wx.removeStorageSync('fenghou_messages'); this.setData({ messages: [], reply: '', error: '' }) },
 })
