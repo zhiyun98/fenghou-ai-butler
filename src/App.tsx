@@ -482,6 +482,7 @@ interface FenghouApi {
     message?: string
     list: ConversationMeta[]
   }>
+  onRemoteConversationUpdated: (cb: (d: { conversationId: string }) => void) => () => void
   updateConversationMessage: (
     id: string,
     messageId: string,
@@ -819,6 +820,20 @@ export default function App() {
       setMsgs((prev) => {
         return prev.map((m) => (m.id === meta.messageId ? { ...m, sources } : m))
       })
+    })
+  }, [])
+
+  /* 手机助手消息落盘后即时刷新桌面会话；当前正查看该会话时同步正文。 */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onRemoteConversationUpdated(async ({ conversationId }) => {
+      const snapshot = await api.listConversations()
+      setConvList(snapshot.list)
+      if (convIdRef.current === conversationId) {
+        const result = await api.getConversation(conversationId)
+        if (result.ok && result.conversation) setMsgs(result.conversation.messages)
+      }
     })
   }, [])
 

@@ -2780,6 +2780,11 @@ function lanAddress() {
 
 /** 远端指令的处理逻辑：与本地对话共用同一套模型调用与检索 */
 async function runRemoteCommand({ text, history }) {
+  let mobileConversation = conversations.list().find((item) => item.agentId === 'mobile-assistant')
+  if (!mobileConversation) mobileConversation = conversations.create({ title: '手机助手', agentId: 'mobile-assistant' })
+  const conversationId = mobileConversation.id
+  conversations.appendMessage(conversationId, { id: 'm' + crypto.randomUUID(), role: 'user', content: text, time: new Date().toISOString() })
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send('conv:remoteUpdated', { conversationId })
   const s = readSettings()
   const messages = []
   if (s.systemPrompt) messages.push({ role: 'system', content: s.systemPrompt })
@@ -2796,8 +2801,14 @@ async function runRemoteCommand({ text, history }) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REMOTE_TIMEOUT_MS)
   try {
-    return await runCompletion({ messages, signal: controller.signal })
+    const reply = await runCompletion({ messages, signal: controller.signal })
+    conversations.appendMessage(conversationId, { id: 'm' + crypto.randomUUID(), role: 'assistant', content: reply, time: new Date().toISOString() })
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('conv:remoteUpdated', { conversationId })
+    return reply
   } catch (err) {
+    const message = err.name === 'AbortError' ? '处理超时（超过 ' + REMOTE_TIMEOUT_MS / 1000 + ' 秒）' : ((err && err.message) || String(err))
+    conversations.appendMessage(conversationId, { id: 'm' + crypto.randomUUID(), role: 'assistant', content: '请求失败：' + message, time: new Date().toISOString(), error: true })
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('conv:remoteUpdated', { conversationId })
     if (err.name === 'AbortError') {
       throw new Error('处理超时（超过 ' + REMOTE_TIMEOUT_MS / 1000 + ' 秒）')
     }

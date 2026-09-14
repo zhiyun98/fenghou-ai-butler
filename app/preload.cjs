@@ -158,6 +158,11 @@ const api = {
   removeConversations: (ids) => ipcRenderer.invoke('conv:removeMany', ids),
   appendConversationMessage: (id, message) =>
     ipcRenderer.invoke('conv:appendMessage', id, message),
+  onRemoteConversationUpdated: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('conv:remoteUpdated', handler)
+    return () => ipcRenderer.removeListener('conv:remoteUpdated', handler)
+  },
   updateConversationMessage: (id, messageId, patch) =>
     ipcRenderer.invoke('conv:updateMessage', id, messageId, patch),
   clearConversations: () => ipcRenderer.invoke('conv:clearAll'),
