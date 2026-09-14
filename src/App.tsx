@@ -1012,6 +1012,7 @@ export default function App() {
       })
     } catch (e) {
       const msg = cleanErr(e)
+      const cancelled = /abort|cancel|取消|请求已中止/i.test(msg)
       const meta = requestMetaRef.current.get(requestId)
       const durationMs = Math.max(0, Date.now() - (meta?.startedAt || requestStartedAtRef.current))
       const failedSteps = [
@@ -1020,11 +1021,12 @@ export default function App() {
         )),
         { key: 'failed', label: '处理未完成', status: 'error' as const },
       ]
-      setNotice(msg)
+      const displayError = cancelled ? '用户已取消' : msg
+      setNotice(displayError)
       setMsgs((prev) =>
         prev.map((m) =>
           m.id === aiMsg.id
-            ? { ...m, streaming: false, error: true, content: '请求失败：' + msg, durationMs, processSteps: failedSteps }
+            ? { ...m, streaming: false, error: !cancelled, content: cancelled ? '用户已取消' : '请求失败：' + msg, durationMs, processSteps: failedSteps }
             : m,
         ),
       )
@@ -1034,9 +1036,9 @@ export default function App() {
           .appendConversationMessage(cid, {
             id: aiMsg.id,
             role: 'assistant',
-            content: '请求失败：' + msg,
+            content: cancelled ? '用户已取消' : '请求失败：' + msg,
             time: aiMsg.time,
-            error: true,
+            error: !cancelled,
             durationMs,
             processSteps: failedSteps,
           })
