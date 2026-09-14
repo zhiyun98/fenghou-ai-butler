@@ -25,5 +25,7 @@ Page({
     finally { this.setData({ busy: false }) }
   },
   clearMessages() { wx.removeStorageSync('fenghou_messages'); this.setData({ messages: [], reply: '', error: '' }) },
-})
   newChat() { wx.navigateTo({ url: '/pages/chat/chat' }) },
+  openSession() { wx.navigateTo({ url: '/pages/chat/chat?id=main' }) },
+  onPullDownRefresh() { this.onLoad(); wx.stopPullDownRefresh() },
+})
