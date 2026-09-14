@@ -31,4 +31,13 @@ function splitChatContent(content, separateReasoning) {
   }
 }
 
-module.exports = { splitChatContent }
+/** Never let a completed assistant message render as an unexplained blank. */
+function ensureVisibleContent(content, reasoning) {
+  const separated = splitChatContent(content, reasoning)
+  return {
+    ...separated,
+    content: separated.content || '本次未生成有效回复，请重新发送或提高模型最大输出长度后重试。',
+  }
+}
+
+module.exports = { splitChatContent, ensureVisibleContent }

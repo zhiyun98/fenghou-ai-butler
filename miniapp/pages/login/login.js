@@ -1,6 +1,6 @@
 const api = require('../../api')
 Page({
-  data: { step: 'login', busy: false, error: '', scanHint: '请使用风候桌面端生成的配对二维码' },
+  data: { step: 'login', bindMode: 'scan', busy: false, error: '', scanHint: '请使用风候桌面端生成的配对二维码', manualBaseUrl: '', manualCode: '' },
   authorize() {
     if (this.data.busy) return
     this.setData({ busy: true, error: '' })
@@ -29,6 +29,20 @@ Page({
       if (error && error.errMsg && error.errMsg.indexOf('cancel') >= 0) this.setData({ busy: false, scanHint: '扫码已取消，请点击按钮重试' })
       else this.setData({ busy: false, error: '扫码失败，请允许使用摄像头并重试', scanHint: '请使用风候桌面端生成的配对二维码' })
     } })
+  },
+  chooseBindMode(e) {
+    this.setData({ bindMode: e.currentTarget.dataset.mode, error: '' })
+  },
+  inputManualUrl(e) { this.setData({ manualBaseUrl: e.detail.value }) },
+  inputManualCode(e) { this.setData({ manualCode: e.detail.value.replace(/\s/g, '') }) },
+  submitManualBind() {
+    if (this.data.busy) return
+    const baseUrl = String(this.data.manualBaseUrl || '').trim().replace(/\/$/, '')
+    const pairCode = String(this.data.manualCode || '').trim()
+    if (!/^https?:\/\/[^\s/]+(?::\d+)?$/i.test(baseUrl)) { this.setData({ error: '请输入完整桌面端地址，例如 http://192.168.0.66:8791' }); return }
+    if (!/^[A-Za-z0-9_-]{8,32}$/.test(pairCode)) { this.setData({ error: '请输入桌面端显示的一次性授权码' }); return }
+    this.setData({ busy: true, error: '', scanHint: '正在验证授权码…' })
+    this.bindDesktopPair({ baseUrl, pairCode })
   },
   handleScanResult(rawValue) {
     const parsed = this.parsePairPayload(rawValue)
@@ -69,5 +83,5 @@ Page({
     return {}
   },
   finishBinding() { wx.switchTab({ url: '/pages/index/index' }) },
-  backToLogin() { this.setData({ step: 'login', error: '', scanHint: '请使用风候桌面端生成的配对二维码' }) },
+  backToLogin() { this.setData({ step: 'login', bindMode: 'scan', error: '', scanHint: '请使用风候桌面端生成的配对二维码' }) },
 })

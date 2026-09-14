@@ -40,7 +40,7 @@ const { RemotePipeline, createLocalChannel, generateToken } = require('./channel
 const { ControlledWriter } = require('./writer.cjs')
 const { ToolRegistry, actionFingerprint } = require('./tool-registry.cjs')
 const { ConversationStore } = require('./conversations.cjs')
-const { splitChatContent } = require('./chat-content.cjs')
+const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL, normalizeBaseUrl } = require('./server-client.cjs')
 
@@ -801,7 +801,7 @@ async function streamChat(event, payload) {
       },
     })
 
-    const separated = splitChatContent(full, reasoning)
+    const separated = ensureVisibleContent(full, reasoning)
     reportStatus('model', '模型分析完成', 'done')
     reportStatus('response', '回复生成完成', 'done')
     reportStatus('completed', '处理完成', 'done')

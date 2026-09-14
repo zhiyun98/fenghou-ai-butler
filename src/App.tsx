@@ -2196,31 +2196,16 @@ export default function App() {
               >
                 <div className="bubble-wrap">
                   {m.role === 'assistant' && (
-                    <details className="reasoning-block">
-                      <summary>
-                        <span>{m.streaming ? '思考与处理中' : '思考与处理'}</span>
-                        {m.streaming && <i className="process-pulse" />}
-                      </summary>
-                      <div className="process-steps">
-                        {(m.processSteps?.length ? m.processSteps : [{ key: 'legacy', label: '回复已生成', status: 'done' as const }]).map((step) => (
-                          <div key={step.key} className={`process-step ${step.status}`}>
-                            <span className="process-dot" />
-                            <span>{step.label}</span>
-                          </div>
-                        ))}
-                      </div>
-                      {display.reasoning && (
-                        <div className="reasoning-summary">
-                          <span>模型提供的思考内容</span>
-                          <MarkdownMessage content={display.reasoning} />
-                        </div>
-                      )}
-                    </details>
+                    <div className="reasoning-block compact-reasoning" aria-label="思考与处理状态">
+                      <span>{m.streaming ? '思考与处理' : '处理完成'}</span>
+                      <span className="reasoning-current">{m.processSteps?.find((step) => step.status === 'active')?.label || (m.streaming ? '正在生成回复' : '已生成回复')}</span>
+                      {m.streaming && <i className="process-pulse" />}
+                    </div>
                   )}
                   <div className={`bubble ${m.error ? 'bubble-error' : ''}`}>
-                    {display.content && (
+                    {(display.content || m.error) && (
                       m.role === 'assistant'
-                        ? <MarkdownMessage content={display.content} />
+                        ? <MarkdownMessage content={display.content || '本次未生成有效回复，请重新发送。'} />
                         : <span className="user-content">{display.content}</span>
                     )}
                     {m.streaming && <span className="caret" />}
