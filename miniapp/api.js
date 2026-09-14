@@ -29,5 +29,15 @@ const bindDevice = (serverUrl, accessToken, clientDeviceId, name) =>
 const listDevices = (serverUrl, accessToken) => platformRequest(serverUrl, accessToken, '/api/v1/devices')
 const unbindDevice = (serverUrl, accessToken, deviceId) =>
   platformRequest(serverUrl, accessToken, `/api/v1/miniapp/devices/${encodeURIComponent(deviceId)}`, 'DELETE')
+const createTask = (serverUrl, accessToken, payload, idempotencyKey) => new Promise((resolve, reject) => {
+  wx.request({
+    url: `${serverUrl.replace(/\/$/, '')}/api/v1/tasks`, method: 'POST', data: payload,
+    header: { 'content-type': 'application/json', Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': idempotencyKey },
+    timeout: 15000, success: r => resolve(r.data), fail: reject,
+  })
+})
+const getTask = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}`)
+const getTaskEvents = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/events`)
+const cancelTask = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, 'POST', {})
 
-module.exports = { request, login, bindDevice, listDevices, unbindDevice }
+module.exports = { request, login, bindDevice, listDevices, unbindDevice, createTask, getTask, getTaskEvents, cancelTask }
