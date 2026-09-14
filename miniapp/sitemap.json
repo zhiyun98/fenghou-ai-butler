@@ -1,0 +1,4 @@
+{
+  "desc": "风候手机助手页面索引",
+  "rules": [{ "action": "allow", "page": "*" }]
+}
