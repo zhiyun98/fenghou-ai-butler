@@ -349,6 +349,27 @@ function createLocalChannel(opts) {
       return
     }
 
+    if (req.method === 'POST' && url === '/pair') {
+      const chunks = []
+      let size = 0
+      let aborted = false
+      req.on('data', (c) => {
+        if (aborted) return
+        size += c.length
+        if (size > MAX_BODY_BYTES) { aborted = true; sendJson(413, { ok: false, reason: '请求体过大' }); req.destroy(); return }
+        chunks.push(c)
+      })
+      req.on('end', () => {
+        if (aborted) return
+        let body
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { sendJson(400, { ok: false, reason: '请求格式不正确' }); return }
+        if (typeof opts.consumePairing !== 'function') { sendJson(503, { ok: false, reason: '当前客户端不支持小程序绑定' }); return }
+        const result = opts.consumePairing(String(body.code || ''), String(body.clientId || ''), String(body.userId || ''))
+        sendJson(result && result.ok ? 200 : 409, result || { ok: false, reason: '配对失败' })
+      })
+      return
+    }
+
     if (req.method !== 'POST' || url !== '/command') {
       sendJson(404, { ok: false, reason: 'not_found' })
       return
@@ -370,7 +391,7 @@ function createLocalChannel(opts) {
     const provided = req.headers['x-fenghou-token']
     if (!expected || !provided || !safeEqual(provided, expected)) {
       log('[通道] 令牌校验失败，已拒绝请求')
-      sendJson(401, { ok: false, reason: '令牌无效' })
+      sendJson(401, { ok: false, reason: opts.isMiniappBound && !opts.isMiniappBound() ? '客户端已解除小程序绑定，请重新扫码' : '令牌无效' })
       return
     }
 

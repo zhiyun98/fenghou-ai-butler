@@ -2699,6 +2699,8 @@ let remotePipeline = null
 let localChannel = null
 let channelLan = false
 let fallbackToken = null
+let miniappBinding = null
+let pairingCode = null
 
 const channelTokenPath = () => path.join(requireUserDir(), 'channel-token.bin')
 
@@ -2733,6 +2735,30 @@ function currentToken() {
   if (stored) return stored
   if (!fallbackToken) fallbackToken = generateToken()
   return fallbackToken
+}
+
+function createPairing() {
+  if (miniappBinding) return { ok: false, reason: '当前设备已绑定小程序，必须先在客户端解绑' }
+  pairingCode = { code: generateToken().slice(0, 12), expiresAt: Date.now() + 5 * 60 * 1000 }
+  return { ok: true, code: pairingCode.code, expiresAt: pairingCode.expiresAt }
+}
+
+function consumePairing(code, clientId, userId) {
+  if (miniappBinding) return { ok: false, reason: '当前设备已绑定小程序，必须先在客户端解绑' }
+  if (!pairingCode || pairingCode.expiresAt < Date.now() || pairingCode.code !== code) return { ok: false, reason: '配对码无效或已过期' }
+  if (!clientId || !userId) return { ok: false, reason: '缺少小程序身份信息' }
+  miniappBinding = { clientId, userId, boundAt: Date.now() }
+  pairingCode = null
+  return { ok: true, boundAt: miniappBinding.boundAt }
+}
+
+function unbindMiniapp() {
+  miniappBinding = null
+  pairingCode = null
+  const tok = generateToken()
+  fallbackToken = tok
+  persistToken(tok)
+  return { ok: true, status: channelStatus() }
 }
 
 /** 取本机局域网 IPv4，供界面拼出手机可访问的地址 */
@@ -2802,6 +2828,8 @@ function channelStatus() {
     tokenPersisted: safeStorage.isEncryptionAvailable(),
     timeoutSeconds: Math.round(REMOTE_TIMEOUT_MS / 1000),
     snapshot: ensurePipeline().snapshot(),
+    miniappBound: Boolean(miniappBinding),
+    miniappBinding: miniappBinding ? { clientId: miniappBinding.clientId, userId: miniappBinding.userId, boundAt: miniappBinding.boundAt } : null,
   }
 }
 
@@ -2827,6 +2855,8 @@ async function startLocalChannel(lan) {
     host: lan ? '0.0.0.0' : '127.0.0.1',
     port: CHANNEL_PORT,
     onLog: (m) => console.log(m),
+    consumePairing,
+    isMiniappBound: () => Boolean(miniappBinding),
   })
   await ch.start()
   localChannel = ch
@@ -3185,6 +3215,9 @@ ipcMain.handle('chat:send', (event, payload) => {
   requireUser()
   return streamChat(event, payload)
 })
+
+ipcMain.handle('miniapp:pairing', () => { requireUser(); return createPairing() })
+ipcMain.handle('miniapp:unbind', () => { requireUser(); return unbindMiniapp() })
 
 ipcMain.on('chat:abort', (_e, requestId) => {
   const c = activeChats.get(requestId)

@@ -107,6 +107,8 @@ const api = {
   resetChannelSessions: () => ipcRenderer.invoke('channel:reset'),
   /** 界面内模拟一次「手机发指令」，没有手机时也能验证整条链路 */
   simulateRemote: (text) => ipcRenderer.invoke('channel:simulate', text),
+  createMiniappPairing: () => ipcRenderer.invoke('miniapp:pairing'),
+  unbindMiniapp: () => ipcRenderer.invoke('miniapp:unbind'),
 
   /* ---------------- 受控写入 ----------------
    * 默认关闭。开启后模型也只能「提议」，必须由人在界面上逐条确认才落盘。
