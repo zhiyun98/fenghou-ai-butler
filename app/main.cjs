@@ -42,7 +42,7 @@ const { ToolRegistry, actionFingerprint } = require('./tool-registry.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { splitChatContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
-const { FenghouServerClient, DEFAULT_SERVER_URL } = require('./server-client.cjs')
+const { FenghouServerClient, DEFAULT_SERVER_URL, normalizeBaseUrl } = require('./server-client.cjs')
 
 /* ------------------------------------------------------------
  * 受限环境兜底：CI / 容器 / 服务账号下 %APPDATA% 可能未定义，
@@ -61,9 +61,20 @@ try {
 const DEV_URL = process.env.FENGHOU_DEV_URL || 'http://127.0.0.1:5180'
 const isDev = !app.isPackaged && !process.argv.includes('--prod')
 const isSmokeTest = process.argv.includes('--smoke-test')
-const platformClient = new FenghouServerClient({
-  baseUrl: process.env.FENGHOU_SERVER_URL || DEFAULT_SERVER_URL,
-})
+const platformConfigFile = () => path.join(app.getPath('userData'), 'platform-config.json')
+function readPlatformUrl() {
+  const envUrl = process.env.FENGHOU_SERVER_URL
+  if (envUrl) { try { return normalizeBaseUrl(envUrl) } catch {} }
+  try {
+    const value = JSON.parse(fs.readFileSync(platformConfigFile(), 'utf8')).baseUrl
+    return normalizeBaseUrl(value)
+  } catch { return DEFAULT_SERVER_URL }
+}
+function savePlatformUrl(url) {
+  fs.mkdirSync(path.dirname(platformConfigFile()), { recursive: true })
+  fs.writeFileSync(platformConfigFile(), JSON.stringify({ baseUrl: url }, null, 2), 'utf8')
+}
+const platformClient = new FenghouServerClient({ baseUrl: readPlatformUrl() })
 let platformHeartbeatTimer = null
 let platformExecutorTimer = null
 let platformExecutionPromise = null
@@ -2255,6 +2266,14 @@ ipcMain.handle('platform:health', async () => {
       message: (error && error.message) || '无法连接风候平台',
     }
   }
+})
+
+ipcMain.handle('platform:config:get', () => ({ ok: true, baseUrl: platformClient.baseUrl }))
+ipcMain.handle('platform:config:set', (_e, value) => {
+  const baseUrl = normalizeBaseUrl(value)
+  platformClient.baseUrl = baseUrl
+  savePlatformUrl(baseUrl)
+  return { ok: true, baseUrl }
 })
 
 const platformSessionFile = () => path.join(USER_ROOT(), 'platform-session.bin')

@@ -12,6 +12,8 @@ const api = {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
   /** 平台服务状态；网络访问只发生在主进程，渲染层不持有服务端凭据 */
   platformHealth: () => ipcRenderer.invoke('platform:health'),
+  getPlatformConfig: () => ipcRenderer.invoke('platform:config:get'),
+  setPlatformConfig: (url) => ipcRenderer.invoke('platform:config:set', url),
   platformRegister: (payload) => ipcRenderer.invoke('platform:register', payload),
   platformLogin: (payload) => ipcRenderer.invoke('platform:login', payload),
   platformMe: () => ipcRenderer.invoke('platform:me'),

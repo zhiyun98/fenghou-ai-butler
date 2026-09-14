@@ -50,10 +50,14 @@ export function AuthScreen({
   const [tenantName, setTenantName] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [serverUrl, setServerUrl] = useState('http://127.0.0.1:8080')
+  const [urlBusy, setUrlBusy] = useState(false)
+  const [urlStatus, setUrlStatus] = useState<string | null>(null)
 
   const api = window.fenghou
 
   useEffect(() => {
+    api?.getPlatformConfig().then((r) => setServerUrl(r.baseUrl)).catch(() => {})
     api?.platformHealth().then((result) => {
       if (result.ok) {
         setPlatformAvailable(true)
@@ -61,6 +65,21 @@ export function AuthScreen({
       }
     }).catch(() => {})
   }, [api])
+
+  const saveServerUrl = async (test = false) => {
+    if (!api || urlBusy) return
+    setUrlBusy(true); setUrlStatus(null)
+    try {
+      const saved = await api.setPlatformConfig(serverUrl)
+      setServerUrl(saved.baseUrl)
+      if (test) {
+        const health = await api.platformHealth()
+        if (!health.ok) throw new Error(health.message || '连接失败')
+        setPlatformAvailable(true); setAccountKind('platform'); setUrlStatus('连接成功')
+      } else setUrlStatus('已保存')
+    } catch (e) { setUrlStatus(e instanceof Error ? e.message : String(e)) }
+    finally { setUrlBusy(false) }
+  }
 
   const submit = async () => {
     if (!api || busy) return
@@ -161,6 +180,15 @@ export function AuthScreen({
         )}
 
         <div className="auth-body">
+          <label className="field">
+            <span className="field-label">风候服务端地址</span>
+            <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://192.168.10.129:8080" spellCheck={false} />
+          </label>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+            <button className="auth-tab" type="button" disabled={urlBusy} onClick={() => void saveServerUrl(true)}>测试连接</button>
+            <button className="auth-tab" type="button" disabled={urlBusy} onClick={() => void saveServerUrl(false)}>保存地址</button>
+            {urlStatus && <span className="field-hint">{urlStatus}</span>}
+          </div>
           <label className="field">
             <span className="field-label">用户名</span>
             <input

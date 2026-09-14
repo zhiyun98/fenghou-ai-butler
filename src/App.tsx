@@ -308,6 +308,8 @@ interface FenghouApi {
       data: { service: string; status: 'UP'; version: string; serverTime: string }
     }
   }>
+  getPlatformConfig: () => Promise<{ ok: boolean; baseUrl: string }>
+  setPlatformConfig: (url: string) => Promise<{ ok: boolean; baseUrl: string }>
   platformRegister: (p: {
     username: string; password: string; displayName: string; tenantName: string
   }) => Promise<{ ok: boolean; user: AuthUser; tenant: unknown; status: AuthStatus }>
