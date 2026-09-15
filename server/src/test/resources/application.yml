@@ -19,6 +19,11 @@ spring:
 
 fenghou:
   version: test
+  # 流式推送在测试里把上限压到最小，方便验证「超限被拒」；心跳间隔也调小以便观察。
+  stream:
+    ping-interval-ms: 1000
+    max-task-subscribers: 2
+    max-tenant-devices: 2
   security:
     jwt-secret: test-secret-that-is-longer-than-thirty-two-bytes
     access-token-minutes: 15

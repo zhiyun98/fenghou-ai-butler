@@ -33,6 +33,18 @@ management:
 
 fenghou:
   version: 0.3.0-alpha
+  # 流式推送（对应开发计划的 M-Stream）。全部可调，无需改代码。
+  stream:
+    # 关掉后两个流端点返回 503，客户端自动回落为轮询 —— 应急开关。
+    enabled: ${FENGHOU_STREAM_ENABLED:true}
+    # 单条流的存活上限；到点服务端主动断开，客户端按退避重连并重新取快照。
+    task-timeout-ms: ${FENGHOU_STREAM_TASK_TIMEOUT_MS:900000}
+    device-timeout-ms: ${FENGHOU_STREAM_DEVICE_TIMEOUT_MS:900000}
+    # 心跳间隔：既防止反向代理掐掉空闲连接，也让客户端能据此判断链路是否还活着。
+    ping-interval-ms: ${FENGHOU_STREAM_PING_INTERVAL_MS:20000}
+    # 订阅数上限，防止单个租户或单个任务把连接数吃光。
+    max-task-subscribers: ${FENGHOU_STREAM_MAX_TASK_SUBSCRIBERS:8}
+    max-tenant-devices: ${FENGHOU_STREAM_MAX_TENANT_DEVICES:32}
   miniapp:
     app-id: ${FENGHOU_MINIAPP_APP_ID:}
     app-secret: ${FENGHOU_MINIAPP_APP_SECRET:}

@@ -5,8 +5,22 @@ type Device = { id: string; name: string; status: string; lastSeenAt?: string }
 type Member = { id: string; displayName: string; username: string; role: string; status: string }
 type Audit = { id: string; action: string; actorType: string; result: string; occurredAt: string }
 
-/** 主进程 platform:connection 的返回结构（与 app/main.cjs 保持一致） */
-type Connection = {
+/** 设备推送通道（M-Stream）状态：界面据此说明「任务为什么这么快 / 这么慢才动」。 */
+type StreamState = {
+  configured: boolean
+  enabled: boolean
+  blocked: boolean
+  lastEventAt: number
+  lastEventName: string
+  connection: { reachable: boolean; failureCount: number; nextRetryInMs: number } | null
+}
+
+/**
+ * 主进程 platform:connection 的返回结构（与 app/main.cjs 保持一致）。
+ * 导出去给 App.tsx 的接口声明复用 —— 这个结构同时被类型与运行时消费，
+ * 写两份迟早会漂移（加 stream 字段时就漂过一次）。
+ */
+export type Connection = {
   reachable: boolean
   lastOkAt: number
   lastErrorAt: number
@@ -15,7 +29,13 @@ type Connection = {
   nextRetryInMs: number
   executing: boolean
   activeTasks: number
-  tuning: { heartbeatIntervalMs: number; executorIntervalMs: number }
+  stream: StreamState
+  tuning: {
+    heartbeatIntervalMs: number
+    executorIntervalMs: number
+    streamIdlePollMs: number
+    streamIdleTimeoutMs: number
+  }
 }
 
 /**
@@ -35,6 +55,26 @@ export function describeConnection(c: Connection): { tone: 'ok' | 'warn'; text: 
     tone: 'warn',
     text: '平台连接中断，第 ' + c.failureCount + ' 次重试将在 ' + seconds + ' 秒后开始' + reason,
   }
+}
+
+/**
+ * 推送通道的一句话说明。
+ * 它回答的是「任务为什么这么久才动」——走推送时下发即唤醒，
+ * 退回轮询则要等一个兜底周期，用户有权知道现在是哪种。
+ */
+export function describeStream(stream: StreamState, tuning: Connection['tuning']): { tone: 'ok' | 'warn'; text: string } {
+  const poll = Math.round(tuning.executorIntervalMs / 1000) + ' 秒轮询兜底'
+  if (!stream.configured) return { tone: 'warn', text: '本机已关闭推送，按 ' + poll }
+  if (stream.blocked) return { tone: 'warn', text: '服务端未开放推送，按 ' + poll }
+  if (!stream.enabled) return { tone: 'warn', text: '推送未建立，按 ' + poll }
+  if (stream.connection && !stream.connection.reachable) {
+    const seconds = Math.max(1, Math.ceil(stream.connection.nextRetryInMs / 1000))
+    return { tone: 'warn', text: '推送重连中（' + seconds + ' 秒后重试），期间按 ' + poll }
+  }
+  const last = stream.lastEventAt > 0
+    ? ' · 近一次事件 ' + new Date(stream.lastEventAt).toLocaleTimeString('zh-CN', { hour12: false })
+    : ''
+  return { tone: 'ok', text: '推送通道已就绪，任务下发即时唤醒' + last }
 }
 
 export function PlatformPanel({ onClose }: { onClose: () => void }) {
@@ -112,6 +152,7 @@ export function PlatformPanel({ onClose }: { onClose: () => void }) {
   }
 
   const connInfo = connection ? describeConnection(connection) : null
+  const streamInfo = connection ? describeStream(connection.stream, connection.tuning) : null
 
   return <div className="overlay" onClick={onClose}>
     <section className="panel platform-panel" onClick={(e) => e.stopPropagation()}>
@@ -123,6 +164,12 @@ export function PlatformPanel({ onClose }: { onClose: () => void }) {
           {connection.lastOkAt > 0 && (
             <small>上次成功 {new Date(connection.lastOkAt).toLocaleTimeString('zh-CN', { hour12: false })}</small>
           )}
+        </div>
+      )}
+      {streamInfo && (
+        <div className={`conn-state ${streamInfo.tone}`}>
+          <span className="conn-dot" />
+          <span>{streamInfo.text}</span>
         </div>
       )}
       <div className="platform-actions"><button className="send-btn sm" onClick={() => void createInvite()}>生成成员邀请</button><button className="ghost-btn sm" onClick={() => void reload()}>刷新</button></div>

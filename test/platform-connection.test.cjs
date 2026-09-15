@@ -5,7 +5,9 @@ const { test } = require('node:test')
 const {
   DEFAULTS,
   ENV_MAP,
+  ENV_FLAGS,
   readTuning,
+  readFlag,
   backoffDelay,
   createConnectionState,
 } = require('../app/platform-connection.cjs')
@@ -41,15 +43,57 @@ test('非法环境变量被忽略并回落到默认值，而不是抛错', () =>
 test('未映射的环境变量不产生副作用', () => {
   const tuning = readTuning({ FENGHOU_SOMETHING_ELSE: '123' })
   assert.deepEqual(Object.keys(tuning).sort(), Object.keys(DEFAULTS).sort())
-  assert.equal(Object.keys(ENV_MAP).length, 3)
+  // 映射表只能指向 DEFAULTS 里已有的字段：写错字段名不会报错、只会静默失效，
+  // 所以这里逐项校验，而不是数一遍映射表有几条。
+  for (const field of [...Object.values(ENV_MAP), ...Object.values(ENV_FLAGS)]) {
+    assert.ok(field in DEFAULTS, `映射字段 ${field} 不在 DEFAULTS 中`)
+  }
 })
 
 test('返回值是深拷贝，改动不会污染 DEFAULTS', () => {
   const tuning = readTuning({})
   tuning.heartbeatBackoffMs.push(999999)
+  tuning.streamBackoffMs.push(999999)
   tuning.heartbeatIntervalMs = 1
   assert.notEqual(DEFAULTS.heartbeatBackoffMs.length, tuning.heartbeatBackoffMs.length)
+  assert.notEqual(DEFAULTS.streamBackoffMs.length, tuning.streamBackoffMs.length)
   assert.equal(DEFAULTS.heartbeatIntervalMs, 60_000)
+})
+
+/* ---------------- 流式推送参数（M-Stream） ---------------- */
+
+test('默认开启流式推送，且兜底轮询远长于纯轮询间隔', () => {
+  const tuning = readTuning({})
+  assert.equal(tuning.streamEnabled, true)
+  // 流负责即时唤醒，兜底轮询只兜住漏推的事件，所以应当明显长于执行器轮询间隔
+  assert.ok(tuning.streamIdlePollMs > tuning.executorIntervalMs)
+})
+
+test('布尔环境变量按常见写法解析，空值回落默认', () => {
+  assert.equal(readFlag(undefined), null)
+  assert.equal(readFlag(''), null)
+  assert.equal(readFlag('1'), true)
+  assert.equal(readFlag('true'), true)
+  for (const off of ['0', 'false', 'OFF', 'No', 'disabled']) {
+    assert.equal(readFlag(off), false, `off=${off}`)
+  }
+})
+
+test('可用环境变量整体关掉流式推送以退回轮询', () => {
+  assert.equal(readTuning({ FENGHOU_PLATFORM_STREAM: '0' }).streamEnabled, false)
+  assert.equal(readTuning({ FENGHOU_PLATFORM_STREAM: 'off' }).streamEnabled, false)
+  assert.equal(readTuning({ FENGHOU_PLATFORM_STREAM: '1' }).streamEnabled, true)
+})
+
+test('流式推送的数值参数可覆盖，非法值回落', () => {
+  const tuning = readTuning({
+    FENGHOU_PLATFORM_STREAM_IDLE_POLL_MS: '120000',
+    FENGHOU_PLATFORM_STREAM_IDLE_TIMEOUT_MS: '45000',
+  })
+  assert.equal(tuning.streamIdlePollMs, 120000)
+  assert.equal(tuning.streamIdleTimeoutMs, 45000)
+  const fallback = readTuning({ FENGHOU_PLATFORM_STREAM_IDLE_POLL_MS: 'abc' })
+  assert.equal(fallback.streamIdlePollMs, DEFAULTS.streamIdlePollMs)
 })
 
 /* ---------------- 阶梯退避 ---------------- */

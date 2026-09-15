@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fenghou.platform.common.ApiException;
 import com.fenghou.platform.common.ApiResponse;
+import com.fenghou.platform.task.TaskQueryService.TaskEventView;
+import com.fenghou.platform.task.TaskQueryService.TaskView;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -34,7 +36,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class TaskController {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
-    public TaskController(JdbcTemplate jdbc, ObjectMapper json) { this.jdbc = jdbc; this.json = json; }
+    private final TaskQueryService tasks;
+    private final TaskStreamHub hub;
+
+    public TaskController(JdbcTemplate jdbc, ObjectMapper json, TaskQueryService tasks, TaskStreamHub hub) {
+        this.jdbc = jdbc;
+        this.json = json;
+        this.tasks = tasks;
+        this.hub = hub;
+    }
 
     @PostMapping
     @Transactional
@@ -43,7 +53,7 @@ public class TaskController {
             @Valid @RequestBody CreateTaskRequest request) {
         UUID tenant = tenant(jwt);
         List<TaskView> existing = jdbc.query("SELECT * FROM agent_task WHERE tenant_id=? AND idempotency_key=?",
-                (rs, row) -> view(rs), tenant, idempotencyKey);
+                tasks.viewMapper(), tenant, idempotencyKey);
         if (!existing.isEmpty()) return ApiResponse.ok(existing.get(0));
         Integer agentVersion;
         try {
@@ -60,29 +70,32 @@ public class TaskController {
         jdbc.update("INSERT INTO agent_task(id,tenant_id,agent_id,agent_version,requested_by,assigned_device_id,status,input_json,idempotency_key,created_at,updated_at,required_capabilities_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 id, tenant, request.agentId(), agentVersion, user, request.deviceId(), "QUEUED", encode(request.input()), idempotencyKey, now, now, encode(request.requiredCapabilities()));
         audit(tenant, user, "TASK_CREATE", id);
-        return ApiResponse.ok(getTask(tenant, id));
+        TaskView created = tasks.task(tenant, id);
+        // 提交后才推：否则桌面端收到通知立刻来认领，而那时这一行还没提交，认领会落空。
+        TaskStreamHub.afterCommit(() -> {
+            hub.publishTaskAvailable(tenant, request.deviceId(), available(created));
+            hub.publishTaskStatus(tenant, id, created);
+        });
+        return ApiResponse.ok(created);
     }
 
     @GetMapping
     ApiResponse<List<TaskView>> list(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue="50") int limit) {
         return ApiResponse.ok(jdbc.query("SELECT * FROM agent_task WHERE tenant_id=? ORDER BY created_at DESC LIMIT ?",
-                (rs, row) -> view(rs), tenant(jwt), Math.max(1, Math.min(limit, 100))));
+                tasks.viewMapper(), tenant(jwt), Math.max(1, Math.min(limit, 100))));
     }
 
     @GetMapping("/{taskId}")
     ApiResponse<TaskView> get(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId) {
-        return ApiResponse.ok(getTask(tenant(jwt), taskId));
+        return ApiResponse.ok(tasks.task(tenant(jwt), taskId));
     }
 
     @GetMapping("/{taskId}/events")
     ApiResponse<List<TaskEventView>> events(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID taskId,
             @RequestParam(defaultValue="100") int limit) {
         UUID tenant = tenant(jwt);
-        getTask(tenant, taskId);
-        return ApiResponse.ok(jdbc.query("SELECT * FROM task_execution_event WHERE tenant_id=? AND task_id=? ORDER BY occurred_at LIMIT ?",
-                (rs, row) -> new TaskEventView(rs.getObject("id", UUID.class), rs.getString("event_type"),
-                        rs.getString("summary"), decodeNullable(rs.getString("details_json")),
-                        rs.getObject("occurred_at", OffsetDateTime.class)), tenant, taskId, Math.max(1, Math.min(limit, 200))));
+        tasks.task(tenant, taskId);
+        return ApiResponse.ok(tasks.events(tenant, taskId, limit));
     }
 
     @PostMapping("/{taskId}/cancel")
@@ -96,7 +109,10 @@ public class TaskController {
                 now, now, taskId, tenant);
         if (updated == 0) throw new ApiException(HttpStatus.CONFLICT, "TASK_NOT_CANCELLABLE", "任务不存在或当前状态不能取消");
         audit(tenant, user, "TASK_CANCEL", taskId);
-        return ApiResponse.ok(getTask(tenant, taskId));
+        TaskView cancelled = tasks.task(tenant, taskId);
+        // 订阅方收到事件后会先中断本地执行，再自行删除排队任务，因此取消必须及时送达。
+        TaskStreamHub.afterCommit(() -> hub.publishTaskStatus(tenant, taskId, cancelled));
+        return ApiResponse.ok(cancelled);
     }
 
     @PostMapping("/{taskId}/retry")
@@ -108,23 +124,26 @@ public class TaskController {
         int updated = jdbc.update("UPDATE agent_task SET status='QUEUED',assigned_device_id=assigned_device_id,result_json=NULL,error_code=NULL,started_at=NULL,completed_at=NULL,lease_token_hash=NULL,lease_expires_at=NULL,next_attempt_at=NULL,retry_count=retry_count+1,updated_at=?,version=version+1 WHERE id=? AND tenant_id=? AND status='FAILED' AND retry_count<max_retries", OffsetDateTime.now(ZoneOffset.UTC), taskId, tenant);
         if (updated != 1) throw new ApiException(HttpStatus.CONFLICT, "TASK_NOT_RETRYABLE", "任务不是失败状态或已达到最大重试次数");
         audit(tenant, user, "TASK_RETRY", taskId);
-        return ApiResponse.ok(getTask(tenant, taskId));
+        TaskView retried = tasks.task(tenant, taskId);
+        TaskStreamHub.afterCommit(() -> {
+            hub.publishTaskAvailable(tenant, retried.deviceId(), available(retried));
+            hub.publishTaskStatus(tenant, taskId, retried);
+        });
+        return ApiResponse.ok(retried);
     }
 
-    private TaskView getTask(UUID tenant, UUID id) {
-        try { return jdbc.queryForObject("SELECT * FROM agent_task WHERE id=? AND tenant_id=?", (rs, row) -> view(rs), id, tenant); }
-        catch (EmptyResultDataAccessException missing) { throw new ApiException(HttpStatus.NOT_FOUND, "TASK_NOT_FOUND", "任务不存在"); }
+    /** 设备流的唤醒载荷：只带执行节点判断「要不要起身」所需的最少字段。 */
+    static Map<String, Object> available(TaskView task) {
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("taskId", task.id().toString());
+        payload.put("agentId", task.agentId().toString());
+        payload.put("status", task.status());
+        payload.put("deviceId", task.deviceId() == null ? null : task.deviceId().toString());
+        return payload;
     }
-    private TaskView view(java.sql.ResultSet rs) throws java.sql.SQLException {
-        return new TaskView(rs.getObject("id", UUID.class), rs.getObject("agent_id", UUID.class), rs.getInt("agent_version"),
-                rs.getObject("assigned_device_id", UUID.class), rs.getString("status"), decode(rs.getString("input_json")),
-                decodeNullable(rs.getString("result_json")), rs.getString("error_code"), rs.getString("idempotency_key"),
-                rs.getObject("created_at", OffsetDateTime.class), rs.getObject("started_at", OffsetDateTime.class), rs.getObject("completed_at", OffsetDateTime.class));
-    }
+
     private String encode(JsonNode value) { try { return json.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
     private String encode(List<String> values) { try { return json.writeValueAsString(values == null ? List.of() : values.stream().map(String::trim).filter(v -> v.matches("[A-Za-z0-9_.-]{1,40}")).distinct().limit(50).toList()); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
-    private JsonNode decode(String value) { try { return json.readTree(value); } catch (JsonProcessingException e) { throw new IllegalStateException(e); } }
-    private JsonNode decodeNullable(String value) { return value == null ? null : decode(value); }
     private UUID tenant(Jwt jwt) { return UUID.fromString(jwt.getClaimAsString("tenant_id")); }
     private void audit(UUID tenant, UUID actor, String action, UUID task) {
         jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -133,8 +152,4 @@ public class TaskController {
     public record CreateTaskRequest(@NotNull UUID agentId, UUID deviceId, @NotNull JsonNode input, List<String> requiredCapabilities) {
         public CreateTaskRequest { if (requiredCapabilities == null) requiredCapabilities = List.of(); }
     }
-    public record TaskView(UUID id, UUID agentId, int agentVersion, UUID deviceId, String status, JsonNode input,
-            JsonNode result, String errorCode, String idempotencyKey, OffsetDateTime createdAt,
-            OffsetDateTime startedAt, OffsetDateTime completedAt) {}
-    public record TaskEventView(UUID id, String eventType, String summary, JsonNode details, OffsetDateTime occurredAt) {}
 }

@@ -6,6 +6,7 @@ import { AuthScreen } from './AuthScreen'
 import type { AuthStatus, AuthResult, AuthUser } from './AuthScreen'
 import { UserDock } from './UserDock'
 import { PlatformPanel } from './PlatformPanel'
+import type { Connection as PlatformConnection } from './PlatformPanel'
 import { AgentPanel } from './AgentPanel'
 import type { PlatformAgent } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
@@ -344,17 +345,7 @@ interface FenghouApi {
   platformExecutorStatus: () => Promise<unknown>
   platformSetExecutorEnabled: (enabled: boolean) => Promise<unknown>
   /** 平台连接状态（M-Reconnect）：与主进程调度退避读同一份事实 */
-  platformConnection: () => Promise<{
-    reachable: boolean
-    lastOkAt: number
-    lastErrorAt: number
-    lastError: string
-    failureCount: number
-    nextRetryInMs: number
-    executing: boolean
-    activeTasks: number
-    tuning: { heartbeatIntervalMs: number; executorIntervalMs: number }
-  }>
+  platformConnection: () => Promise<PlatformConnection>
   platformApprovals: (status?: string, limit?: number) => Promise<unknown>
   platformDecideApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
   platformToolCatalog: () => Promise<unknown>

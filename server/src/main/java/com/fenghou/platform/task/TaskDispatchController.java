@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fenghou.platform.common.ApiException;
 import com.fenghou.platform.common.ApiResponse;
+import com.fenghou.platform.task.TaskQueryService.TaskEventView;
+import com.fenghou.platform.task.TaskQueryService.TaskView;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -37,10 +39,14 @@ public class TaskDispatchController {
     private static final int LEASE_MINUTES = 5;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final TaskQueryService tasks;
+    private final TaskStreamHub hub;
 
-    public TaskDispatchController(JdbcTemplate jdbc, ObjectMapper json) {
+    public TaskDispatchController(JdbcTemplate jdbc, ObjectMapper json, TaskQueryService tasks, TaskStreamHub hub) {
         this.jdbc = jdbc;
         this.json = json;
+        this.tasks = tasks;
+        this.hub = hub;
     }
 
     @PostMapping("/devices/{deviceId}/tasks/claim")
@@ -48,12 +54,26 @@ public class TaskDispatchController {
     ApiResponse<ClaimResult> claim(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID deviceId) {
         UUID tenant = tenant(jwt);
         UUID user = UUID.fromString(jwt.getSubject());
-        requireOwnedDevice(tenant, user, deviceId);
+        tasks.requireOwnedDevice(tenant, user, deviceId);
         OffsetDateTime now = now();
         // 客户端崩溃、断网或被强制关闭后，过期租约不能永久占住任务。
         // 回收时保留任务输入与历史结果，只清掉本次执行凭据；达到上限的任务转为失败，等待人工处理。
+        // 先把受影响的 task 取出来：它们会被重新排队或转为失败，两种结果都要主动推给订阅方 ——
+        // 否则在「以推送为主、轮询为辅」之后，掉线设备的任务要等到下一次兜底轮询才会被发现。
+        List<ExpiredLease> expiring = jdbc.query(
+                "SELECT id,assigned_device_id,retry_count,max_retries FROM agent_task WHERE tenant_id=? AND status IN ('DISPATCHED','RUNNING') AND lease_expires_at<=?",
+                (rs, row) -> new ExpiredLease(rs.getObject("id", UUID.class), rs.getObject("assigned_device_id", UUID.class),
+                        rs.getInt("retry_count"), rs.getInt("max_retries")), tenant, now);
         jdbc.update("UPDATE agent_task SET status=CASE WHEN retry_count<max_retries THEN 'QUEUED' ELSE 'FAILED' END,error_code='TASK_LEASE_EXPIRED',lease_token_hash=NULL,lease_expires_at=NULL,next_attempt_at=NULL,updated_at=?,completed_at=CASE WHEN retry_count<max_retries THEN NULL ELSE ? END,retry_count=retry_count+1,version=version+1 WHERE tenant_id=? AND status IN ('DISPATCHED','RUNNING') AND lease_expires_at<=?",
                 now, now, tenant, now);
+        for (ExpiredLease expired : expiring) {
+            boolean requeued = expired.retryCount() < expired.maxRetries();
+            TaskView view = tasks.task(tenant, expired.taskId());
+            TaskStreamHub.afterCommit(() -> {
+                if (requeued) hub.publishTaskAvailable(tenant, expired.deviceId(), TaskController.available(view));
+                hub.publishTaskStatus(tenant, expired.taskId(), view);
+            });
+        }
         List<UUID> candidates = jdbc.query(
                 "SELECT t.id FROM agent_task t LEFT JOIN device d ON d.id=t.assigned_device_id AND d.tenant_id=t.tenant_id JOIN device current_device ON current_device.id=? AND current_device.tenant_id=t.tenant_id WHERE t.tenant_id=? AND t.status='QUEUED' AND (t.next_attempt_at IS NULL OR t.next_attempt_at<=?) AND (t.assigned_device_id IS NULL OR t.assigned_device_id=? OR d.status='REVOKED' OR d.last_seen_at<?) AND NOT EXISTS (SELECT 1 FROM device preferred WHERE preferred.tenant_id=t.tenant_id AND preferred.status<>'REVOKED' AND preferred.priority>current_device.priority AND preferred.last_seen_at>=?) ORDER BY t.created_at LIMIT 20",
                 (rs, row) -> rs.getObject("id", UUID.class), deviceId, tenant, now, deviceId, now.minusSeconds(120), now.minusSeconds(120));
@@ -66,6 +86,9 @@ public class TaskDispatchController {
                     deviceId, hash(lease), now.plusMinutes(LEASE_MINUTES), now, taskId, tenant);
             if (updated == 1) {
                 audit(tenant, deviceId, "TASK_CLAIM", taskId);
+                TaskView view = tasks.task(tenant, taskId);
+                // 认领成功要推给任务订阅方：手机端据此从「排队中」切到「执行中」，不必再靠轮询发现。
+                TaskStreamHub.afterCommit(() -> hub.publishTaskStatus(tenant, taskId, view));
                 return ApiResponse.ok(new ClaimResult(true, lease, execution(tenant, taskId)));
             }
         }
@@ -83,6 +106,7 @@ public class TaskDispatchController {
         if (updated != 1) throw transitionError();
         ExecutionTask task = execution(tenant, taskId);
         audit(tenant, task.deviceId(), "TASK_START", taskId);
+        publishStatus(tenant, taskId);
         return ApiResponse.ok(task);
     }
 
@@ -97,6 +121,8 @@ public class TaskDispatchController {
         if (updated != 1) throw transitionError();
         ExecutionTask task = execution(tenant, taskId);
         audit(tenant, task.deviceId(), "TASK_COMPLETE", taskId);
+        // 完成事件带上完整 TaskView（含 result）：订阅方拿到即可直接渲染最终答复，无需再补一次查询。
+        publishStatus(tenant, taskId);
         return ApiResponse.ok(task);
     }
 
@@ -128,10 +154,22 @@ public class TaskDispatchController {
                 rs -> rs.next() ? rs.getObject(1, UUID.class) : null, taskId, tenant, hash(lease), now());
         if (device == null) throw transitionError();
         UUID eventId = UUID.randomUUID();
+        OffsetDateTime occurredAt = now();
         jdbc.update("INSERT INTO task_execution_event(id,tenant_id,task_id,device_id,event_type,summary,details_json,occurred_at) VALUES (?,?,?,?,?,?,?,?)",
                 eventId, tenant, taskId, device, type, request.summary().trim(),
-                request.details() == null ? null : encode(request.details()), now());
+                request.details() == null ? null : encode(request.details()), occurredAt);
+        TaskEventView view = new TaskEventView(eventId, type, request.summary().trim(), request.details(), occurredAt);
+        TaskStreamHub.afterCommit(() -> hub.publishTaskEvent(tenant, taskId, view));
         return ApiResponse.ok(new EventAccepted(eventId));
+    }
+
+    /**
+     * 状态变更统一在这里推：先读最新的 TaskView，再等事务提交后广播，
+     * 保证订阅方收到通知后回来查，看到的一定是已落库的状态。
+     */
+    private void publishStatus(UUID tenant, UUID taskId) {
+        TaskView view = tasks.task(tenant, taskId);
+        TaskStreamHub.afterCommit(() -> hub.publishTaskStatus(tenant, taskId, view));
     }
 
     @PostMapping("/tasks/{taskId}/fail")
@@ -146,13 +184,8 @@ public class TaskDispatchController {
         if (updated != 1) throw transitionError();
         ExecutionTask task = execution(tenant, taskId);
         audit(tenant, task.deviceId(), "TASK_FAIL", taskId);
+        publishStatus(tenant, taskId);
         return ApiResponse.ok(task);
-    }
-
-    private void requireOwnedDevice(UUID tenant, UUID user, UUID device) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM device WHERE id=? AND tenant_id=? AND owner_user_id=? AND status<>'REVOKED'",
-                Integer.class, device, tenant, user);
-        if (count == null || count == 0) throw new ApiException(HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "设备不存在或不属于当前用户");
     }
 
     private ExecutionTask execution(UUID tenant, UUID taskId) {
@@ -185,6 +218,8 @@ public class TaskDispatchController {
     }
 
     public record ClaimResult(boolean claimed, String leaseToken, ExecutionTask task) {}
+    /** 租约过期回收前先记下来的任务快照：回收后需要据此决定是推「可认领」还是「已失败」。 */
+    record ExpiredLease(UUID taskId, UUID deviceId, int retryCount, int maxRetries) {}
     public record CompleteRequest(@NotNull JsonNode result) {}
     public record FailRequest(@NotBlank @Size(max=80) String errorCode, JsonNode result) {}
     public record EventRequest(@NotBlank @Size(max=40) String eventType,

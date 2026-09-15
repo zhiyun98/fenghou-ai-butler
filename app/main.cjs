@@ -44,6 +44,7 @@ const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL, normalizeBaseUrl } = require('./server-client.cjs')
 const { readTuning, backoffDelay, createConnectionState } = require('./platform-connection.cjs')
+const { SseClient } = require('./sse-client.cjs')
 
 /* ------------------------------------------------------------
  * 受限环境兜底：CI / 容器 / 服务账号下 %APPDATA% 可能未定义，
@@ -95,6 +96,15 @@ let platformExecutionPromise = null
  * 本地再跑下去只是白烧模型额度。
  */
 const activePlatformTasks = new Map()
+/**
+ * 设备级推送通道（M-Stream）：服务端一有可认领的任务就推过来，
+ * 执行器据此立刻跑一轮，不再苦等兜底轮询。
+ * platformStreamRejected 为真表示服务端明确不支持（或已关闭）推送 —— 此时长期退回纯轮询，
+ * 不做无谓重连。
+ */
+let platformStream = null
+let platformStreamRejected = false
+let platformStreamStatus = { enabled: false, blocked: false, lastEventAt: 0, lastEventName: '' }
 
 // 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
 if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
@@ -392,8 +402,7 @@ async function restoreSessionNow() {
       name: String(platformSession.user.displayName || platformSession.user.username),
       mode: 'platform',
     })
-    startPlatformHeartbeat()
-    startPlatformExecutorIfEnabled()
+    beginPlatformRuntime()
     return currentUser
   }
   const s = readSession()
@@ -2289,6 +2298,9 @@ ipcMain.handle('platform:config:set', (_e, value) => {
   const baseUrl = normalizeBaseUrl(value)
   platformClient.baseUrl = baseUrl
   savePlatformUrl(baseUrl)
+  // 换了服务端，「对方不支持推送」这个结论要作废，重新试一次。
+  resetPlatformStreamRejection()
+  if (platformExecutorLoop) startPlatformStreamIfEnabled()
   return { ok: true, baseUrl }
 })
 
@@ -2329,9 +2341,13 @@ function writePlatformExecutorEnabled(enabled) {
   fs.writeFileSync(platformExecutorFile(), JSON.stringify({ enabled: Boolean(enabled) }), 'utf8')
 }
 
+/** 读本机在服务端的设备 id；首次登记前为空串。 */
+function readPlatformDeviceId() {
+  try { return String(JSON.parse(fs.readFileSync(platformDeviceFile(), 'utf8')).id || '') } catch { return '' }
+}
+
 async function ensurePlatformDevice() {
-  let deviceId = ''
-  try { deviceId = String(JSON.parse(fs.readFileSync(platformDeviceFile(), 'utf8')).id || '') } catch { /* first enrollment */ }
+  let deviceId = readPlatformDeviceId()
   if (deviceId) {
     try {
       await platformClient.heartbeatDevice(deviceId)
@@ -2341,6 +2357,8 @@ async function ensurePlatformDevice() {
   const result = await platformClient.registerDevice({ name: os.hostname() || 'Fenghou Desktop' })
   deviceId = String(result.data.id)
   fs.writeFileSync(platformDeviceFile(), JSON.stringify({ id: deviceId }), 'utf8')
+  // 设备是这一轮才建出来的，之前无从订阅 —— 补一次。
+  if (!platformStream && !platformStreamRejected) startPlatformStreamIfEnabled()
   return deviceId
 }
 
@@ -2355,6 +2373,17 @@ function createBackoffLoop({ label, normalMs, ladder, run }) {
   let timer = null
   let stopped = true
   let attempt = 0
+  let running = false
+  let pendingKick = false
+
+  /**
+   * 正常间隔允许传函数：开启流式推送后，任务执行器的兜底轮询应显著拉长
+   * （推送负责即时唤醒），而关掉推送时要回到原来的节奏。
+   */
+  const normalDelay = () => {
+    const value = typeof normalMs === 'function' ? normalMs() : normalMs
+    return Math.max(0, Number(value) || 0)
+  }
 
   const schedule = (delay) => {
     if (stopped) return
@@ -2364,10 +2393,22 @@ function createBackoffLoop({ label, normalMs, ladder, run }) {
 
   const tick = async () => {
     if (stopped) return
+    // 先把已排好的下一拍撤掉：否则被 kick 打断后会多出一拍。
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (running) {
+      // 已经在跑就记一笔，等这轮结束后立刻补跑，而不是并进去 ——
+      // 任务执行本身是串行的，并发 claim 只会让租约互相踩。
+      pendingKick = true
+      return
+    }
+    running = true
     try {
       await run()
       attempt = 0
-      schedule(normalMs)
+      schedule(normalDelay())
     } catch (error) {
       // 退避只针对「平台不可达」。任务自身的失败（模型报错、审批超时等）
       // 不是连接问题，不该拖慢轮询节奏 —— 可达性由 withPlatformSession 统一维护，
@@ -2375,17 +2416,23 @@ function createBackoffLoop({ label, normalMs, ladder, run }) {
       if (platformConnection.snapshot().reachable) {
         attempt = 0
         console.warn('[平台] ' + label + '本轮未完成：', error && error.message)
-        schedule(normalMs)
-        return
+        schedule(normalDelay())
+      } else {
+        attempt += 1
+        const delay = backoffDelay(attempt, ladder)
+        platformConnection.setRetryDelay(delay)
+        console.warn(
+          '[平台] ' + label + '失败（第 ' + attempt + ' 次），' + Math.round(delay / 1000) + ' 秒后重试：',
+          error && error.message,
+        )
+        schedule(delay)
       }
-      attempt += 1
-      const delay = backoffDelay(attempt, ladder)
-      platformConnection.setRetryDelay(delay)
-      console.warn(
-        '[平台] ' + label + '失败（第 ' + attempt + ' 次），' + Math.round(delay / 1000) + ' 秒后重试：',
-        error && error.message,
-      )
-      schedule(delay)
+    } finally {
+      running = false
+    }
+    if (pendingKick && !stopped) {
+      pendingKick = false
+      void tick()
     }
   }
 
@@ -2393,12 +2440,30 @@ function createBackoffLoop({ label, normalMs, ladder, run }) {
     start({ immediate = true } = {}) {
       stopped = false
       attempt = 0
+      pendingKick = false
       if (timer) clearTimeout(timer)
       if (immediate) void tick()
-      else schedule(normalMs)
+      else schedule(normalDelay())
+    },
+    /**
+     * 外部事件触发的立即执行（例如服务端推送说「有新任务了」）。
+     * 打断当前等待马上跑一轮 —— 这就是把「最长等一个轮询周期」压到接近零的那一步。
+     */
+    kick() {
+      if (stopped) return
+      if (running) {
+        pendingKick = true
+        return
+      }
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      void tick()
     },
     stop() {
       stopped = true
+      pendingKick = false
       if (timer) clearTimeout(timer)
       timer = null
     },
@@ -2420,6 +2485,14 @@ function startPlatformHeartbeat() {
 function stopPlatformExecutor() {
   platformExecutorLoop?.stop()
   platformExecutorLoop = null
+  // 执行器关掉就没有消费任务的入口，推送通道留着只是白占一条连接。
+  stopPlatformStream()
+}
+
+/** 推送通道正常时用 streamIdlePollMs（很长），否则回到 executorIntervalMs（原节奏）。 */
+function platformExecutorIdleDelay() {
+  const streaming = Boolean(platformStream) && !platformStreamRejected
+  return streaming ? platformTuning.streamIdlePollMs : platformTuning.executorIntervalMs
 }
 
 function startPlatformExecutorIfEnabled() {
@@ -2427,7 +2500,7 @@ function startPlatformExecutorIfEnabled() {
   if (!readPlatformExecutorEnabled()) return
   platformExecutorLoop = createBackoffLoop({
     label: '任务执行器',
-    normalMs: platformTuning.executorIntervalMs,
+    normalMs: platformExecutorIdleDelay,
     ladder: platformTuning.executorBackoffMs,
     run: async () => {
       if (!currentUser || currentUser.mode !== 'platform') return
@@ -2440,6 +2513,106 @@ function startPlatformExecutorIfEnabled() {
     },
   })
   platformExecutorLoop.start()
+  startPlatformStreamIfEnabled()
+}
+
+/* ============================================================
+ * 设备推送通道（M-Stream）
+ *
+ * 订阅服务端的设备流，收到 task.available 就立刻催执行器跑一轮。
+ * 订阅失败不影响功能 —— 执行器本就有兜底轮询，这里只是把「最长等一个周期」压到接近零。
+ * ============================================================ */
+
+function stopPlatformStream() {
+  platformStream?.stop()
+  platformStream = null
+  platformStreamStatus = { ...platformStreamStatus, enabled: false }
+}
+
+function startPlatformStreamIfEnabled() {
+  stopPlatformStream()
+  if (!platformTuning.streamEnabled) return
+  if (platformStreamRejected) return
+  if (!currentUser || currentUser.mode !== 'platform') return
+  const session = loadPlatformSession()
+  if (!session) return
+  const deviceId = readPlatformDeviceId()
+  if (!deviceId) {
+    // 设备还没登记，等心跳那一轮把它建出来之后再订阅。
+    return
+  }
+  platformStream = new SseClient({
+    url: `${platformClient.baseUrl}/api/v1/devices/${encodeURIComponent(deviceId)}/stream`,
+    headers: { authorization: `Bearer ${session.accessToken}` },
+    tuning: platformTuning,
+    onEvent: handlePlatformStreamEvent,
+    onRejected: handlePlatformStreamRejected,
+  })
+  platformStream.start()
+  platformStreamStatus = { ...platformStreamStatus, enabled: true, blocked: false }
+}
+
+function handlePlatformStreamEvent(event) {
+  platformStreamStatus = { ...platformStreamStatus, lastEventAt: Date.now(), lastEventName: event.event }
+  if (event.event !== 'task.available') return
+  // 服务端已按设备过滤过，这里再做一次防御：指派给别的设备的任务不该唤醒本机。
+  let payload = null
+  try {
+    payload = JSON.parse(event.data)
+  } catch {
+    payload = null
+  }
+  if (payload && payload.deviceId && payload.deviceId !== readPlatformDeviceId()) return
+  platformExecutorLoop?.kick()
+}
+
+function handlePlatformStreamRejected(status) {
+  if (!currentUser || currentUser.mode !== 'platform') return
+  if (status === 401 || status === 403) {
+    // 访问令牌过期（默认 15 分钟）。换一张再订一次，不算「服务端不支持推送」。
+    void refreshPlatformAccessToken().then((refreshed) => {
+      if (!refreshed) return
+      setTimeout(() => {
+        if (!platformStream && !platformStreamRejected) startPlatformStreamIfEnabled()
+      }, platformTuning.streamBackoffMs[0])
+    })
+    return
+  }
+  // 404 / 503：旧版服务端没有这个端点，或运维把推送关了。长期退回轮询，不再重连。
+  platformStreamRejected = true
+  console.warn('[平台] 服务端未开放推送通道（HTTP ' + status + '），已退回轮询。')
+  stopPlatformStream()
+}
+
+async function refreshPlatformAccessToken() {
+  const session = loadPlatformSession()
+  if (!session || !session.refreshToken) return false
+  try {
+    const refreshed = await platformClient.refresh(session.refreshToken)
+    savePlatformSession(refreshed.data)
+    return true
+  } catch (error) {
+    console.warn('[平台] 推送通道续期令牌失败：', error && error.message)
+    return false
+  }
+}
+
+/**
+ * 平台运行时的统一起点：心跳 + 执行器 + 推送通道。
+ *
+ * 收在一处是为了不出现「某个入口忘了起推送」这种半开状态：
+ * 换了服务端或换了账号，之前记下的「服务端不支持推送」要一并作废。
+ */
+function beginPlatformRuntime() {
+  resetPlatformStreamRejection()
+  startPlatformHeartbeat()
+  startPlatformExecutorIfEnabled()
+}
+
+/** 作废「服务端不支持推送」的结论：换了服务端、换了账号或重新登录后都该再试一次。 */
+function resetPlatformStreamRejection() {
+  platformStreamRejected = false
+  platformStreamStatus = { ...platformStreamStatus, blocked: false }
 }
 
 /**
@@ -2497,8 +2670,7 @@ ipcMain.handle('platform:register', async (_event, payload) => {
   const identity = savePlatformSession(result.data)
   await activateUser({ id: String(identity.user.id), name: identity.user.displayName, mode: 'platform' })
   await ensurePlatformDevice()
-  startPlatformHeartbeat()
-  startPlatformExecutorIfEnabled()
+  beginPlatformRuntime()
   clearSession()
   return { ok: true, ...identity, status: authStatusNow() }
 })
@@ -2507,8 +2679,7 @@ ipcMain.handle('platform:login', async (_event, payload) => {
   const identity = savePlatformSession(result.data)
   await activateUser({ id: String(identity.user.id), name: identity.user.displayName, mode: 'platform' })
   await ensurePlatformDevice()
-  startPlatformHeartbeat()
-  startPlatformExecutorIfEnabled()
+  beginPlatformRuntime()
   clearSession()
   return { ok: true, ...identity, status: authStatusNow() }
 })
@@ -2628,9 +2799,17 @@ ipcMain.handle('platform:connection', () => {
     ...platformConnection.snapshot(),
     executing: Boolean(platformExecutionPromise),
     activeTasks: activePlatformTasks.size,
+    // 推送通道状态：界面据此显示「实时推送 / 已退回轮询」。
+    stream: {
+      ...platformStreamStatus,
+      configured: platformTuning.streamEnabled,
+      connection: platformStream ? platformStream.snapshot() : null,
+    },
     tuning: {
       heartbeatIntervalMs: platformTuning.heartbeatIntervalMs,
       executorIntervalMs: platformTuning.executorIntervalMs,
+      streamIdlePollMs: platformTuning.streamIdlePollMs,
+      streamIdleTimeoutMs: platformTuning.streamIdleTimeoutMs,
     },
   }
 })
@@ -3218,6 +3397,7 @@ ipcMain.handle('auth:logout', async () => {
   fallbackToken = null
   if (wasPlatform) {
     stopPlatformExecutor()
+    stopPlatformStream()
     platformHeartbeatLoop?.stop()
     platformHeartbeatLoop = null
     const session = loadPlatformSession()

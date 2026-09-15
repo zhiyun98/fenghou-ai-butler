@@ -27,21 +27,47 @@ const DEFAULTS = {
   /** 单次平台请求超时（传给 FenghouServerClient） */
   requestTimeoutMs: 5_000,
 
+  /** 流式推送（M-Stream）。关掉即完全退回轮询 —— 服务端未开放该能力或现场排障时用。 */
+  streamEnabled: true,
+  /**
+   * 流可用时的兜底轮询间隔。
+   * 流负责「即时唤醒」，轮询只负责兜住漏推的事件，所以这里可以放得很长；
+   * 流不可用时仍用 executorIntervalMs，行为与开启推送之前完全一致。
+   */
+  streamIdlePollMs: 60_000,
+  /** 流静默超时：超过这么久没收到任何字节（含心跳）就判定链路已死，主动重连。 */
+  streamIdleTimeoutMs: 90_000,
+  /** 流的重连退避阶梯 */
+  streamBackoffMs: [1_000, 2_000, 5_000, 15_000, 30_000],
+
   /** 连接恢复后是否对账在跑任务的租约 */
   reconcileOnRecover: true,
 }
 
-/** 环境变量 → 参数名。只映射数值型参数，其余保持默认。 */
+/** 环境变量 → 参数名。数值型参数。 */
 const ENV_MAP = {
   FENGHOU_PLATFORM_HEARTBEAT_MS: 'heartbeatIntervalMs',
   FENGHOU_PLATFORM_EXECUTOR_MS: 'executorIntervalMs',
   FENGHOU_PLATFORM_REQUEST_TIMEOUT_MS: 'requestTimeoutMs',
+  FENGHOU_PLATFORM_STREAM_IDLE_POLL_MS: 'streamIdlePollMs',
+  FENGHOU_PLATFORM_STREAM_IDLE_TIMEOUT_MS: 'streamIdleTimeoutMs',
+}
+
+/** 环境变量 → 参数名。布尔型参数：0/false/off/no 视为关，其余非空值视为开。 */
+const ENV_FLAGS = {
+  FENGHOU_PLATFORM_STREAM: 'streamEnabled',
 }
 
 /** 正整数字符串 → number；非法返回 null（调用方回落到默认值） */
 function positiveInt(value) {
   const n = Number(value)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null
+}
+
+/** 布尔字符串 → boolean；空/未设置返回 null（调用方回落到默认值） */
+function readFlag(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return null
+  return !/^(0|false|off|no|disable|disabled)$/i.test(String(value).trim())
 }
 
 /**
@@ -54,10 +80,15 @@ function readTuning(env = {}) {
     ...DEFAULTS,
     heartbeatBackoffMs: DEFAULTS.heartbeatBackoffMs.slice(),
     executorBackoffMs: DEFAULTS.executorBackoffMs.slice(),
+    streamBackoffMs: DEFAULTS.streamBackoffMs.slice(),
   }
   for (const [key, field] of Object.entries(ENV_MAP)) {
     const n = positiveInt(env[key])
     if (n !== null) tuning[field] = n
+  }
+  for (const [key, field] of Object.entries(ENV_FLAGS)) {
+    const flag = readFlag(env[key])
+    if (flag !== null) tuning[field] = flag
   }
   return tuning
 }
@@ -157,7 +188,9 @@ function createConnectionState() {
 module.exports = {
   DEFAULTS,
   ENV_MAP,
+  ENV_FLAGS,
   readTuning,
+  readFlag,
   backoffDelay,
   createConnectionState,
 }
