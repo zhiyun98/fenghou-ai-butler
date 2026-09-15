@@ -38,7 +38,8 @@ const { extractText, isSupported: isExtractable } = require('./extract.cjs')
 const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
 const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
 const { ControlledWriter } = require('./writer.cjs')
-const { ToolRegistry, actionFingerprint } = require('./tool-registry.cjs')
+const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
+const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
@@ -176,6 +177,38 @@ function sanitizeAbilities(input) {
 }
 
 /** 主进程是设置数据的最终信任边界；渲染进程传来的对象不能直接落盘。 */
+/**
+ * 本机工具授权（v0.5.x 工具调用框架）。
+ *
+ * 默认只放**只读**工具：让「让助手看看我的资料」开箱可用，
+ * 而会改动磁盘的写入类工具必须由用户显式打开 —— 最小权限。
+ * 即便打开了写入，每一次写入仍然要过一次性审批，两道门是独立的。
+ */
+const DEFAULT_TOOL_SETTINGS = Object.freeze({
+  enabled: true,
+  allowed: Object.freeze(['workspace.list', 'workspace.read', 'workspace.search', 'knowledge.search']),
+})
+
+function sanitizeToolSettings(input) {
+  const src = input && typeof input === 'object' ? input : {}
+  // 注册表构造失败不能连累设置读取 —— readSettings 是所有设置相关路径的入口，
+  // 一旦它抛错，界面会退化成默认值、模型调用也直接失败，排查时完全看不出是工具注册的问题。
+  let known = null
+  try {
+    known = new Set(getTaskToolRegistry().catalog().map((tool) => tool.name))
+  } catch (error) {
+    console.warn('[工具] 读取工具注册表失败，暂按默认授权处理：', error && error.message)
+  }
+  const allowed = Array.isArray(src.allowed)
+    ? src.allowed.map((name) => String(name))
+        // 只认识注册表里真实存在的工具：不认识的直接丢掉，
+        // 避免设置文件里留下永远不会生效的授权。注册表不可用时保守地按空集处理。
+        .filter((name) => (known ? known.has(name) : false))
+        .slice(0, 50)
+    : DEFAULT_TOOL_SETTINGS.allowed.slice()
+  return { enabled: src.enabled !== false, allowed }
+}
+
 function sanitizeSettingsPatch(input) {
   const src = input && typeof input === 'object' ? input : {}
   const out = {}
@@ -228,6 +261,7 @@ function sanitizeSettingsPatch(input) {
     out.systemPrompt = systemPrompt
   }
   if ('abilities' in src) out.abilities = sanitizeAbilities(src.abilities)
+  if ('tools' in src) out.tools = sanitizeToolSettings(src.tools)
   return out
 }
 
@@ -239,6 +273,7 @@ const DEFAULT_SETTINGS = {
   maxTokens: 2048,
   systemPrompt: '你是风候，一个可靠、务实的 AI 智能体管家。回答简洁准确，不确定时明确说明。',
   abilities: defaultAbilities(),
+  tools: { enabled: DEFAULT_TOOL_SETTINGS.enabled, allowed: DEFAULT_TOOL_SETTINGS.allowed.slice() },
 }
 
 /* ============================================================
@@ -802,10 +837,34 @@ async function streamChat(event, payload) {
     let full = ''
     let reasoning = ''
     let streamingStarted = false
+    // 工具调用留痕：一方面推给界面做过程展示，一方面随最终结果回传，便于用户回看「它到底做了什么」。
+    const toolRuns = []
+    const toolDefinitions = chatToolDefinitions()
+    if (toolDefinitions.length > 0) {
+      reportStatus('tools', `已授权 ${toolDefinitions.length} 个本机工具可用`, 'done')
+    }
     reportStatus('model', '模型正在分析请求', 'active')
     await runCompletion({
       messages,
       signal: controller.signal,
+      tools: toolDefinitions,
+      maxToolRounds: 5,
+      executeTool: async (name, args) => {
+        const startedAt = Date.now()
+        reportStatus('tool', `正在调用 ${name}`, 'active')
+        try {
+          const result = await executeChatTool(event, { name, args, requestId })
+          toolRuns.push({ name, ok: true, durationMs: Date.now() - startedAt, summary: summarizeToolResult(result) })
+          reportStatus('tool', `${name} 执行完成`, 'done')
+          return result
+        } catch (error) {
+          const message = String((error && error.message) || error)
+          toolRuns.push({ name, ok: false, durationMs: Date.now() - startedAt, summary: message })
+          reportStatus('tool', `${name} 未执行：${message}`, 'done')
+          // 把失败如实交回模型，让它改用别的方式或向用户说明；不要吞掉变成「什么都没发生」
+          throw error
+        }
+      },
       onDelta: (text) => {
         if (!streamingStarted) {
           streamingStarted = true
@@ -849,6 +908,7 @@ async function streamChat(event, payload) {
         reasoning: separated.reasoning,
         durationMs: Date.now() - startedAt,
         processSteps,
+        toolRuns,
         proposals: parsed.accepted.map((p) => ({
           id: p.id,
           rel: p.rel,
@@ -866,6 +926,8 @@ async function streamChat(event, payload) {
   } finally {
     clearTimeout(timer)
     activeChats.delete(requestId)
+    // 这一轮结束了，还在等的审批不可能再有下文 —— 一起作废，免得留着一堆挂起的等待方。
+    cancelChatApprovals('本轮对话已结束')
   }
 }
 
@@ -1093,6 +1155,131 @@ function getTaskToolRegistry() {
   })
   taskToolRegistry = registry
   return registry
+}
+
+/* ============================================================
+ * 本机对话的工具执行与审批（v0.5.x 工具调用框架）
+ *
+ * 平台任务走服务端 ActionApproval，本机对话走 local-approval 的本地门。
+ * 两者刻意分开：本机工具操作的是本机文件，不需要、也不应该在断网时不可用。
+ *
+ * 三道门是独立的，缺一不可：
+ *   ① 设置里的工具授权（哪些工具允许被调用）
+ *   ② 入参校验（参数本身是否合法，见 tool-registry 的 validateArgs）
+ *   ③ 一次性审批（高风险动作必须由用户在对话里当场批准，且绑定参数指纹）
+ * ============================================================ */
+
+const localApprovals = createApprovalGate({ env: process.env })
+
+/** 当前等待用户决定的审批：approvalId → { resolve, reject } */
+const pendingChatApprovals = new Map()
+
+/** 本机对话可用的工具授权。设置关掉就一个都不给。 */
+function chatToolGrants() {
+  const settings = readSettings()
+  const tools = settings.tools || DEFAULT_TOOL_SETTINGS
+  if (!tools.enabled) return []
+  return [...new Set((tools.allowed || []).map(String))]
+}
+
+/** 发给模型的工具定义（按授权过滤后的最小集）。 */
+function chatToolDefinitions() {
+  return getTaskToolRegistry().describe(chatToolGrants())
+}
+
+/** 向界面发起一次审批，等待用户决定。超时与中断都会让等待方收到拒绝。 */
+function requestLocalApproval(event, { tool, args, fingerprint, risk, requestId }) {
+  const record = localApprovals.request({ tool, args, risk, fingerprint })
+  if (!event.sender.isDestroyed()) {
+    event.sender.send('chat:approval', {
+      requestId,
+      approval: {
+        id: record.id,
+        tool: record.tool,
+        risk: record.risk,
+        argsPreview: record.argsPreview,
+        expiresAt: record.expiresAt,
+      },
+    })
+  }
+  return new Promise((resolve, reject) => {
+    const timeout = Math.max(1000, record.expiresAt - Date.now())
+    const timer = setTimeout(() => {
+      if (!pendingChatApprovals.has(record.id)) return
+      pendingChatApprovals.delete(record.id)
+      localApprovals.cancel(record.id)
+      reject(new Error(`等待批准超时：${tool}`))
+    }, timeout)
+    timer.unref?.()
+    pendingChatApprovals.set(record.id, {
+      resolve: (value) => { clearTimeout(timer); resolve(value) },
+      reject: (error) => { clearTimeout(timer); reject(error) },
+    })
+  })
+}
+
+/** 用户在界面上做出决定。 */
+function decideChatApproval(approvalId, decision, note) {
+  const key = String(approvalId || '')
+  const waiter = pendingChatApprovals.get(key)
+  const record = localApprovals.decide(key, decision, note)
+  if (!waiter) return { ok: true, status: record.status, late: true }
+  pendingChatApprovals.delete(key)
+  if (record.status === 'APPROVED') waiter.resolve(record)
+  else waiter.reject(Object.assign(new Error('用户拒绝了该动作'), { code: 'APPROVAL_REJECTED' }))
+  return { ok: true, status: record.status }
+}
+
+/** 整轮对话被中止时，把所有还在等待的审批作废并叫醒等待方 —— 否则它们会一直挂着。 */
+function cancelChatApprovals(reason) {
+  const waiting = [...pendingChatApprovals.values()]
+  pendingChatApprovals.clear()
+  localApprovals.cancelAllPending()
+  for (const waiter of waiting) waiter.reject(new Error(reason || '已中断'))
+}
+
+/** 本机对话里执行一次工具调用。 */
+async function executeChatTool(event, { name, args, requestId }) {
+  const registry = getTaskToolRegistry()
+  const grants = chatToolGrants()
+  const tool = registry.get(name)
+  if (!grants.includes(tool.name)) throw new Error('该工具未在本机设置中授权：' + tool.name)
+  // ⚠️ 入参校验必须在这里做，不能只依赖 registry.execute 内部那道。
+  // 高风险工具要等批准后才会走到 registry.execute —— 若把校验留在那里，
+  // 用户会先被弹窗打扰、点了批准、然后才看到「参数不合法」。
+  // 顺序必须是：授权 → 入参 → 审批 → 执行。
+  const checked = validateArgs(tool.inputSchema, args)
+  if (!checked.ok) {
+    const error = new Error('工具入参不合法：' + checked.errors.join('；'))
+    error.code = 'TOOL_ARGS_INVALID'
+    error.details = checked.errors
+    throw error
+  }
+  if (!tool.requiresApproval) return registry.execute(name, args, { grants })
+
+  const fingerprint = actionFingerprint(name, args)
+  // 注意传的是工具**名字**，不是工具对象：
+  // 审批记录里的 tool 会被 String() 化后展示给用户、也要参与一致性比对，
+  // 传对象进去会变成 "[object Object]"，界面看不懂、消费时还会报「工具不一致」。
+  const approval = await requestLocalApproval(event, { tool: name, args, fingerprint, risk: tool.risk, requestId })
+  // 从「用户点了批准」到「真正执行」之间隔着一次 IPC 往返，参数必须在放行前再对一遍。
+  localApprovals.consume(approval.id, { tool: name, fingerprint })
+  return registry.execute(name, args, { grants, approval: { fingerprint, consumed: true } })
+}
+
+/** 把工具返回压成一句可展示的说明。工具输出可能很大，界面只需要知道「发生了什么」。 */
+function summarizeToolResult(result) {
+  if (result === null || result === undefined) return '已完成'
+  if (typeof result === 'string') return result.length > 200 ? result.slice(0, 200) + '…' : result
+  if (Array.isArray(result)) return `返回 ${result.length} 项`
+  if (typeof result === 'object') {
+    if (Array.isArray(result.items)) return `命中 ${result.items.length} 项`
+    if (Array.isArray(result.entries)) return `列出 ${result.entries.length} 项`
+    if (typeof result.path === 'string') return result.path
+    const keys = Object.keys(result)
+    return keys.length ? `返回 ${keys.slice(0, 6).join('、')}` : '已完成'
+  }
+  return String(result)
 }
 
 const APPROVAL_POLL_MS = 1000
@@ -1927,6 +2114,149 @@ async function selfTestWriter() {
  * （所有对话只活在内存里，关掉应用就全丢）。其余覆盖多会话隔离、
  * 路径安全、损坏文件容错。
  */
+/**
+ * 工具调用与审批冒烟（v0.5.x）。
+ *
+ * 走的是真实链路 —— 真的发 chat:approval 事件、真的等决定、真的执行；
+ * 只是「谁来点按钮」由自检自己扮演。这样测到的是实际分支，不是另修一条捷径。
+ *
+ * 覆盖三道门是否各自独立生效：
+ *   ① 授权（没授权就不该进入审批流程）
+ *   ② 入参校验（不合法不该打扰用户去批准一个本来就会被拒的动作）
+ *   ③ 一次性审批（拒绝不落盘、批准才落盘）
+ */
+async function selfTestToolApproval() {
+  const fails = []
+  // 工具授权与执行都要求「已登录」的账户上下文。这里显式挡一道，
+  // 否则抛出的是一句「尚未登录」，会把「前面的步骤已经把会话弄丢了」这个真实原因藏起来。
+  let originalTools
+  try {
+    originalTools = readSettings().tools
+  } catch (error) {
+    return ['本项自检需要已登录的账户上下文，实际：' + String((error && error.message) || error)]
+  }
+  const previousRoot = workspaceRoot
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-tool-'))
+  const targetRel = 'approval-smoke.txt'
+  const targetAbs = path.join(tempRoot, targetRel)
+
+  // 自检绝不能挂起：一旦某个 await 等不到结果，整个冒烟会被拖到进程被超时杀掉，
+  // 而且什么都看不出来。所有等待统一加护栏，超时即失败并给出当时的状态。
+  const withTimeout = (promise, label) =>
+    Promise.race([
+      promise.then((value) => ({ timedOut: false, value }), (error) => ({ timedOut: false, error })),
+      new Promise((resolve) => setTimeout(() => resolve({ timedOut: true, label }), 3000)),
+    ])
+
+  // 假 event：把待批请求收下来。事件是在 requestLocalApproval 里同步发出的，
+  // 所以调用完 executeChatTool 就能拿到 —— 不需要等轮询。
+  const pending = []
+  const fakeEvent = {
+    sender: {
+      isDestroyed: () => false,
+      send: (channel, payload) => { if (channel === 'chat:approval') pending.push(payload) },
+    },
+  }
+  /** 取走最近一条待批请求并做出决定；取不到就返回 null（调用方据此报失败）。 */
+  const decideNext = (decision, note) => {
+    const item = pending.shift()
+    if (!item) return null
+    decideChatApproval(item.approval.id, decision, note)
+    return item.approval
+  }
+  const describe = (outcome) => {
+    if (outcome.timedOut) return `等待超时（${outcome.label}，当时待批 ${pending.length} 条）`
+    if (outcome.error) {
+      // 带上错误 code：断言看的是 code，只有 message 的话断言永远匹配不上
+      const code = outcome.error && outcome.error.code ? outcome.error.code + ' ' : ''
+      return code + String((outcome.error && outcome.error.message) || outcome.error)
+    }
+    return ''
+  }
+
+  try {
+    workspaceRoot = tempRoot
+
+    // ① 授权门：没授权就直接拒，且不该发出审批请求
+    writeSettings({ tools: { enabled: true, allowed: ['workspace.list'] } })
+    const denied = describe(await withTimeout(
+      executeChatTool(fakeEvent, { name: 'workspace.write', args: { path: targetRel, content: 'x' }, requestId: 'smoke' }),
+      '未授权拒绝',
+    ))
+    if (!/未在本机设置中授权/.test(denied)) fails.push('未授权的工具应直接拒绝，实际：' + denied)
+    if (pending.length) fails.push('未授权的调用不该发出审批请求')
+
+    writeSettings({ tools: { enabled: false, allowed: ['workspace.list', 'workspace.write'] } })
+    if (chatToolGrants().length !== 0) fails.push('关闭总开关后不应还有任何授权')
+
+    // ② 入参校验门：不合法要在审批之前挡下
+    writeSettings({ tools: { enabled: true, allowed: ['workspace.write'] } })
+    const invalid = describe(await withTimeout(
+      executeChatTool(fakeEvent, { name: 'workspace.write', args: { path: targetRel }, requestId: 'smoke' }),
+      '入参校验',
+    ))
+    if (invalid.indexOf('TOOL_ARGS_INVALID') < 0) fails.push('缺必填参数应报 TOOL_ARGS_INVALID，实际：' + invalid)
+    if (pending.length) fails.push('参数不合法时不该打扰用户去批准')
+
+    // 走向审批用例之前先清干净：上一步若意外留下一条待批请求，
+    // 下一步的 decideNext 就会把决定发给错的那条，后面全部超时 —— 症状与原因相距很远。
+    if (pending.length) {
+      fails.push('入参校验步骤不该留下待批请求，实际残留 ' + pending.length + ' 条')
+      pending.length = 0
+    }
+
+    // ③ 审批门 · 拒绝：不落盘
+    const rejectedRun = executeChatTool(fakeEvent, {
+      name: 'workspace.write', args: { path: targetRel, content: '不应该落盘' }, requestId: 'smoke',
+    })
+    if (!decideNext('REJECT', '自检拒绝')) fails.push('应发出审批请求（拒绝用例）')
+    const rejectOutcome = await withTimeout(rejectedRun, '拒绝用例')
+    if (!/拒绝/.test(describe(rejectOutcome))) {
+      fails.push('拒绝后应抛「用户拒绝」，实际：' + (describe(rejectOutcome) || '正常返回了'))
+    }
+    if (fs.existsSync(targetAbs)) fails.push('拒绝后文件不该存在')
+
+    // ③ 审批门 · 批准：真的落盘
+    const approvedRun = executeChatTool(fakeEvent, {
+      name: 'workspace.write', args: { path: targetRel, content: '经批准写入' }, requestId: 'smoke',
+    })
+    const approval = decideNext('APPROVE', '自检批准')
+    if (!approval) fails.push('应发出审批请求（批准用例）')
+    const approveOutcome = await withTimeout(approvedRun, '批准用例')
+    if (approveOutcome.timedOut || approveOutcome.error) {
+      fails.push('批准后应执行成功，实际：' + describe(approveOutcome))
+    } else {
+      const expectedBytes = Buffer.byteLength('经批准写入', 'utf8')
+      if (!approveOutcome.value || approveOutcome.value.bytes !== expectedBytes) {
+        fails.push('批准后应写入文件，实际：' + JSON.stringify(approveOutcome.value))
+      }
+      if (!fs.existsSync(targetAbs)) fails.push('批准后文件应存在')
+      else if (fs.readFileSync(targetAbs, 'utf8') !== '经批准写入') fails.push('写入内容不符')
+    }
+
+    // 批准只对这一次有效：同一个工具换个参数再调一次，必须重新走审批
+    // （这里刻意换路径：同一路径第二次写会被 overwrite 守卫挡下，那是另一条规则，
+    //   混在一起会让失败原因变得含混）
+    const secondRel = 'approval-smoke-2.txt'
+    const secondRun = executeChatTool(fakeEvent, {
+      name: 'workspace.write', args: { path: secondRel, content: '第二次' }, requestId: 'smoke',
+    })
+    if (!decideNext('APPROVE', '第二次')) fails.push('第二次调用应重新请求审批')
+    const secondOutcome = await withTimeout(secondRun, '第二次调用')
+    if (secondOutcome.timedOut || secondOutcome.error) {
+      fails.push('重新批准后应能再次执行，实际：' + describe(secondOutcome))
+    } else if (!fs.existsSync(path.join(tempRoot, secondRel))) {
+      fails.push('重新批准后应写入第二个文件')
+    }
+  } finally {
+    // 恢复现场：自检不能把用户（或后续断言）的授权状态改掉
+    workspaceRoot = previousRoot
+    writeSettings({ tools: originalTools })
+    try { fs.rmSync(tempRoot, { recursive: true, force: true }) } catch { /* 清不掉不影响结论 */ }
+  }
+  return fails
+}
+
 async function selfTestConversations() {
   const C = require('./conversations.cjs')
   const fails = []
@@ -3503,6 +3833,7 @@ ipcMain.handle('settings:get', () => {
     encryptionAvailable: safeStorage.isEncryptionAvailable(),
     userDataDir: app.getPath('userData'),
     abilities: s.abilities || defaultAbilities(),
+    tools: s.tools || { enabled: DEFAULT_TOOL_SETTINGS.enabled, allowed: DEFAULT_TOOL_SETTINGS.allowed.slice() },
   }
 })
 
@@ -3589,8 +3920,17 @@ ipcMain.handle('miniapp:pairing', () => { requireUser(); return createPairing() 
 ipcMain.handle('miniapp:unbind', () => { requireUser(); return unbindMiniapp() })
 
 ipcMain.on('chat:abort', (_e, requestId) => {
+  // 先叫醒所有等待审批的地方：光 abort 模型请求不会让它们醒过来，
+  // 那些 Promise 会一直挂着，界面上的审批卡片也永远不会消失。
+  cancelChatApprovals('用户已中断')
   const c = activeChats.get(requestId)
   if (c) c.abort()
+})
+
+/** 用户对本机工具动作做出批准 / 拒绝。 */
+ipcMain.handle('chat:approval:decide', (_e, approvalId, decision, note) => {
+  requireUser()
+  return decideChatApproval(approvalId, decision === 'APPROVE' ? 'APPROVE' : 'REJECT', note)
 })
 
 /* ============================================================
@@ -3686,6 +4026,14 @@ app.whenReady().then(async () => {
                clickByText(/新建账户|注册/)
                // 等表单真正出现再填，而不是赌一个固定的 150ms
                const formReady = await waitFor(() => document.querySelector('.auth-body input'))
+               // ⚠️ 必须先显式切回「离线本机」。
+               // 授权页会在「127.0.0.1:8080 有服务端应答」时自动切到平台账户（见 AuthScreen
+               // 的连接测试分支），于是注册会被打到一台真实服务端上 ——
+               // 而自检用的是固定用户名，第二次跑就会 409「用户名已存在」，
+               // 表现为「注册点了没反应、主界面不出现」，跟被测代码毫无关系。
+               // 自检必须自带环境：不依赖本机有没有服务端在跑。
+               clickByText(/离线本机/)
+               await sleep(220)
                // 字段必须按 label 文案定位，不能按顺序取。
                // 授权页 .auth-body 的第一个 input 是「风候服务端地址」，早期实现用
                // texts[0] 当用户名，把地址框填成了用户名 —— 而用户名一直是空的，
@@ -4089,6 +4437,29 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                }
              }
 
+             // ---- 本机工具授权区块（v0.5.x 工具调用框架）----
+             // 行类名刻意与多模态能力分开（.tool-row vs .ability-row），
+             // 否则上面那条「多模态能力应有 4 行」会数到工具行上去。
+             const toolProbe = { rows: 0, labels: [], toggleHides: 0 }
+             try {
+               toolProbe.rows = document.querySelectorAll('.tool-row').length
+               toolProbe.labels = [...document.querySelectorAll('.tool-grant-block .ability-name')].map((el) =>
+                 (el.textContent || '').trim(),
+               )
+               const master = document.querySelector('.tool-grant-block .tool-row input[type="checkbox"]')
+               if (master) {
+                 master.click()
+                 await sleep(220)
+                 const off = document.querySelectorAll('.tool-row').length
+                 master.click() // 还原，避免把这个状态写进配置
+                 await sleep(220)
+                 const back = document.querySelectorAll('.tool-row').length
+                 toolProbe.toggleHides = off < toolProbe.rows && back === toolProbe.rows ? 1 : 0
+               }
+             } catch (e) {
+               toolProbe.error = String(e).slice(0, 120)
+             }
+
              // ---- abilities 持久化链路 ----
              // 保存 → 读回 → 比对。写入带未知字段的脏数据，后端白名单清洗后
              // 应只剩已知字段，且值如实落盘；未知能力（evilKey）应被丢弃。
@@ -4155,6 +4526,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                cardOff,
                cardPick,
                abilityProbe,
+               toolProbe,
                abilityPersist,
                authShownFirst,
                registerClicked,
@@ -4307,6 +4679,14 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             info.abilityProbe.toggledWorks,
         )
         console.log(
+          '[smoke] tools=' +
+            info.toolProbe.rows +
+            ' rows ' +
+            JSON.stringify(info.toolProbe.labels) +
+            ' master_toggle=' +
+            info.toolProbe.toggleHides,
+        )
+        console.log(
           '[smoke] batch=' +
             info.batchProbe.entered +
             ' checks=' +
@@ -4365,6 +4745,11 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] account_cases=' + (accountFails.length === 0 ? 'pass' : 'FAIL(' + accountFails.length + ')'))
         for (const f of accountFails) console.error('[smoke]   ' + f)
 
+        // 工具调用与审批冒烟：授权 / 入参校验 / 一次性审批（拒绝不落盘、批准才落盘）
+        const toolApprovalFails = await selfTestToolApproval()
+        console.log('[smoke] tool_approval_cases=' + (toolApprovalFails.length === 0 ? 'pass' : 'FAIL(' + toolApprovalFails.length + ')'))
+        for (const f of toolApprovalFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -4376,6 +4761,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['writer_cases', writerFails.length === 0],
           ['conv_cases', convFails.length === 0],
           ['account_cases', accountFails.length === 0],
+          ['tool_approval_cases', toolApprovalFails.length === 0],
           ['workspace_channel', info.workspace === 'function'],
           ['retrieval_channel', info.retrieval === 'function'],
           ['sources_channel', info.sourcesChannel === 'function'],
@@ -4435,6 +4821,15 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             ),
           ],
           ['abilities_toggle', info.abilityProbe.toggledWorks === 1],
+          // 本机工具授权：默认 1 个总开关 + 5 个已注册工具，关掉总开关应把工具行收起来
+          ['tools_rows', info.toolProbe.rows === 6],
+          [
+            'tools_labels',
+            ['列出资料目录', '读取资料文件', '在资料中搜索', '检索资料库', '写入或覆盖文件'].every((t) =>
+              info.toolProbe.labels.includes(t),
+            ),
+          ],
+          ['tools_master_toggle', info.toolProbe.toggleHides === 1],
           // 持久化：保存 → 读回一致；未知能力与未知字段被白名单丢弃
           ['abilities_persist', info.abilityPersist.roundTrip === true],
           ['abilities_sanitized', info.abilityPersist.dirtyDropped === true],

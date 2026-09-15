@@ -1394,6 +1394,73 @@ body,
 }
 .src-chip > .ic { color: var(--text-3); }
 
+/* ---------------- 本机工具调用（v0.5.x） ----------------
+ * 调用留痕用与「引用了」同一套 chip 形态，用户不必再学一种视觉；
+ * 失败的那一条要能被一眼挑出来。 */
+.toolrun-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
+.toolrun-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+}
+.toolrun-chip > .ic { color: var(--accent); }
+.toolrun-chip em { font-style: normal; color: var(--text-3); }
+.toolrun-chip.failed { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+.toolrun-chip.failed > .ic { color: var(--warn); }
+
+.risk-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+}
+.risk-tag.medium { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+.risk-tag.high,
+.risk-tag.critical { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+
+/* 审批卡片：阻塞性提示，放在输入框上方，滚到哪儿都看得见 */
+.approval-bar {
+  margin: 0 22px 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  box-shadow: var(--shadow-sm);
+}
+.approval-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.approval-head strong { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
+.approval-risk {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--warn);
+  color: #fff;
+  font-size: var(--fs-2xs);
+}
+.approval-tool { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-2xs); color: var(--text-3); }
+.approval-hint { margin: 6px 0 0; font-size: var(--fs-xs); color: var(--text-2); line-height: 1.5; }
+.approval-args {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.approval-actions { display: flex; gap: 8px; margin-top: 10px; }
+
 /* ---------------- 输入区 ---------------- */
 .composer { padding: 10px 22px 14px; background: var(--bg); }
 
@@ -1709,6 +1776,10 @@ body,
   font-size: var(--fs-2xs);
 }
 .abilities-block { display: block; }
+/* 本机工具授权用同一套观感，但**必须**另起一个行类名：
+   自检探针用 .ability-row 统计「多模态能力有几行」，
+   共用类名会让那项断言数出别的东西 —— 视觉可以复用，语义锚点不能。 */
+.tool-grant-block { display: block; }
 
 .ability-list {
   display: flex;
@@ -1717,14 +1788,16 @@ body,
   margin-top: 2px;
 }
 
-.ability-row {
+.ability-row,
+.tool-row {
   padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel-2);
   transition: border-color 0.14s ease;
 }
-.ability-row.on { border-color: var(--accent-border); }
+.ability-row.on,
+.tool-row.on { border-color: var(--accent-border); }
 
 .ability-toggle {
   display: flex;

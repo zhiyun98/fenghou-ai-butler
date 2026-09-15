@@ -91,6 +91,29 @@ function defaultAbilities(): Record<AbilityKey, AbilityConfig> {
   return o
 }
 
+/**
+ * 本机工具授权（v0.5.x 工具调用框架）。
+ *
+ * 默认只放**只读**工具：让「让助手看看我的资料」开箱可用，
+ * 而会改动磁盘的工具必须由用户显式打开 —— 最小权限。
+ * 即便打开了，每一次改动仍然要过一次性审批，两道门是独立的。
+ */
+interface ToolGrantState {
+  enabled: boolean
+  allowed: string[]
+}
+
+/** 客户端兜底默认值：与主进程 DEFAULT_TOOL_SETTINGS 保持一致 */
+const DEFAULT_READ_TOOLS = ['workspace.list', 'workspace.read', 'workspace.search', 'knowledge.search']
+
+const DEFAULT_TOOL_GRANT: ToolGrantState = { enabled: true, allowed: DEFAULT_READ_TOOLS.slice() }
+
+interface ToolCatalogItem {
+  name: string
+  description: string
+  risk: string
+}
+
 interface SettingsState {
   provider: string
   baseUrl: string
@@ -103,6 +126,7 @@ interface SettingsState {
   encryptionAvailable: boolean
   userDataDir: string
   abilities: Record<AbilityKey, AbilityConfig>
+  tools: ToolGrantState
 }
 
 interface Msg {
@@ -121,6 +145,25 @@ interface Msg {
   proposalIds?: string[]
   /** 写入提议被拒绝的原因（越界 / 密钥文件 / 超限等） */
   writeErrors?: string[]
+  /** 本次回答调用了哪些本机工具（含成功与失败），用于回看「它到底做了什么」 */
+  toolRuns?: ToolRun[]
+}
+
+/** 一次本机工具调用的留痕。 */
+interface ToolRun {
+  name: string
+  ok: boolean
+  durationMs: number
+  summary: string
+}
+
+/** 等待用户批准的本机工具动作。不批准就不执行。 */
+interface ChatApproval {
+  id: string
+  tool: string
+  risk: string
+  argsPreview: string
+  expiresAt: number
 }
 
 interface ChatChunk {
@@ -375,6 +418,10 @@ interface FenghouApi {
   onChatChunk: (cb: (d: ChatChunk) => void) => () => void
   onChatStatus: (cb: (d: ChatStatus) => void) => () => void
   onChatSources: (cb: (d: { requestId: string; sources: SourceRef[] }) => void) => () => void
+  /** 订阅「需要用户批准的本机工具动作」（v0.5.x 工具调用框架） */
+  onChatApproval: (cb: (d: { requestId: string; approval: ChatApproval }) => void) => () => void
+  /** 对本机工具动作做出批准 / 拒绝 —— 不批准就不执行 */
+  decideChatApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
 
   /* 本地资料（只读） */
   pickWorkspace: () => Promise<{ ok: boolean; root?: string; canceled?: boolean }>
@@ -440,6 +487,8 @@ interface FenghouApi {
       durationMs?: number
       processSteps?: ProcessStep[]
       proposals: { id: string; rel: string; bytes: number; overwrite: boolean }[]
+      /** 本次回答调用过的本机工具（v0.5.x）；没调过则为空 */
+      toolRuns?: ToolRun[]
       errors: string[]
     }) => void,
   ) => () => void
@@ -637,6 +686,31 @@ function cleanErr(e: unknown): string {
   return (i >= 0 ? raw.slice(i + marker.length) : raw).trim()
 }
 
+/**
+ * 工具名 → 人话。
+ * 审批卡片上直接摆 `workspace.write` 用户看不懂，也就无从判断该不该批准。
+ * 这里是纯映射，未登记的工具名原样返回（宁可显示技术名，也不要显示错的解释）。
+ */
+const TOOL_LABELS: Record<string, string> = {
+  'workspace.list': '列出资料目录',
+  'workspace.read': '读取资料文件',
+  'workspace.search': '在资料中搜索',
+  'knowledge.search': '检索资料库',
+  'workspace.write': '写入或覆盖文件',
+}
+
+function toolDisplayName(tool: string): string {
+  return TOOL_LABELS[tool] || tool
+}
+
+/** 风险等级 → 展示标签。 */
+function riskLabel(risk: string): string {
+  if (risk === 'CRITICAL') return '极高风险'
+  if (risk === 'HIGH') return '高风险'
+  if (risk === 'MEDIUM') return '需确认'
+  return '只读'
+}
+
 export default function App() {
   const [agent, setAgent] = useState<Agent>(AGENTS[0])
   const [agentPrompt, setAgentPrompt] = useState<string | null>(null)
@@ -647,6 +721,8 @@ export default function App() {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  /** 正在等待用户批准的本机工具动作；为 null 表示没有待批动作 */
+  const [pendingApproval, setPendingApproval] = useState<ChatApproval | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   /** 新建聊天页里选中的能力。空会话切到该视图时默认为 chat；
    * 切到 chat 视图后该状态不再被读取，但保留以便重新进入空状态时恢复。 */
@@ -863,13 +939,26 @@ export default function App() {
     })
   }, [])
 
+  /* ---------------- 本机工具审批（v0.5.x） ----------------
+   * 高风险工具在真正执行前会停下来等用户点头。这里把请求存进状态，
+   * 由审批卡片呈现；用户点下按钮后才回主进程放行。
+   * 只保留最新一条：同一时刻不该有多个弹窗互相盖住。
+   * ------------------------------------------ */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api) return
+    return api.onChatApproval(({ approval }) => setPendingApproval(approval))
+  }, [])
+
   /* ---------------- 回答结束：换成干净正文，并挂上写入提议 ---------------- */
   useEffect(() => {
     const api = window.fenghou
     if (!api) return
-    return api.onChatFinal(({ requestId, text, reasoning, durationMs, processSteps, proposals, errors }) => {
+    return api.onChatFinal(({ requestId, text, reasoning, durationMs, processSteps, proposals, errors, toolRuns }) => {
       const meta = requestMetaRef.current.get(requestId)
       if (!meta) return
+      // 这一轮已经结束，不会再有待批动作了；留着卡片只会让用户对着废按钮发呆。
+      setPendingApproval(null)
       // 按消息 id 定位，不假设「最后一条就是它」：
       // chat:final 与 sendChat 的 Promise 结算存在竞态，期间用户可能已发了下一条。
       const targetId = meta.messageId
@@ -888,6 +977,7 @@ export default function App() {
                 streaming: false,
                 sources: meta.sources.length ? meta.sources : m.sources,
                 proposalIds: proposals.map((p) => p.id),
+                toolRuns: toolRuns?.length ? toolRuns : undefined,
                 writeErrors: errors.length ? errors : undefined,
               }
             : m,
@@ -1420,6 +1510,24 @@ export default function App() {
     if (!r.ok && r.message) setNotice(r.message)
     else if (on) {
       setNotice('写入能力已开启。模型只能「提议」写入，每条都需要你确认后才会落盘。')
+    }
+  }
+
+  /**
+   * 对本机工具动作做出批准 / 拒绝。
+   *
+   * 卡片先消失再回主进程：用户点过一次就不该能再点第二次 ——
+   * 批准是一次性的，重复点击只会拿到一条「已被消费」的错误。
+   */
+  const decideApproval = async (decision: 'APPROVE' | 'REJECT') => {
+    const api = window.fenghou
+    const current = pendingApproval
+    if (!api || !current) return
+    setPendingApproval(null)
+    try {
+      await api.decideChatApproval(current.id, decision)
+    } catch (e) {
+      setNotice('审批未生效：' + (e instanceof Error ? e.message : String(e)))
     }
   }
 
@@ -2234,6 +2342,22 @@ export default function App() {
                       ))}
                     </div>
                   )}
+                  {m.toolRuns && m.toolRuns.length > 0 && (
+                    <div className="toolrun-row">
+                      <span className="src-label">调用了</span>
+                      {m.toolRuns.map((run, i) => (
+                        <span
+                          key={i}
+                          className={`toolrun-chip ${run.ok ? '' : 'failed'}`}
+                          title={run.summary}
+                        >
+                          <IconSparkles size={11} />
+                          {toolDisplayName(run.name)}
+                          <em>{run.ok ? Math.max(1, Math.round(run.durationMs / 1000)) + 's' : '未执行'}</em>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {m.writeErrors && m.writeErrors.length > 0 && (
                     <div className="proposal-errors">
                       {m.writeErrors.map((e, i) => (
@@ -2311,6 +2435,35 @@ export default function App() {
               </div>
               )
             })}
+          </div>
+        )}
+
+        {/* 本机工具审批卡片。
+            放在 composer 上方而不是消息流里：它是**阻塞性**的 ——
+            不批准助手就停在那里等，用户滚到别处也得能看见。 */}
+        {pendingApproval && (
+          <div className="approval-bar">
+            <div className="approval-head">
+              <span className={`approval-risk ${pendingApproval.risk.toLowerCase()}`}>
+                {pendingApproval.risk === 'CRITICAL' ? '极高风险' : pendingApproval.risk === 'HIGH' ? '高风险' : '需确认'}
+              </span>
+              <strong>{toolDisplayName(pendingApproval.tool)}</strong>
+              <span className="approval-tool">{pendingApproval.tool}</span>
+            </div>
+            <p className="approval-hint">
+              助手请求执行一次本机操作。批准只对**这一次、这些参数**有效，改动参数需要重新批准。
+            </p>
+            {pendingApproval.argsPreview && <pre className="approval-args">{pendingApproval.argsPreview}</pre>}
+            <div className="approval-actions">
+              <button className="send-btn sm" onClick={() => void decideApproval('APPROVE')}>
+                <IconCheck size={13} />
+                批准这一次
+              </button>
+              <button className="ghost-btn sm" onClick={() => void decideApproval('REJECT')}>
+                <IconX size={13} />
+                拒绝
+              </button>
+            </div>
           </div>
         )}
 
@@ -2439,10 +2592,21 @@ function SettingsPanel({
   const [abilities, setAbilities] = useState<Record<AbilityKey, AbilityConfig>>(
     settings.abilities ?? defaultAbilities(),
   )
+  const [toolGrant, setToolGrant] = useState<ToolGrantState>(settings.tools ?? DEFAULT_TOOL_GRANT)
+  const [toolCatalog, setToolCatalog] = useState<ToolCatalogItem[]>([])
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [models, setModels] = useState<string[]>([])
   const [loadingModels, setLoadingModels] = useState(false)
+
+  // 工具目录从主进程的注册表读，不在前端再写一份名单 ——
+  // 否则新增工具时前端会「看不见」，用户也就无法授权。
+  useEffect(() => {
+    void window.fenghou?.platformToolCatalog().then((result) => {
+      const list = (result as { tools?: ToolCatalogItem[] } | undefined)?.tools
+      if (Array.isArray(list)) setToolCatalog(list)
+    })
+  }, [])
 
   const preset = settings.presets[provider]
 
@@ -2464,6 +2628,7 @@ function SettingsPanel({
       temperature,
       systemPrompt,
       abilities,
+      tools: toolGrant,
     }
     if (apiKey.trim()) patch.apiKey = apiKey.trim()
     await window.fenghou?.saveSettings(patch)
@@ -2677,6 +2842,63 @@ function SettingsPanel({
             </div>
             <span className="field-note">
               现在保存的是配置本身；对应的生成功能会在后续版本接入。API Key 沿用上方统一配置。
+            </span>
+          </div>
+
+          {/* ---------- 本机工具授权（v0.5.x 工具调用框架） ----------
+              默认只放只读工具；会改动磁盘的一律要用户显式打开 —— 最小权限。
+              即便打开了，每一次改动仍然要过一次性审批：授权与审批是两道独立的门。
+              名单来自主进程的工具注册表，前端不另写一份，免得新增工具时用户无从授权。 */}
+          <div className="field tool-grant-block">
+            <span className="field-label">
+              本机工具授权
+              <em className="field-note-inline">助手可以调用哪些本机能力</em>
+            </span>
+            <div className="ability-list">
+              <div className={`tool-row ${toolGrant.enabled ? 'on' : ''}`}>
+                <label className="ability-toggle">
+                  <input
+                    type="checkbox"
+                    checked={toolGrant.enabled}
+                    onChange={(e) => setToolGrant((prev) => ({ ...prev, enabled: e.target.checked }))}
+                  />
+                  <span className="ability-name">允许助手调用本机工具</span>
+                  <span className="ability-hint">关掉后助手只能纯文本回答，完全不会碰你的文件</span>
+                </label>
+              </div>
+              {toolGrant.enabled &&
+                toolCatalog.map((tool) => {
+                  const allowed = toolGrant.allowed.includes(tool.name)
+                  const needsApproval = tool.risk !== 'READ'
+                  return (
+                    <div key={tool.name} className={`tool-row ${allowed ? 'on' : ''}`}>
+                      <label className="ability-toggle">
+                        <input
+                          type="checkbox"
+                          checked={allowed}
+                          onChange={(e) =>
+                            setToolGrant((prev) => ({
+                              ...prev,
+                              allowed: e.target.checked
+                                ? [...prev.allowed, tool.name]
+                                : prev.allowed.filter((n) => n !== tool.name),
+                            }))
+                          }
+                        />
+                        <span className="ability-name">{toolDisplayName(tool.name)}</span>
+                        <span className={`risk-tag ${tool.risk.toLowerCase()}`}>{riskLabel(tool.risk)}</span>
+                        <span className="ability-hint">
+                          {tool.description}
+                          {needsApproval && allowed ? ' · 每次执行仍需你当场批准' : ''}
+                        </span>
+                      </label>
+                    </div>
+                  )
+                })}
+            </div>
+            <span className="field-note">
+              授权只决定「助手可以请求什么」。会改动磁盘的动作每一次都要你在对话里当场批准，
+              且批准只对那一次、那些参数有效。
             </span>
           </div>
 

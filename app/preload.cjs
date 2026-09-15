@@ -145,6 +145,18 @@ const api = {
     ipcRenderer.on('chat:sources', handler)
     return () => ipcRenderer.removeListener('chat:sources', handler)
   },
+  /**
+   * 订阅「需要用户批准的本机工具动作」。
+   * 这是对话里唯一需要用户当场介入的环节 —— 不批准就不执行。
+   */
+  onChatApproval: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('chat:approval', handler)
+    return () => ipcRenderer.removeListener('chat:approval', handler)
+  },
+  /** 对本机工具动作做出批准 / 拒绝 */
+  decideChatApproval: (approvalId, decision, note) =>
+    ipcRenderer.invoke('chat:approval:decide', approvalId, decision, note),
 
   /* ---------------- 会话 ----------------
    * 记录存放在应用数据目录下的 conversations/ ，不去动用户的授权目录。

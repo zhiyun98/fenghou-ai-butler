@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { IconInfo, IconLogIn, IconUserPlus } from './icons'
 
 /* ============================================================
@@ -56,15 +56,29 @@ export function AuthScreen({
 
   const api = window.fenghou
 
+  /**
+   * 用户是否亲手选过账户类型。
+   *
+   * 后台的连接探测回来时会顺带把账户类型切到「平台账户」——那只是个更省事的**默认值**，
+   * 不能盖掉用户已经做出的显式选择。否则用户点了「离线本机」，一两秒后又被悄悄翻回去，
+   * 而界面上的输入框布局也跟着变，看起来就像点错了。
+   */
+  const accountKindPickedRef = useRef(false)
+
   useEffect(() => {
     api?.getPlatformConfig().then((r) => setServerUrl(r.baseUrl)).catch(() => {})
     api?.platformHealth().then((result) => {
       if (result.ok) {
         setPlatformAvailable(true)
-        setAccountKind('platform')
+        if (!accountKindPickedRef.current) setAccountKind('platform')
       }
     }).catch(() => {})
   }, [api])
+
+  const pickAccountKind = (kind: 'platform' | 'local') => {
+    accountKindPickedRef.current = true
+    setAccountKind(kind)
+  }
 
   const saveServerUrl = async (test = false) => {
     if (!api || urlBusy) return
@@ -139,11 +153,11 @@ export function AuthScreen({
         <div className="auth-tabs">
           <button className={`auth-tab ${accountKind === 'platform' ? 'active' : ''}`}
             disabled={!platformAvailable}
-            onClick={() => setAccountKind('platform')}>
+            onClick={() => pickAccountKind('platform')}>
             平台账户
           </button>
           <button className={`auth-tab ${accountKind === 'local' ? 'active' : ''}`}
-            onClick={() => setAccountKind('local')}>
+            onClick={() => pickAccountKind('local')}>
             离线本机
           </button>
         </div>
