@@ -65,6 +65,7 @@ const api = {
    * ------------------------------------------ */
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  testRuntime: (id, endpoint) => ipcRenderer.invoke('runtime:test', { id, endpoint }),
   testConnection: () => ipcRenderer.invoke('settings:test'),
   /** 拉取该 Key 实际可用的模型名（第三方网关的模型命名常与官方不同） */
   listModels: () => ipcRenderer.invoke('settings:listModels'),

@@ -128,6 +128,17 @@ interface SettingsState {
   userDataDir: string
   abilities: Record<AbilityKey, AbilityConfig>
   tools: ToolGrantState
+  runtime: string
+  runtimes: RuntimeDescriptor[]
+  runtimeEndpoints: Record<string, { endpoint: string; model: string }>
+}
+
+interface RuntimeDescriptor {
+  id: string
+  label: string
+  kind: string
+  description: string
+  capabilities: { tools: boolean; streaming: boolean; reasoning: boolean }
 }
 
 interface Msg {
@@ -405,6 +416,7 @@ interface FenghouApi {
   }) => Promise<{ ok: boolean; message?: string }>
   getSettings: () => Promise<SettingsState>
   saveSettings: (patch: Record<string, unknown>) => Promise<{ ok: boolean }>
+  testRuntime: (id: string, endpoint: string) => Promise<{ ok: boolean; message: string }>
   testConnection: () => Promise<{ ok: boolean; message: string; sample?: string }>
   listModels: () => Promise<{ ok: boolean; models?: string[]; count?: number; message?: string }>
   sendChat: (p: {
@@ -794,6 +806,7 @@ export default function App() {
   const [platformOpen, setPlatformOpen] = useState(false)
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
+  const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
   const [platformAgents, setPlatformAgents] = useState<PlatformAgent[]>([])
 
   useEffect(() => {
@@ -1739,7 +1752,7 @@ export default function App() {
           />
           <MenuItem icon={<IconSparkles size={16} />} label="智能体中心" onClick={() => setAgentPanelOpen(true)} />
           <MenuItem icon={<IconFolder size={16} />} label="工作空间" onClick={() => setPlatformOpen(true)} />
-          <MenuItem icon={<IconPlug size={16} />} label="能力中心" onClick={() => setAgentPanelOpen(true)} />
+          <MenuItem icon={<IconPlug size={16} />} label="能力中心" onClick={() => setCapabilityCenterOpen(true)} />
           <MenuItem icon={<IconListChecks size={16} />} label="任务调度" onClick={() => setTaskCenterOpen(true)} />
           <MenuItem
             icon={<IconDatabase size={16} />}
@@ -2595,9 +2608,65 @@ export default function App() {
       {miniappOpen && chStatus && <MiniappBindingPanel status={chStatus} onStatus={setChStatus} onClose={() => setMiniappOpen(false)} />}
       {platformOpen && !auth.localOnly && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
       {agentPanelOpen && !auth.localOnly && <AgentPanel onClose={() => setAgentPanelOpen(false)} onChanged={setPlatformAgents} />}
+      {capabilityCenterOpen && settings && (
+        <CapabilityCenterPanel
+          settings={settings}
+          onClose={() => setCapabilityCenterOpen(false)}
+          onSaved={setSettings}
+        />
+      )}
       {taskCenterOpen && !auth.localOnly && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}
     </div>
   )
+}
+
+function CapabilityCenterPanel({ settings, onSaved, onClose }: {
+  settings: SettingsState
+  onSaved: (settings: SettingsState) => void
+  onClose: () => void
+}) {
+  const [runtime, setRuntime] = useState(settings.runtime || 'native')
+  const [endpoints, setEndpoints] = useState(settings.runtimeEndpoints || {})
+  const [result, setResult] = useState<Record<string, { ok: boolean; message: string }>>({})
+  const external = settings.runtimes.filter((item) => item.kind === 'external')
+  const update = (id: string, key: 'endpoint' | 'model', value: string) => setEndpoints((previous) => ({
+    ...previous,
+    [id]: { endpoint: previous[id]?.endpoint || '', model: previous[id]?.model || 'default', [key]: value },
+  }))
+  const test = async (id: string) => {
+    const response = await window.fenghou?.testRuntime(id, endpoints[id]?.endpoint || '')
+    if (response) setResult((previous) => ({ ...previous, [id]: response }))
+  }
+  const save = async () => {
+    if (runtime !== 'native' && !endpoints[runtime]?.endpoint) {
+      setResult((previous) => ({ ...previous, [runtime]: { ok: false, message: '请先填写桥接地址并检测连接' } }))
+      return
+    }
+    await window.fenghou?.saveSettings({ runtime, runtimeEndpoints: endpoints })
+    const next = await window.fenghou?.getSettings()
+    if (next) onSaved(next)
+    onClose()
+  }
+  return <div className="overlay" onClick={onClose}><div className="panel capability-panel" onClick={(event) => event.stopPropagation()}>
+    <div className="panel-head"><div><h2>能力中心</h2><p>管理智能体执行引擎与联合会话能力</p></div><button className="icon-btn plain" onClick={onClose}>×</button></div>
+    <div className="panel-body">
+      <div className="runtime-grid">
+        <button className={`runtime-card ${runtime === 'native' ? 'active' : ''}`} onClick={() => setRuntime('native')}>
+          <strong>风候内置引擎</strong><span>稳定可用 · 支持工具审批、流式回复与思考过程</span><em>推荐</em>
+        </button>
+        {external.map((item) => <div key={item.id} className={`runtime-card external ${runtime === item.id ? 'active' : ''}`}>
+          <button className="runtime-select" onClick={() => setRuntime(item.id)}><strong>{item.label} 执行引擎</strong><span>{item.description}</span></button>
+          <label><span>桥接地址</span><input value={endpoints[item.id]?.endpoint || ''} onChange={(e) => update(item.id, 'endpoint', e.target.value)} placeholder="例如 http://127.0.0.1:9000/v1" /></label>
+          <label><span>默认模型</span><input value={endpoints[item.id]?.model || 'default'} onChange={(e) => update(item.id, 'model', e.target.value)} /></label>
+          <button className="ghost-btn sm" disabled={!endpoints[item.id]?.endpoint} onClick={() => void test(item.id)}>检测连接</button>
+          {result[item.id] && <div className={`runtime-result ${result[item.id].ok ? 'ok' : 'err'}`}>{result[item.id].message}</div>}
+        </div>)}
+      </div>
+      <div className="team-preview"><div><IconSparkles size={17} /><strong>联合会话</strong><em>基础编排已就绪</em></div><p>后续可将多个不同运行时的智能体组成团队，并行分析后由主智能体汇总。当前阶段尚未开放正式会话入口。</p></div>
+      <div className="field-note">外部引擎运行在独立进程中；文件访问、工具授权和审批仍由风候控制。正式启用前需要部署对应的风候桥接服务。</div>
+    </div>
+    <div className="panel-foot"><button className="ghost-btn" onClick={onClose}>取消</button><button className="send-btn" onClick={() => void save()}>保存能力配置</button></div>
+  </div></div>
 }
 
 function MiniappBindingPanel({ status, onStatus, onClose }: { status: ChannelStatus & { miniappBound?: boolean; miniappBinding?: { boundAt: number } | null }; onStatus: (s: ChannelStatus) => void; onClose: () => void }) {

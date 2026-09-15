@@ -45,6 +45,7 @@ const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const agentRuntimes = require('./agent-runtime/index.cjs')
 const { createNativeRuntime } = require('./agent-runtime/native.cjs')
+const { createExternalRuntime } = require('./agent-runtime/external.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL, normalizeBaseUrl } = require('./server-client.cjs')
 const { readTuning, backoffDelay, createConnectionState } = require('./platform-connection.cjs')
 const { SseClient } = require('./sse-client.cjs')
@@ -290,6 +291,22 @@ function sanitizeSettingsPatch(input) {
   if ('abilities' in src) out.abilities = sanitizeAbilities(src.abilities)
   if ('tools' in src) out.tools = sanitizeToolSettings(src.tools)
   if ('runtime' in src) out.runtime = sanitizeRuntimeId(src.runtime)
+  if ('runtimeEndpoints' in src) {
+    const endpoints = src.runtimeEndpoints && typeof src.runtimeEndpoints === 'object' ? src.runtimeEndpoints : {}
+    out.runtimeEndpoints = {}
+    for (const id of ['openclaw', 'hermes']) {
+      const item = endpoints[id] && typeof endpoints[id] === 'object' ? endpoints[id] : {}
+      const endpoint = String(item.endpoint || '').trim().replace(/\/+$/, '')
+      if (endpoint) {
+        let parsed
+        try { parsed = new URL(endpoint) } catch { throw new Error(`${id} 桥接地址必须是完整 URL`) }
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || endpoint.length > 500) {
+          throw new Error(`${id} 桥接地址不合法`)
+        }
+      }
+      out.runtimeEndpoints[id] = { endpoint, model: String(item.model || 'default').trim().slice(0, 160) || 'default' }
+    }
+  }
   return out
 }
 
@@ -304,6 +321,7 @@ const DEFAULT_SETTINGS = {
   tools: { enabled: DEFAULT_TOOL_SETTINGS.enabled, allowed: DEFAULT_TOOL_SETTINGS.allowed.slice() },
   /** 智能体运行时（见 app/agent-runtime/）。目前只有内置实现，字段先落盘以便将来切换。 */
   runtime: agentRuntimes.DEFAULT_RUNTIME_ID,
+  runtimeEndpoints: { openclaw: { endpoint: '', model: 'default' }, hermes: { endpoint: '', model: 'default' } },
 }
 
 /* ============================================================
@@ -715,6 +733,8 @@ agentRuntimes.register(
     humanizeHttpError,
   }),
 )
+agentRuntimes.register(createExternalRuntime({ id: 'openclaw', label: 'OpenClaw', readSettings }))
+agentRuntimes.register(createExternalRuntime({ id: 'hermes', label: 'Hermes', readSettings }))
 
 /**
  * 委托给当前选中的运行时。
@@ -3795,6 +3815,7 @@ ipcMain.handle('settings:get', () => {
     // 将来多一个实现时，界面不必再改 IPC 就能画出选择项。
     runtime: agentRuntimes.resolve(s.runtime).id,
     runtimes: agentRuntimes.list(),
+    runtimeEndpoints: s.runtimeEndpoints || DEFAULT_SETTINGS.runtimeEndpoints,
   }
 })
 
@@ -3804,6 +3825,23 @@ ipcMain.handle('settings:set', (_e, patch) => {
   if (typeof apiKey === 'string') writeApiKey(apiKey.trim())
   writeSettings(sanitizeSettingsPatch(rest))
   return { ok: true }
+})
+
+ipcMain.handle('runtime:test', async (_e, payload) => {
+  requireUser()
+  const id = String(payload && payload.id || '')
+  if (!['openclaw', 'hermes'].includes(id)) return { ok: false, message: '不支持的外部运行时' }
+  const endpoint = String(payload && payload.endpoint || '').trim().replace(/\/+$/, '')
+  try {
+    const parsed = new URL(endpoint)
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('地址不合法')
+    const response = await fetch(endpoint + '/health', { signal: AbortSignal.timeout(5000) })
+    return response.ok
+      ? { ok: true, message: `${id} 桥接服务连接正常` }
+      : { ok: false, message: `桥接服务返回 HTTP ${response.status}` }
+  } catch (error) {
+    return { ok: false, message: '无法连接：' + String(error && error.message || error) }
+  }
 })
 
 /** 连通性自检：发一条最小请求，确认地址 / Key / 模型名都可用 */

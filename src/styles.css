@@ -1551,6 +1551,25 @@ body,
   font-size: var(--fs-xs);
   text-overflow: ellipsis;
 }
+.capability-panel { width: min(760px, calc(100vw - 32px)); }
+.runtime-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.runtime-card { position: relative; display: flex; flex-direction: column; gap: 7px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2); color: var(--text); text-align: left; }
+button.runtime-card { cursor: pointer; }
+.runtime-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.runtime-card > strong, .runtime-select strong { font-size: var(--fs-md); }
+.runtime-card > span, .runtime-select span { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; }
+.runtime-card > em { position: absolute; right: 10px; top: 10px; color: var(--accent); font-size: var(--fs-2xs); font-style: normal; }
+.runtime-select { display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; }
+.runtime-card label { display: grid; grid-template-columns: 70px 1fr; align-items: center; gap: 6px; color: var(--text-3); font-size: var(--fs-xs); }
+.runtime-card input { min-width: 0; padding: 7px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--text); }
+.runtime-result { font-size: var(--fs-xs); }
+.runtime-result.ok { color: var(--success); }
+.runtime-result.err { color: var(--danger); }
+.team-preview { margin-top: 12px; padding: 13px 14px; border: 1px dashed var(--accent-border); border-radius: 12px; background: var(--accent-soft); }
+.team-preview > div { display: flex; align-items: center; gap: 7px; }
+.team-preview em { margin-left: auto; font-size: var(--fs-2xs); font-style: normal; color: var(--accent); }
+.team-preview p { margin: 7px 0 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+@media (max-width: 680px) { .runtime-grid { grid-template-columns: 1fr; } }
 
 .composer-hint {
   max-width: 780px;
