@@ -3368,19 +3368,36 @@ app.whenReady().then(async () => {
                clickByText(/新建账户|注册/)
                // 等表单真正出现再填，而不是赌一个固定的 150ms
                const formReady = await waitFor(() => document.querySelector('.auth-body input'))
-               const inputs = [...document.querySelectorAll('.auth-body input')]
-               const texts = inputs.filter((i) => i.type !== 'password')
-               const pwds = inputs.filter((i) => i.type === 'password')
-               if (texts[0]) setVal(texts[0], '__smoke_user__')
-               if (pwds[0]) setVal(pwds[0], 'smoke-pass-123')
-               if (pwds[1]) setVal(pwds[1], 'smoke-pass-123')
-               // 等提交按钮就绪，再点
-               const submitReady = await waitFor(() =>
-                 [...document.querySelectorAll('button')].some((b) =>
-                   /创建账户/.test(b.textContent || ''),
-                 ),
-               )
-               registerClicked = clickByText(/创建账户/)
+               // 字段必须按 label 文案定位，不能按顺序取。
+               // 授权页 .auth-body 的第一个 input 是「风候服务端地址」，早期实现用
+               // texts[0] 当用户名，把地址框填成了用户名 —— 而用户名一直是空的，
+               // 提交按钮又是 disabled={!name || !password}，于是永远点不动，
+               // 后面的断言全线落空，只留下一句 EVAL_ERROR。
+               const inputByLabel = (re) => {
+                 const field = [...document.querySelectorAll('.auth-body .field')].find((f) =>
+                   re.test(((f.querySelector('.field-label') || {}).textContent || '').trim()),
+                 )
+                 return field ? field.querySelector('input') : null
+               }
+               const userInput = inputByLabel(/^用户名$/)
+               const pwdInput = inputByLabel(/^密码$/)
+               const confirmInput = inputByLabel(/^确认密码$/)
+               if (userInput) setVal(userInput, '__smoke_user__')
+               if (pwdInput) setVal(pwdInput, 'smoke-pass-123')
+               if (confirmInput) setVal(confirmInput, 'smoke-pass-123')
+               // 等提交按钮「可用」再点 —— 只看文案在不在是不够的：字段没填完时它是 disabled 的。
+               const submitBtn = () =>
+                 [...document.querySelectorAll('button')].find((b) => /创建账户/.test(b.textContent || ''))
+               const submitReady = await waitFor(() => {
+                 const b = submitBtn()
+                 return Boolean(b) && !b.disabled
+               })
+               registerClicked = (() => {
+                 const b = submitBtn()
+                 if (!b) return false
+                 b.click()
+                 return true
+               })()
                // 等主界面出现，而不是固定 1 秒
                await waitFor(() => document.querySelector('.app'), 8000)
                if (!formReady || !submitReady || !registerClicked) {
@@ -3389,8 +3406,15 @@ app.whenReady().then(async () => {
                    ' formReady=' + formReady +
                    ' submitReady=' + submitReady +
                    ' clicked=' + registerClicked +
+                   ' userField=' + Boolean(userInput) +
+                   ' pwdField=' + Boolean(pwdInput) +
                    ' nowBody=' + Boolean(q('.auth-body')) +
                    ' nowApp=' + Boolean(q('.app')) +
+                   ' labels=[' +
+                   [...document.querySelectorAll('.auth-body .field-label')]
+                     .map((el) => (el.textContent || '').trim())
+                     .join(' | ') +
+                   ']' +
                    ' buttons=[' + buttonLabels().join(' | ') + ']'
                }
              }
@@ -3832,7 +3856,10 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                // 顶栏不应再残留「远控 / 设置」入口按钮（已统一收进左下角用户区）。
                // 注意排除 Key 提示按钮 —— 它文案里会带「填写」，但保留一个例外更容易误判，
                // 所以这里按「是否带 key-state 类」来区分，而不是按文案。
-               topbarLegacyBtns: [...q('.topbar-right').querySelectorAll('button')].filter(
+               // 顶栏在「未登录 / 授权页」时并不存在，取不到就按 0 处理 ——
+               // 否则这里会抛 "Cannot read properties of null"，
+               // 让整个探针以一句 EVAL_ERROR 收场，掩盖掉真正失败的断言。
+               topbarLegacyBtns: [...(q('.topbar-right')?.querySelectorAll('button') || [])].filter(
                  (b) => !b.classList.contains('key-state'),
                ).length,
                composerHint: (q('.composer-hint')?.textContent || '').trim(),
