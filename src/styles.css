@@ -1327,6 +1327,9 @@ body,
   font-size: var(--fs-xs);
 }
 .reasoning-block summary { display: flex; align-items: center; gap: 6px; width: max-content; cursor: pointer; list-style-position: inside; opacity: 0.72; }
+.compact-reasoning { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 22px; white-space: nowrap; overflow: hidden; opacity: 0.72; }
+.compact-reasoning .reasoning-current { overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.pair-url { margin: 4px 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-3); font-size: 12px; word-break: break-all; user-select: text; }
 .reasoning-block[open] summary { margin-bottom: 6px; }
 .process-pulse { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: blink 1s ease-in-out infinite; }
 .process-steps {

@@ -2557,17 +2557,19 @@ function MiniappBindingPanel({ status, onStatus, onClose }: { status: ChannelSta
   const [pair, setPair] = useState<{ code: string; expiresAt: number } | null>(null)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [message, setMessage] = useState<string | null>(null)
+  const [qrFailed, setQrFailed] = useState(false)
   const create = async () => {
     const r = await window.fenghou?.createMiniappPairing()
     if (!r?.ok || !r.code || !r.expiresAt) { setMessage(r?.reason || '无法生成配对码'); return }
     const pairUrl = `http://${status.lanIp || '127.0.0.1'}:${status.port}/?pair=${r.code}`
     try {
       const dataUrl = await QRCode.toDataURL(pairUrl, { width: 240, margin: 2, errorCorrectionLevel: 'M' })
-      setPair({ code: r.code, expiresAt: r.expiresAt }); setQrDataUrl(dataUrl); setMessage(null)
+      setPair({ code: r.code, expiresAt: r.expiresAt }); setQrDataUrl(dataUrl); setQrFailed(false); setMessage(null)
     } catch (error) { setMessage(error instanceof Error ? error.message : '二维码生成失败') }
   }
-  const unbind = async () => { if (!window.confirm('确认解绑当前微信小程序？解绑后手机会自动失效。')) return; const r = await window.fenghou?.unbindMiniapp(); if (r?.status) onStatus(r.status); setPair(null); setQrDataUrl(''); setMessage('已解除绑定') }
-  return <div className="overlay" onClick={onClose}><div className="panel" onClick={(e) => e.stopPropagation()}><div className="panel-head"><h2>智能助手</h2><button className="icon-btn plain" onClick={onClose}>×</button></div><div className="panel-body"><h3>微信小程序连接</h3>{!status.enabled ? <div className="test-result err">请先开启远控通道</div> : status.miniappBound ? <><div className="test-result ok">当前设备已绑定微信小程序</div><p className="field-note">再次生成的码无法绑定其他人。必须先在客户端解绑，解绑后小程序会自动失效。</p><button className="ghost-btn" onClick={() => void unbind()}>解绑小程序</button></> : <>{!pair ? <button className="send-btn" onClick={() => void create()}>生成微信小程序二维码</button> : <><div style={{textAlign:'center',padding:16}}><img alt="连接二维码" style={{width:240,height:240}} src={qrDataUrl} /></div><p className="field-note">配对码 5 分钟内有效且只能使用一次。</p></>}{message && <div className="test-result err">{message}</div>}</>}</div></div></div>
+  const unbind = async () => { if (!window.confirm('确认解绑当前微信小程序？解绑后手机会自动失效。')) return; const r = await window.fenghou?.unbindMiniapp(); if (r?.status) onStatus(r.status); setPair(null); setQrDataUrl(''); setQrFailed(false); setMessage('已解除绑定') }
+  const pairUrl = pair ? `http://${status.lanIp || '127.0.0.1'}:${status.port}/?pair=${pair.code}` : ''
+  return <div className="overlay" onClick={onClose}><div className="panel" onClick={(e) => e.stopPropagation()}><div className="panel-head"><h2>智能助手</h2><button className="icon-btn plain" onClick={onClose}>×</button></div><div className="panel-body"><h3>微信小程序连接</h3>{!status.enabled ? <div className="test-result err">请先开启远控通道</div> : status.miniappBound ? <><div className="test-result ok">当前设备已绑定微信小程序</div><p className="field-note">再次生成的码无法绑定其他人。必须先在客户端解绑，解绑后小程序会自动失效。</p><button className="ghost-btn" onClick={() => void unbind()}>解绑小程序</button></> : <>{!pair ? <button className="send-btn" onClick={() => void create()}>生成微信小程序二维码</button> : <><div style={{textAlign:'center',padding:16}}>{qrFailed ? <div className="test-result err">二维码显示失败，请使用下方地址或复制后生成二维码。</div> : <img alt="连接二维码" style={{width:240,height:240}} src={qrDataUrl} onError={() => setQrFailed(true)} />}</div><div className="pair-url" title={pairUrl}>{pairUrl}</div><button className="ghost-btn sm" onClick={() => void navigator.clipboard?.writeText(pairUrl)}>复制连接地址</button><p className="field-note">配对码 5 分钟内有效且只能使用一次。</p></>}{message && <div className="test-result err">{message}</div>}</>}</div></div></div>
 }
 
 /* ============================================================

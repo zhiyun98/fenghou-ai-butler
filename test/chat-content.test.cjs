@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { splitChatContent } = require('../app/chat-content.cjs')
+const { splitChatContent, ensureVisibleContent } = require('../app/chat-content.cjs')
 const { sanitizeMessage } = require('../app/conversations.cjs')
 
 test('separates embedded and provider reasoning from visible content', () => {
@@ -19,6 +19,12 @@ test('hides reasoning from a truncated think block', () => {
   const result = splitChatContent('正常开头\n<think>尚未完成的内部推理')
   assert.equal(result.content, '正常开头')
   assert.equal(result.reasoning, '尚未完成的内部推理')
+})
+
+test('provides a visible fallback when a provider returns reasoning without an answer', () => {
+  const result = ensureVisibleContent('', '只有推理内容')
+  assert.equal(result.content, '本次未生成有效回复，请重新发送或提高模型最大输出长度后重试。')
+  assert.equal(result.reasoning, '只有推理内容')
 })
 
 test('persists bounded reasoning and response duration', () => {
