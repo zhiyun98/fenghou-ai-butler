@@ -802,6 +802,7 @@ async function streamChat(event, payload) {
     reportStatus('model', '模型正在分析请求', 'active')
     await runCompletion({
       messages,
+      model: typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim().slice(0, 200) : undefined,
       signal: controller.signal,
       tools: toolDefinitions,
       maxToolRounds: 5,

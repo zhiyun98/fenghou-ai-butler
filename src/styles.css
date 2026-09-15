@@ -445,6 +445,10 @@ body,
    放在侧栏最上方、品牌区之下。产品的主要动作入口收起来会让新用户
    找不到从哪开始，所以这一区不参与折叠。 */
 .section-menu { padding-top: 10px; padding-bottom: 4px; }
+.product-menu { display: flex; flex-direction: column; gap: 1px; }
+.product-menu .menu-item { padding-top: 7px; padding-bottom: 7px; }
+.product-menu .menu-item.primary { background: transparent; border-color: transparent; color: var(--text); }
+.product-menu .menu-item.primary:hover { background: var(--hover); border-color: transparent; color: var(--text); }
 
 .menu-item {
   display: flex;
@@ -1525,6 +1529,28 @@ body,
 }
 .composer-box textarea::placeholder { color: var(--text-3); }
 .composer-actions { display: flex; align-items: center; gap: 8px; }
+.composer-model {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 8px;
+  color: var(--text-3);
+  background: var(--panel-2);
+}
+.composer-model select {
+  min-width: 0;
+  max-width: 155px;
+  border: 0;
+  outline: 0;
+  color: var(--text-2);
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+}
 
 .composer-hint {
   max-width: 780px;

@@ -37,6 +37,7 @@ import {
   IconPencil,
   IconPlug,
   IconPlus,
+  IconCpu,
   IconRefresh,
   IconSearch,
   IconSliders,
@@ -413,6 +414,8 @@ interface FenghouApi {
     useRetrieval?: boolean
     /** 用于检索的原始提问（不含拼接进去的文件正文） */
     query?: string
+    /** 本次请求使用的模型；不改写全局设置 */
+    model?: string
   }) => Promise<void>
   abortChat: (requestId: string) => void
   onChatChunk: (cb: (d: ChatChunk) => void) => () => void
@@ -719,6 +722,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [input, setInput] = useState('')
+  const [selectedModel, setSelectedModel] = useState('')
+  const [availableModels, setAvailableModels] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   /** 正在等待用户批准的本机工具动作；为 null 表示没有待批动作 */
@@ -870,6 +875,22 @@ export default function App() {
       })
       .catch(() => {})
   }, [auth?.loggedIn, auth?.user?.id])
+
+  useEffect(() => {
+    if (settings?.model) setSelectedModel(settings.model)
+    setAvailableModels([])
+  }, [settings?.provider, settings?.model])
+
+  const loadAvailableModels = async () => {
+    const api = window.fenghou
+    if (!api || availableModels.length) return
+    try {
+      const result = await api.listModels()
+      if (result.ok && result.models?.length) setAvailableModels(result.models)
+    } catch {
+      // 拉取失败时仍保留当前配置模型，不阻断聊天。
+    }
+  }
 
   /* 能力被关掉后，当前选中的模式如果变不可用，自动切回对话 ——
    * 避免卡片还亮着 active，实际点它却弹“未配置”。 */
@@ -1129,6 +1150,7 @@ export default function App() {
         useRetrieval: useRetrieval && Boolean(kb?.built),
         // 传原始提问（不含拼接进去的文件正文），让检索聚焦在问题上
         query: text,
+        model: selectedModel || settings?.model,
       })
     } catch (e) {
       const msg = cleanErr(e)
@@ -1708,13 +1730,24 @@ export default function App() {
             常驻入口区，刻意不参与折叠：这是产品的主要动作入口，
             收起来会让新用户找不到该从哪开始。
             后续功能项直接追加在这个容器里。 */}
-        <div className="section section-menu">
+        <div className="section section-menu product-menu">
           <MenuItem
             primary
             icon={<IconPlus size={15} />}
-            label="新建聊天"
-            hint="开始一段新的对话"
+            label="新建任务"
             onClick={() => void newConversation()}
+          />
+          <MenuItem icon={<IconSparkles size={16} />} label="助理" onClick={() => setAgentPanelOpen(true)} />
+          <MenuItem icon={<IconFolder size={16} />} label="项目" onClick={() => setPlatformOpen(true)} />
+          <MenuItem icon={<IconPlug size={16} />} label="专家 · 技能 · 连接器" onClick={() => setAgentPanelOpen(true)} />
+          <MenuItem icon={<IconListChecks size={16} />} label="执行中心" onClick={() => setTaskCenterOpen(true)} />
+          <MenuItem
+            icon={<IconDatabase size={16} />}
+            label="资料库"
+            onClick={() => {
+              if (collapsedSecs.kb) toggleSection('kb')
+              requestAnimationFrame(() => document.querySelector('[data-sidebar-section="kb"]')?.scrollIntoView({ behavior: 'smooth' }))
+            }}
           />
         </div>
 
@@ -1764,6 +1797,7 @@ export default function App() {
           </div>
         </SidebarSection>
 
+        <div data-sidebar-section="kb">
         <SidebarSection
           title="资料库"
           icon={<IconFolder size={13} />}
@@ -1935,6 +1969,7 @@ export default function App() {
             </div>
           )}
         </SidebarSection>
+        </div>
 
         <SidebarSection
           title="会话"
@@ -2257,6 +2292,12 @@ export default function App() {
                 rows={2}
               />
               <div className="composer-actions">
+                <ModelPicker
+                  model={selectedModel || settings?.model || ''}
+                  models={availableModels}
+                  onOpen={() => void loadAvailableModels()}
+                  onChange={setSelectedModel}
+                />
                 {busy ? (
                   <button className="send-btn stop" onClick={stop}>
                     <IconStop size={14} />
@@ -2494,6 +2535,12 @@ export default function App() {
               rows={1}
             />
             <div className="composer-actions">
+              <ModelPicker
+                model={selectedModel || settings?.model || ''}
+                models={availableModels}
+                onOpen={() => void loadAvailableModels()}
+                onChange={setSelectedModel}
+              />
               {busy ? (
                 <button className="send-btn stop" onClick={stop}>
                   <IconStop size={14} />
@@ -2570,6 +2617,23 @@ function MiniappBindingPanel({ status, onStatus, onClose }: { status: ChannelSta
   const unbind = async () => { if (!window.confirm('确认解绑当前微信小程序？解绑后手机会自动失效。')) return; const r = await window.fenghou?.unbindMiniapp(); if (r?.status) onStatus(r.status); setPair(null); setQrDataUrl(''); setQrFailed(false); setMessage('已解除绑定') }
   const pairUrl = pair ? `http://${status.lanIp || '127.0.0.1'}:${status.port}/?pair=${pair.code}` : ''
   return <div className="overlay" onClick={onClose}><div className="panel" onClick={(e) => e.stopPropagation()}><div className="panel-head"><h2>智能助手</h2><button className="icon-btn plain" onClick={onClose}>×</button></div><div className="panel-body"><h3>微信小程序连接</h3>{!status.enabled ? <div className="test-result err">请先开启远控通道</div> : status.miniappBound ? <><div className="test-result ok">当前设备已绑定微信小程序</div><p className="field-note">再次生成的码无法绑定其他人。必须先在客户端解绑，解绑后小程序会自动失效。</p><button className="ghost-btn" onClick={() => void unbind()}>解绑小程序</button></> : <>{!pair ? <button className="send-btn" onClick={() => void create()}>生成微信小程序二维码</button> : <><div style={{textAlign:'center',padding:16}}>{qrFailed ? <div className="test-result err">二维码显示失败，请使用下方地址或复制后生成二维码。</div> : <img alt="连接二维码" style={{width:240,height:240}} src={qrDataUrl} onError={() => setQrFailed(true)} />}</div><div className="pair-url" title={pairUrl}>{pairUrl}</div><button className="ghost-btn sm" onClick={() => void navigator.clipboard?.writeText(pairUrl)}>复制连接地址</button><p className="field-note">配对码 5 分钟内有效且只能使用一次。</p></>}{message && <div className="test-result err">{message}</div>}</>}</div></div></div>
+}
+
+function ModelPicker({ model, models, onOpen, onChange }: {
+  model: string
+  models: string[]
+  onOpen: () => void
+  onChange: (model: string) => void
+}) {
+  const options = Array.from(new Set([model, ...models].filter(Boolean)))
+  return (
+    <label className="composer-model" title="选择本次会话使用的模型">
+      <IconCpu size={14} />
+      <select value={model} onFocus={onOpen} onMouseDown={onOpen} onChange={(e) => onChange(e.target.value)} aria-label="选择模型">
+        {options.length ? options.map((item) => <option key={item} value={item}>{item}</option>) : <option value="">未配置模型</option>}
+      </select>
+    </label>
+  )
 }
 
 /* ============================================================

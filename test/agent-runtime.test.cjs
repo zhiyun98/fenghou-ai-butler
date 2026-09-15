@@ -259,6 +259,13 @@ test('单轮对话：拼接流式增量、返回完整文本、请求体字段�
   assert.equal(request.headers.Authorization, 'Bearer sk-test')
 })
 
+test('单次请求可覆盖模型，且不会改写全局模型设置', async () => {
+  const { runtime, calls, settings } = createRuntime([{ packets: textPackets('好') }])
+  await runtime.runCompletion({ messages: USER_ONLY, model: 'conversation-model' })
+  assert.equal(calls[0].body.model, 'conversation-model')
+  assert.equal(settings.model, 'test-model')
+})
+
 test('没有工具时请求体不带 tools 字段 —— 免得模型被诱导去调不存在的东西', async () => {
   const { runtime, calls } = createRuntime([{ packets: textPackets('ok') }])
   await runtime.runCompletion({ messages: USER_ONLY, tools: [] })

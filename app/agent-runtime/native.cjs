@@ -58,7 +58,7 @@ function createNativeRuntime(deps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
         body: JSON.stringify({
-          model: s.model, messages, stream: true, temperature: s.temperature, max_tokens: s.maxTokens,
+          model: p.model || s.model, messages, stream: true, temperature: s.temperature, max_tokens: s.maxTokens,
           ...(toolDefinitions.length ? { tools: toolDefinitions.map((tool) => ({ type: 'function', function: {
             name: tool.name, description: tool.description, parameters: tool.inputSchema,
           } })), tool_choice: 'auto' } : {}),
