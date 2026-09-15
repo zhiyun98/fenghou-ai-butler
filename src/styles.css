@@ -464,6 +464,69 @@ body,
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .menu-item:hover { background: var(--hover); }
+.menu-item.active { background: var(--hover); color: var(--text); font-weight: 500; }
+
+.legacy-sidebar-module,
+.sidebar > [data-sidebar-section="kb"] { display: none; }
+
+/* 一级菜单内容使用右侧完整工作区，不再显示为居中的阻塞弹窗。 */
+.workspace-view { flex: 1; min-height: 0; display: flex; overflow: hidden; background: var(--bg); }
+.workspace-view > .overlay { position: static; inset: auto; flex: 1; min-width: 0; padding: 0; background: transparent; backdrop-filter: none; animation: none; align-items: stretch; justify-content: stretch; }
+.workspace-view .panel { width: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.workspace-view .panel-head { padding: 22px 28px 16px; background: var(--panel); }
+.workspace-view .panel-head .icon-btn { display: none; }
+.workspace-view .panel-body,
+.workspace-view .platform-panel,
+.workspace-view .agent-panel,
+.workspace-view .task-center-panel { min-height: 0; overflow: auto; }
+.workspace-view .task-create,
+.workspace-view .agent-form { padding: 20px 28px 0; }
+.workspace-view .agent-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.workspace-view .agent-form > textarea,
+.workspace-view .agent-form > .agent-tool-picker { grid-column: 1 / -1; }
+.workspace-view .agent-form input,
+.workspace-view .agent-form textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); font: inherit; }
+.workspace-view .agent-form > .send-btn { width: max-content; }
+.workspace-view .task-create select,
+.workspace-view .task-create textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.workspace-view .platform-actions { flex-wrap: wrap; align-items: center; }
+.agent-picker-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; padding: 20px 28px 0; }
+.agent-choice-card { display: grid; gap: 5px; min-height: 112px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); text-align: left; }
+.agent-choice-card:hover:not(:disabled), .agent-choice-card.active { border-color: var(--accent); background: var(--accent-soft); }
+.agent-choice-card span { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
+.agent-choice-card em { align-self: end; color: var(--accent); font-size: var(--fs-2xs); font-style: normal; }
+.agent-choice-card.off { opacity: .55; }
+.workspace-view .platform-panel > h3,
+.workspace-view .platform-panel > .platform-list,
+.workspace-view .platform-panel > .task-safety,
+.workspace-view .platform-panel > .test-result { margin-left: 28px; margin-right: 28px; }
+
+.workspace-page { flex: 1; min-width: 0; overflow: auto; padding: 24px 28px; }
+.workspace-page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
+.workspace-page-head h2 { margin: 0; font-size: var(--fs-xl); }
+.workspace-page-head p { margin: 6px 0 0; color: var(--text-3); }
+.workspace-empty { margin: auto; max-width: 440px; padding: 48px 24px; text-align: center; color: var(--text-3); }
+.workspace-empty h2 { margin: 12px 0 6px; color: var(--text); }
+.workspace-empty p { margin: 0 0 18px; }
+.knowledge-layout { display: grid; grid-template-columns: minmax(320px, 1.5fr) minmax(280px, .8fr); gap: 18px; }
+.knowledge-browser, .workspace-card { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+.knowledge-browser-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.knowledge-browser-head > div { display: grid; gap: 2px; }
+.knowledge-browser-head span { color: var(--text-3); font-size: var(--fs-xs); }
+.knowledge-files { min-height: 360px; max-height: calc(100vh - 230px); overflow: auto; padding: 8px; }
+.knowledge-settings { display: flex; flex-direction: column; gap: 12px; }
+.workspace-card { padding: 16px; }
+.workspace-card h3 { margin: 0 0 8px; }
+.workspace-card p { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+.workspace-card-title, .workspace-card-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+@media (max-width: 900px) { .knowledge-layout { grid-template-columns: 1fr; } .workspace-view .runtime-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) {
+  .workspace-page { padding: 18px 16px; }
+  .workspace-view .panel-head { padding-left: 16px; padding-right: 16px; }
+  .workspace-view .task-create, .workspace-view .agent-form, .agent-picker-grid { padding-left: 16px; padding-right: 16px; }
+  .workspace-view .agent-form, .workspace-view .task-create { grid-template-columns: 1fr; }
+  .workspace-view .agent-form > textarea, .workspace-view .agent-form > .agent-tool-picker { grid-column: 1; }
+}
 
 .menu-item.primary {
   background: var(--accent-soft);

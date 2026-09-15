@@ -69,16 +69,18 @@ export function MenuItem({
   label,
   hint,
   primary = false,
+  active = false,
   onClick,
 }: {
   icon: ReactNode
   label: string
   hint?: string
   primary?: boolean
+  active?: boolean
   onClick: () => void
 }) {
   return (
-    <button className={`menu-item ${primary ? 'primary' : ''}`} onClick={onClick}>
+    <button className={`menu-item ${primary ? 'primary' : ''} ${active ? 'active' : ''}`} onClick={onClick}>
       <span className="menu-icon">{icon}</span>
       <span className="menu-text">
         <span className="menu-label">{label}</span>

@@ -8,7 +8,7 @@ import { UserDock } from './UserDock'
 import { PlatformPanel } from './PlatformPanel'
 import type { Connection as PlatformConnection } from './PlatformPanel'
 import { AgentPanel } from './AgentPanel'
-import type { PlatformAgent } from './AgentPanel'
+import type { PlatformAgent, AgentChoice } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -807,6 +807,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge'>('chat')
   const [platformAgents, setPlatformAgents] = useState<PlatformAgent[]>([])
 
   useEffect(() => {
@@ -1075,6 +1076,14 @@ export default function App() {
   const currentConversationTitle = convId
     ? (convList.find((item) => item.id === convId)?.title || '新会话')
     : '新建聊天'
+  const workspaceTitle: Record<typeof workspaceView, string> = {
+    chat: currentConversationTitle,
+    agents: '智能体中心',
+    workspace: '工作空间',
+    capabilities: '能力中心',
+    tasks: '任务调度',
+    knowledge: '知识中心',
+  }
 
   /* ---------------- 发送 ---------------- */
   const send = async () => {
@@ -1746,24 +1755,26 @@ export default function App() {
         <div className="section section-menu product-menu">
           <MenuItem
             primary
+            active={workspaceView === 'chat'}
             icon={<IconPlus size={15} />}
             label="开启会话"
-            onClick={() => void newConversation()}
+            onClick={() => { setWorkspaceView('chat'); void newConversation() }}
           />
-          <MenuItem icon={<IconSparkles size={16} />} label="智能体中心" onClick={() => setAgentPanelOpen(true)} />
-          <MenuItem icon={<IconFolder size={16} />} label="工作空间" onClick={() => setPlatformOpen(true)} />
-          <MenuItem icon={<IconPlug size={16} />} label="能力中心" onClick={() => setCapabilityCenterOpen(true)} />
-          <MenuItem icon={<IconListChecks size={16} />} label="任务调度" onClick={() => setTaskCenterOpen(true)} />
+          <MenuItem active={workspaceView === 'agents'} icon={<IconSparkles size={16} />} label="智能体中心" onClick={() => setWorkspaceView('agents')} />
+          <MenuItem active={workspaceView === 'workspace'} icon={<IconFolder size={16} />} label="工作空间" onClick={() => setWorkspaceView('workspace')} />
+          <MenuItem active={workspaceView === 'capabilities'} icon={<IconPlug size={16} />} label="能力中心" onClick={() => setWorkspaceView('capabilities')} />
+          <MenuItem active={workspaceView === 'tasks'} icon={<IconListChecks size={16} />} label="任务调度" onClick={() => setWorkspaceView('tasks')} />
           <MenuItem
             icon={<IconDatabase size={16} />}
             label="知识中心"
+            active={workspaceView === 'knowledge'}
             onClick={() => {
-              if (collapsedSecs.kb) toggleSection('kb')
-              requestAnimationFrame(() => document.querySelector('[data-sidebar-section="kb"]')?.scrollIntoView({ behavior: 'smooth' }))
+              setWorkspaceView('knowledge')
             }}
           />
         </div>
 
+        <div className="legacy-sidebar-module">
         <SidebarSection
           title="我的智能体"
           icon={<IconSparkles size={13} />}
@@ -1809,6 +1820,7 @@ export default function App() {
             {!auth.localOnly && <button className="ghost-btn sm agent-manage" onClick={() => setAgentPanelOpen(true)}><IconPlus size={13} /> 管理智能体</button>}
           </div>
         </SidebarSection>
+        </div>
 
         <div data-sidebar-section="kb">
         <SidebarSection
@@ -2218,7 +2230,7 @@ export default function App() {
             <IconPanelLeft size={16} />
           </button>
           <div className="topbar-title">
-            <h1 className="topbar-name" title={currentConversationTitle}>{currentConversationTitle}</h1>
+            <h1 className="topbar-name" title={workspaceTitle[workspaceView]}>{workspaceTitle[workspaceView]}</h1>
           </div>
           <div className="topbar-right">
             {/* 只在「需要你处理」时才提示，平时不占地方。
@@ -2241,7 +2253,34 @@ export default function App() {
           </div>
         )}
 
-        {empty ? (
+        {workspaceView !== 'chat' && <div className="workspace-view">
+          {workspaceView === 'agents' && !auth.localOnly && <AgentPanel
+            onClose={() => setWorkspaceView('chat')}
+            onChanged={setPlatformAgents}
+            currentAgentId={agent.id}
+            builtins={AGENTS.map((item) => ({ id: item.id, name: item.name, description: item.desc, kind: 'builtin' as const, ready: item.ready }))}
+            onSelect={(choice: AgentChoice) => {
+              if (choice.kind === 'builtin') {
+                const selected = AGENTS.find((item) => item.id === choice.id)
+                if (selected) { setAgent(selected); setAgentPrompt(null); setWorkspaceView('chat') }
+                return
+              }
+              window.fenghou?.platformAgent(choice.id).then((result) => {
+                const detail = result as { data?: { latestVersion?: { systemPrompt?: string } } }
+                setAgentPrompt(detail.data?.latestVersion?.systemPrompt || null)
+                setAgent({ id: choice.id, name: choice.name, desc: choice.description, badge: choice.name.slice(0, 1), color: '#635bff', ready: true })
+                setWorkspaceView('chat')
+              }).catch((error) => setNotice(cleanErr(error)))
+            }}
+          />}
+          {workspaceView === 'workspace' && !auth.localOnly && <PlatformPanel onClose={() => setWorkspaceView('chat')} />}
+          {workspaceView === 'capabilities' && settings && <CapabilityCenterPanel settings={settings} onClose={() => setWorkspaceView('chat')} onSaved={setSettings} />}
+          {workspaceView === 'tasks' && !auth.localOnly && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
+          {workspaceView === 'knowledge' && <KnowledgeCenterView wsRoot={wsRoot} rootName={rootName} relDir={relDir} entries={entries} kb={kb} kbProgress={kbProgress} wr={wr} onPick={() => void pickWorkspace()} onRevoke={() => void revoke()} onOpen={(entry) => void openEntry(entry)} onUp={goUp} onBuild={() => void doBuildIndex()} onCancel={() => void doCancelIndex()} onClear={() => void doClearIndex()} onToggleWrite={(enabled) => void toggleWrite(enabled)} onUndo={() => void doUndoWrite()} />}
+          {auth.localOnly && ['agents', 'workspace', 'tasks'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
+        </div>}
+
+        {workspaceView === 'chat' && (empty ? (
           <div className="newchat">
             <div className="newchat-head">
               <div className="newchat-mark">风</div>
@@ -2490,7 +2529,7 @@ export default function App() {
               )
             })}
           </div>
-        )}
+        ))}
 
         {/* 本机工具审批卡片。
             放在 composer 上方而不是消息流里：它是**阻塞性**的 ——
@@ -2523,7 +2562,7 @@ export default function App() {
 
         {/* 底部 composer 只在「已有对话」时显示。
             新建聊天页自己包含输入区，避免出现两个输入框。 */}
-        {!empty && (
+        {workspaceView === 'chat' && !empty && (
         <footer className="composer">
           {attached.length > 0 && (
             <div className="attach-row">
@@ -2618,6 +2657,32 @@ export default function App() {
       {taskCenterOpen && !auth.localOnly && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}
     </div>
   )
+}
+
+function KnowledgeCenterView({ wsRoot, rootName, relDir, entries, kb, kbProgress, wr, onPick, onRevoke, onOpen, onUp, onBuild, onCancel, onClear, onToggleWrite, onUndo }: {
+  wsRoot: string | null; rootName: string; relDir: string; entries: FileEntry[]; kb: IndexStatus | null; kbProgress: KbProgress | null; wr: WriteStatus | null
+  onPick: () => void; onRevoke: () => void; onOpen: (entry: FileEntry) => void; onUp: () => void; onBuild: () => void; onCancel: () => void; onClear: () => void; onToggleWrite: (enabled: boolean) => void; onUndo: () => void
+}) {
+  return <section className="workspace-page knowledge-page">
+    <div className="workspace-page-head"><div><h2>知识中心</h2><p>管理本机资料目录、检索索引和受控写入</p></div>{wsRoot && <button className="ghost-btn" onClick={onRevoke}>取消目录授权</button>}</div>
+    {!wsRoot ? <div className="workspace-empty"><IconDatabase size={26} /><h2>建立你的本地知识中心</h2><p>选择一个资料目录，风候只会访问你明确授权的范围。</p><button className="send-btn" onClick={onPick}>选择资料目录</button></div> : <div className="knowledge-layout">
+      <div className="knowledge-browser">
+        <div className="knowledge-browser-head"><div><strong>{rootName}</strong><span>{relDir === '.' ? '根目录' : relDir}</span></div><button className="ghost-btn sm" onClick={onPick}>更换目录</button></div>
+        <div className="knowledge-files">
+          {relDir !== '.' && relDir !== '' && <button className="file-item up" onClick={onUp}><IconFolderOpen size={14} /><span className="file-name">返回上级</span></button>}
+          {entries.length === 0 && <div className="task-empty">当前目录为空</div>}
+          {entries.map((entry) => <button key={entry.rel} className={`file-item ${entry.isDir ? 'dir' : ''} ${entry.denied ? 'denied' : ''}`} onClick={() => onOpen(entry)} disabled={entry.denied}>
+            {entry.isDir ? <IconFolder size={15} /> : entry.extractable ? <IconFileText size={15} /> : <IconFile size={15} />}
+            <span className="file-name">{entry.name}</span>{!entry.isDir && <span className="file-size">{entry.denied ? '受限' : entry.extractable ? (entry.size < 1024 ? entry.size + ' B' : Math.ceil(entry.size / 1024) + ' KB') : '不支持'}</span>}
+          </button>)}
+        </div>
+      </div>
+      <div className="knowledge-settings">
+        <div className="workspace-card"><h3>检索索引</h3>{kbProgress ? <><p>正在建立索引：{kbProgress.done}/{kbProgress.total}</p><div className="kb-bar"><span style={{ width: (kbProgress.total ? Math.round(kbProgress.done / kbProgress.total * 100) : 0) + '%' }} /></div><button className="ghost-btn sm" onClick={onCancel}>停止索引</button></> : kb?.built && kb.stats ? <><strong>{kb.stats.indexed} 个文件 · {kb.stats.chunks} 个片段</strong><p>提问时只发送命中的资料片段。</p><div className="workspace-card-actions"><button className="ghost-btn sm" onClick={onBuild}>重建索引</button><button className="ghost-btn sm danger" onClick={onClear}>清空索引</button></div></> : <><p>建立本机检索索引后，可在聊天中开启资料库检索。</p><button className="send-btn sm" onClick={onBuild}>建立索引</button></>}</div>
+        <div className="workspace-card"><div className="workspace-card-title"><h3>受控写入</h3><label className="tool-toggle"><input type="checkbox" checked={Boolean(wr?.enabled)} onChange={(e) => onToggleWrite(e.target.checked)} /><span>{wr?.enabled ? '已开启' : '已关闭'}</span></label></div><p>模型只能提出写入建议，每次落盘仍需你确认。</p>{Boolean(wr?.canUndo) && <button className="ghost-btn sm" onClick={onUndo}>撤销上次写入</button>}</div>
+      </div>
+    </div>}
+  </section>
 }
 
 function CapabilityCenterPanel({ settings, onSaved, onClose }: {

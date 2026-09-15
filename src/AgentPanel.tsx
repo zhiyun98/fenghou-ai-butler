@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 
 export type PlatformAgent = { id: string; name: string; description: string; status: string; currentVersion?: number }
+export type AgentChoice = { id: string; name: string; description: string; kind: 'builtin' | 'platform'; ready: boolean }
 type Envelope<T> = { data: T }
 type ToolDefinition = { name: string; description: string; risk: string; requiresApproval: boolean }
 
-export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChanged: (items: PlatformAgent[]) => void }) {
+export function AgentPanel({ onClose, onChanged, builtins = [], currentAgentId, onSelect }: { onClose: () => void; onChanged: (items: PlatformAgent[]) => void; builtins?: AgentChoice[]; currentAgentId?: string; onSelect?: (item: AgentChoice) => void }) {
   const api = window.fenghou
   const [items, setItems] = useState<PlatformAgent[]>([])
   const [name, setName] = useState('')
@@ -53,6 +54,10 @@ export function AgentPanel({ onClose, onChanged }: { onClose: () => void; onChan
   return <div className="overlay" onClick={onClose}>
     <section className="panel agent-panel" onClick={(e) => e.stopPropagation()}>
       <div className="panel-head"><div><h2>我的智能体</h2><p>创建、授权并发布可复用的智能体</p></div><button className="icon-btn" onClick={onClose}>×</button></div>
+      <div className="agent-picker-grid">
+        {builtins.map((item) => <button key={item.id} className={`agent-choice-card ${currentAgentId === item.id ? 'active' : ''} ${item.ready ? '' : 'off'}`} disabled={!item.ready} onClick={() => onSelect?.(item)}><b>{item.name}</b><span>{item.description}</span><em>{currentAgentId === item.id ? '使用中' : item.ready ? '使用此智能体' : '尚未启用'}</em></button>)}
+        {items.filter((item) => item.status === 'PUBLISHED').map((item) => <button key={item.id} className={`agent-choice-card ${currentAgentId === item.id ? 'active' : ''}`} onClick={() => onSelect?.({ id: item.id, name: item.name, description: item.description, kind: 'platform', ready: true })}><b>{item.name}</b><span>{item.description || '平台智能体'}</span><em>{currentAgentId === item.id ? '使用中' : '使用此智能体'}</em></button>)}
+      </div>
       <div className="agent-form">
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="智能体名称" maxLength={120} />
         <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="用途说明" maxLength={500} />
