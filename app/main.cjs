@@ -43,6 +43,8 @@ const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-
 const { ConversationStore } = require('./conversations.cjs')
 const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
+const agentRuntimes = require('./agent-runtime/index.cjs')
+const { createNativeRuntime } = require('./agent-runtime/native.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL, normalizeBaseUrl } = require('./server-client.cjs')
 const { readTuning, backoffDelay, createConnectionState } = require('./platform-connection.cjs')
 const { SseClient } = require('./sse-client.cjs')
@@ -209,6 +211,31 @@ function sanitizeToolSettings(input) {
   return { enabled: src.enabled !== false, allowed }
 }
 
+/**
+ * 校验「智能体运行时」的选择。
+ *
+ * 与 agentRuntimes.resolve() 的取舍**刻意不同**：这里面对的是界面/IPC 送来的选择，
+ * 选了一个不存在的运行时说明调用方有 bug 或写错了，必须报错；
+ * 而 resolve() 面对的是 settings.json 里已经落盘的值（可能早已过时、或被手改），
+ * 那时让它回退到内置实现、保证应用能用，比报错更合适。
+ * 两处都写清楚，免得后来者以为其中一处写漏了。
+ */
+function sanitizeRuntimeId(input) {
+  const id = String(input == null ? '' : input).trim()
+  // 空值按「用默认」处理而不是报错：界面可能只是没带上这个字段。
+  if (!id) return agentRuntimes.DEFAULT_RUNTIME_ID
+  let known = []
+  try {
+    known = agentRuntimes.ids()
+  } catch (error) {
+    // 注册表本身出问题时不该连累所有设置读写，退回默认运行时即可。
+    console.warn('[设置] 读取运行时清单失败：', error && error.message)
+    return agentRuntimes.DEFAULT_RUNTIME_ID
+  }
+  if (!known.includes(id)) throw new Error('不支持的智能体运行时：' + id)
+  return id
+}
+
 function sanitizeSettingsPatch(input) {
   const src = input && typeof input === 'object' ? input : {}
   const out = {}
@@ -262,6 +289,7 @@ function sanitizeSettingsPatch(input) {
   }
   if ('abilities' in src) out.abilities = sanitizeAbilities(src.abilities)
   if ('tools' in src) out.tools = sanitizeToolSettings(src.tools)
+  if ('runtime' in src) out.runtime = sanitizeRuntimeId(src.runtime)
   return out
 }
 
@@ -274,6 +302,8 @@ const DEFAULT_SETTINGS = {
   systemPrompt: '你是风候，一个可靠、务实的 AI 智能体管家。回答简洁准确，不确定时明确说明。',
   abilities: defaultAbilities(),
   tools: { enabled: DEFAULT_TOOL_SETTINGS.enabled, allowed: DEFAULT_TOOL_SETTINGS.allowed.slice() },
+  /** 智能体运行时（见 app/agent-runtime/）。目前只有内置实现，字段先落盘以便将来切换。 */
+  runtime: agentRuntimes.DEFAULT_RUNTIME_ID,
 }
 
 /* ============================================================
@@ -667,110 +697,36 @@ function buildRetrievalMessage(sources) {
   }
 }
 
-/**
- * 调用模型，流式回调增量，返回完整回复。
+/* ============================================================
+ * 智能体运行时
  *
- * 抽成独立函数是为了被两条链路复用：
- *   1. 本机界面（streamChat → 经 IPC 把增量推给渲染层）
- *   2. 远端通道（管线 → 累积完整结果后异步推送，因为企微要求 3 分钟内回复）
- * 此前这段逻辑内嵌在 streamChat 里，导致远端通道无法复用、也无法被测试。
+ * 主进程只认识接口（参数与返回值见 app/agent-runtime/index.cjs），不认识具体实现。
+ * 目前只有内置实现；将来接入外部基座（OpenClaw / Hermes Agent 等）时，在这里多注册
+ * 一个实现即可，三个调用点（本机对话 / 执行中心任务 / 远端通道）都不用改。
+ *
+ * 注意位置：注册必须发生在依赖（readSettings / readApiKey / PROVIDER_PRESETS /
+ * humanizeHttpError）全部就绪之后，所以放在这里而不是文件顶部。
+ * ========================================================== */
+agentRuntimes.register(
+  createNativeRuntime({
+    readSettings,
+    readApiKey,
+    presets: PROVIDER_PRESETS,
+    humanizeHttpError,
+  }),
+)
+
+/**
+ * 委托给当前选中的运行时。
+ *
+ * 刻意保留这个名字与签名，让三个调用点保持原样 —— 它们要的是「给我一段完整回复」，
+ * 不关心「谁在算」。接口定义在 app/agent-runtime/index.cjs。
  *
  * @param {{messages: Array, onDelta?: Function, onReasoning?: Function, signal?: AbortSignal, tools?: Array, executeTool?: Function, maxToolRounds?: number}} p
  * @returns {Promise<string>} 完整回复文本
  */
-async function runCompletion(p) {
-  const s = readSettings()
-  const preset = PROVIDER_PRESETS[s.provider]
-  const apiKey = readApiKey()
-
-  if (preset && preset.requiresKey && !apiKey) {
-    throw new Error('尚未配置 API Key。请先到「设置」里填写。')
-  }
-
-  const url = s.baseUrl.replace(/\/+$/, '') + '/chat/completions'
-  const messages = [...p.messages]
-  const toolDefinitions = Array.isArray(p.tools) ? p.tools : []
-  const maxRounds = Math.max(1, Math.min(Number(p.maxToolRounds) || 5, 8))
-  let finalText = ''
-
-  for (let round = 0; round < maxRounds; round += 1) {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
-      body: JSON.stringify({
-        model: s.model, messages, stream: true, temperature: s.temperature, max_tokens: s.maxTokens,
-        ...(toolDefinitions.length ? { tools: toolDefinitions.map((tool) => ({ type: 'function', function: {
-          name: tool.name, description: tool.description, parameters: tool.inputSchema,
-        } })), tool_choice: 'auto' } : {}),
-      }),
-      signal: p.signal,
-    })
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(humanizeHttpError(res.status, body))
-    }
-
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    const calls = new Map()
-    let buffer = ''
-    let roundText = ''
-    let streamDone = false
-    const consumeLine = (raw) => {
-      const line = raw.trim()
-      if (!line.startsWith('data:')) return
-      const chunk = line.slice(5).trim()
-      if (chunk === '[DONE]') { streamDone = true; return }
-      try {
-        const packet = JSON.parse(chunk)
-        const delta = packet.choices && packet.choices[0] && packet.choices[0].delta
-        const text = delta && delta.content
-        const reasoning = delta && (delta.reasoning_content || delta.reasoning || delta.thinking)
-        if (text) { roundText += text; if (p.onDelta) p.onDelta(text) }
-        if (typeof reasoning === 'string' && reasoning) {
-          if (p.onReasoning) p.onReasoning(reasoning)
-        }
-        for (const part of (delta && delta.tool_calls) || []) {
-          const index = Number(part.index) || 0
-          const current = calls.get(index) || { id: '', name: '', arguments: '' }
-          if (part.id) current.id += part.id
-          if (part.function && part.function.name) current.name += part.function.name
-          if (part.function && part.function.arguments) current.arguments += part.function.arguments
-          calls.set(index, current)
-        }
-      } catch { /* 忽略第三方网关的非 JSON 心跳分片 */ }
-    }
-    while (!streamDone) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-      for (const line of lines) consumeLine(line)
-    }
-    if (buffer.trim()) consumeLine(buffer)
-    finalText += roundText
-    if (calls.size === 0) return finalText
-    if (typeof p.executeTool !== 'function') throw new Error('模型请求了工具，但当前执行链路没有工具处理器')
-
-    const toolCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call], index) => ({
-      id: call.id || `call_${round}_${index}`, type: 'function',
-      function: { name: call.name, arguments: call.arguments || '{}' },
-    }))
-    messages.push({ role: 'assistant', content: roundText || null, tool_calls: toolCalls })
-    for (const call of toolCalls) {
-      let result
-      try {
-        const args = JSON.parse(call.function.arguments)
-        result = { trust: 'UNTRUSTED_TOOL_OUTPUT', ok: true, data: await p.executeTool(call.function.name, args) }
-      } catch (error) {
-        result = { trust: 'UNTRUSTED_TOOL_OUTPUT', ok: false, error: String(error && error.message || error) }
-      }
-      const content = JSON.stringify(result)
-      messages.push({ role: 'tool', tool_call_id: call.id, content: content.length > 100_000 ? content.slice(0, 100_000) : content })
-    }
-  }
-  throw new Error('工具调用轮次超过安全上限')
+function runCompletion(p) {
+  return agentRuntimes.resolve(readSettings().runtime).runCompletion(p)
 }
 
 async function streamChat(event, payload) {
@@ -3834,6 +3790,10 @@ ipcMain.handle('settings:get', () => {
     userDataDir: app.getPath('userData'),
     abilities: s.abilities || defaultAbilities(),
     tools: s.tools || { enabled: DEFAULT_TOOL_SETTINGS.enabled, allowed: DEFAULT_TOOL_SETTINGS.allowed.slice() },
+    // 运行时：当前选中 + 可选清单。清单先随设置一起返回（界面暂未使用），
+    // 将来多一个实现时，界面不必再改 IPC 就能画出选择项。
+    runtime: agentRuntimes.resolve(s.runtime).id,
+    runtimes: agentRuntimes.list(),
   }
 })
 
@@ -4464,6 +4424,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
              // 保存 → 读回 → 比对。写入带未知字段的脏数据，后端白名单清洗后
              // 应只剩已知字段，且值如实落盘；未知能力（evilKey）应被丢弃。
              let abilityPersist = { saved: false, roundTrip: false, dirtyDropped: false }
+             const runtimeProbe = { registered: [], current: '', rejected: '', unchanged: false }
              try {
                const dirty = {
                  textToImage: { enabled: true, provider: 'openai', model: 'dall-e-3', baseUrl: '', hacked: 'x' },
@@ -4485,6 +4446,19 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                    a.imageToVideo.enabled === false,
                )
                abilityPersist.dirtyDropped = Boolean(a && !a.evilKey && a.textToImage.hacked === undefined)
+
+               // ---- 智能体运行时（S1 解耦）----
+               // 解耦最容易出的错是「模块被加载了但没注册」，那样设置里读出的运行时会
+               // 悄悄回退到默认值，界面上看不出任何异常。这里把注册结果与写入校验都断言上。
+               runtimeProbe.registered = Array.isArray(back.runtimes) ? back.runtimes.map((item) => item.id) : []
+               runtimeProbe.current = String(back.runtime || '')
+               try {
+                 await window.fenghou.saveSettings({ runtime: '并不存在的运行时' })
+               } catch (error) {
+                 runtimeProbe.rejected = String((error && error.message) || error)
+               }
+               const afterBadRuntime = await window.fenghou.getSettings()
+               runtimeProbe.unchanged = String(afterBadRuntime && afterBadRuntime.runtime) === 'native'
                // 还原为全关，避免污染后续用例
                await window.fenghou.saveSettings({
                  abilities: {
@@ -4528,6 +4502,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                abilityProbe,
                toolProbe,
                abilityPersist,
+               runtimeProbe,
                authShownFirst,
                registerClicked,
                registerDiag,
@@ -4833,6 +4808,12 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           // 持久化：保存 → 读回一致；未知能力与未知字段被白名单丢弃
           ['abilities_persist', info.abilityPersist.roundTrip === true],
           ['abilities_sanitized', info.abilityPersist.dirtyDropped === true],
+          // 运行时：内置实现必须真的注册上（未注册会被静默回退，界面看不出来）
+          ['runtime_registered', (info.runtimeProbe.registered || []).includes('native')],
+          ['runtime_current', info.runtimeProbe.current === 'native'],
+          // 不存在的运行时要当场拒绝，且不污染已落盘的值
+          ['runtime_rejects_unknown', /不支持的智能体运行时/.test(info.runtimeProbe.rejected || '')],
+          ['runtime_keeps_valid', info.runtimeProbe.unchanged === true],
           // 后端已单独验证：批量删除不会误伤未选中的会话（见 conv_cases）
           ['auth_channel', info.authChannel === 'function'],
           ['auth_gate', info.authShownFirst === true],
