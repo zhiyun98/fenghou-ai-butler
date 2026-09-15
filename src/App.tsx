@@ -1734,16 +1734,16 @@ export default function App() {
           <MenuItem
             primary
             icon={<IconPlus size={15} />}
-            label="新建任务"
+            label="开启会话"
             onClick={() => void newConversation()}
           />
-          <MenuItem icon={<IconSparkles size={16} />} label="助理" onClick={() => setAgentPanelOpen(true)} />
-          <MenuItem icon={<IconFolder size={16} />} label="项目" onClick={() => setPlatformOpen(true)} />
-          <MenuItem icon={<IconPlug size={16} />} label="专家 · 技能 · 连接器" onClick={() => setAgentPanelOpen(true)} />
-          <MenuItem icon={<IconListChecks size={16} />} label="执行中心" onClick={() => setTaskCenterOpen(true)} />
+          <MenuItem icon={<IconSparkles size={16} />} label="智能体中心" onClick={() => setAgentPanelOpen(true)} />
+          <MenuItem icon={<IconFolder size={16} />} label="工作空间" onClick={() => setPlatformOpen(true)} />
+          <MenuItem icon={<IconPlug size={16} />} label="能力中心" onClick={() => setAgentPanelOpen(true)} />
+          <MenuItem icon={<IconListChecks size={16} />} label="任务调度" onClick={() => setTaskCenterOpen(true)} />
           <MenuItem
             icon={<IconDatabase size={16} />}
-            label="资料库"
+            label="知识中心"
             onClick={() => {
               if (collapsedSecs.kb) toggleSection('kb')
               requestAnimationFrame(() => document.querySelector('[data-sidebar-section="kb"]')?.scrollIntoView({ behavior: 'smooth' }))
