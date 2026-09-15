@@ -5,6 +5,38 @@ type Device = { id: string; name: string; status: string; lastSeenAt?: string }
 type Member = { id: string; displayName: string; username: string; role: string; status: string }
 type Audit = { id: string; action: string; actorType: string; result: string; occurredAt: string }
 
+/** 主进程 platform:connection 的返回结构（与 app/main.cjs 保持一致） */
+type Connection = {
+  reachable: boolean
+  lastOkAt: number
+  lastErrorAt: number
+  lastError: string
+  failureCount: number
+  nextRetryInMs: number
+  executing: boolean
+  activeTasks: number
+  tuning: { heartbeatIntervalMs: number; executorIntervalMs: number }
+}
+
+/**
+ * 把连接快照翻译成一句人话。
+ *
+ * 抽成纯函数是为了让「断线时到底说了什么」可读、可单独验证，
+ * 而不是在 JSX 里堆一层套一层的三元表达式。
+ */
+export function describeConnection(c: Connection): { tone: 'ok' | 'warn'; text: string } {
+  if (c.reachable) {
+    const suffix = c.activeTasks > 0 ? ' · 正在执行 ' + c.activeTasks + ' 个任务' : ''
+    return { tone: 'ok', text: '平台已连接' + suffix }
+  }
+  const seconds = Math.max(1, Math.ceil(c.nextRetryInMs / 1000))
+  const reason = c.lastError ? '（' + c.lastError + '）' : ''
+  return {
+    tone: 'warn',
+    text: '平台连接中断，第 ' + c.failureCount + ' 次重试将在 ' + seconds + ' 秒后开始' + reason,
+  }
+}
+
 export function PlatformPanel({ onClose }: { onClose: () => void }) {
   const api = window.fenghou
   const [devices, setDevices] = useState<Device[]>([])
@@ -13,6 +45,7 @@ export function PlatformPanel({ onClose }: { onClose: () => void }) {
   const [invite, setInvite] = useState('')
   const [error, setError] = useState('')
   const [role, setRole] = useState('MEMBER')
+  const [connection, setConnection] = useState<Connection | null>(null)
 
   const reload = async () => {
     if (!api) return
@@ -30,6 +63,27 @@ export function PlatformPanel({ onClose }: { onClose: () => void }) {
   }
 
   useEffect(() => { void reload() }, [])
+
+  // 连接状态每秒刷新：重试倒计时要走字，而失败计数与可达性变化很快，
+  // 只在打开面板时取一次会让人以为界面卡住了。
+  useEffect(() => {
+    if (!api?.platformConnection) return
+    let alive = true
+    const pull = async () => {
+      try {
+        const next = await api.platformConnection()
+        if (alive) setConnection(next)
+      } catch {
+        /* 面板可能在拉取途中被关闭；会话失效另有提示路径，这里不重复打扰 */
+      }
+    }
+    void pull()
+    const timer = setInterval(() => void pull(), 1000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [api])
 
   const createInvite = async () => {
     try {
@@ -57,9 +111,20 @@ export function PlatformPanel({ onClose }: { onClose: () => void }) {
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
 
+  const connInfo = connection ? describeConnection(connection) : null
+
   return <div className="overlay" onClick={onClose}>
     <section className="panel platform-panel" onClick={(e) => e.stopPropagation()}>
       <div className="panel-head"><div><h2>平台管理</h2><p>当前空间的成员、执行节点与审计</p></div><button className="icon-btn" onClick={onClose}>×</button></div>
+      {connInfo && connection && (
+        <div className={`conn-state ${connInfo.tone}`}>
+          <span className="conn-dot" />
+          <span>{connInfo.text}</span>
+          {connection.lastOkAt > 0 && (
+            <small>上次成功 {new Date(connection.lastOkAt).toLocaleTimeString('zh-CN', { hour12: false })}</small>
+          )}
+        </div>
+      )}
       <div className="platform-actions"><button className="send-btn sm" onClick={() => void createInvite()}>生成成员邀请</button><button className="ghost-btn sm" onClick={() => void reload()}>刷新</button></div>
       {invite && <div className="test-result ok">一次性邀请码：<code>{invite}</code></div>}
       {error && <div className="test-result err">{error}</div>}

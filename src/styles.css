@@ -2187,6 +2187,15 @@ body,
 .platform-row:last-child { border-bottom: 0; }
 .platform-row small { color: var(--text-muted); }
 .platform-row > span:last-child { display: flex; align-items: center; gap: 8px; }
+
+/* 平台连接状态（M-Reconnect）：与主进程的调度退避读同一份事实，不是另算一份 */
+.conn-state { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); color: var(--text-2); font-size: 12.5px; }
+.conn-state small { margin-left: auto; color: var(--text-3); }
+.conn-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.conn-state.ok { border-color: var(--ok-border); background: var(--ok-soft); color: var(--ok); }
+.conn-state.ok .conn-dot { background: var(--ok); }
+.conn-state.warn { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+.conn-state.warn .conn-dot { background: var(--warn); }
 .task-center-panel { width: min(780px, calc(100vw - 32px)); }
 .task-create { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
 .task-create select, .task-create textarea { border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; color: var(--text); background: var(--surface); font: inherit; }

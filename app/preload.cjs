@@ -42,6 +42,8 @@ const api = {
   platformExecuteNextTask: () => ipcRenderer.invoke('platform:executeNextTask'),
   platformExecutorStatus: () => ipcRenderer.invoke('platform:executorStatus'),
   platformSetExecutorEnabled: (enabled) => ipcRenderer.invoke('platform:setExecutorEnabled', enabled),
+  /** 平台连接状态：可达性、失败次数、下次重试倒计时（与调度退避同源） */
+  platformConnection: () => ipcRenderer.invoke('platform:connection'),
   platformApprovals: (status, limit) => ipcRenderer.invoke('platform:approvals', status, limit),
   platformDecideApproval: (approvalId, decision, note) => ipcRenderer.invoke('platform:decideApproval', approvalId, decision, note),
   platformToolCatalog: () => ipcRenderer.invoke('platform:toolCatalog'),

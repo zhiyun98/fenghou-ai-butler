@@ -43,6 +43,7 @@ const { ConversationStore } = require('./conversations.cjs')
 const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const { FenghouServerClient, DEFAULT_SERVER_URL, normalizeBaseUrl } = require('./server-client.cjs')
+const { readTuning, backoffDelay, createConnectionState } = require('./platform-connection.cjs')
 
 /* ------------------------------------------------------------
  * 受限环境兜底：CI / 容器 / 服务账号下 %APPDATA% 可能未定义，
@@ -74,11 +75,26 @@ function savePlatformUrl(url) {
   fs.mkdirSync(path.dirname(platformConfigFile()), { recursive: true })
   fs.writeFileSync(platformConfigFile(), JSON.stringify({ baseUrl: url }, null, 2), 'utf8')
 }
-const platformClient = new FenghouServerClient({ baseUrl: readPlatformUrl() })
-let platformHeartbeatTimer = null
-let platformExecutorTimer = null
+/**
+ * 平台连接的可调参数统一来自 platform-connection.cjs 的 DEFAULTS，
+ * 并可用 `FENGHOU_PLATFORM_*` 环境变量覆盖 —— 间隔与阶梯不在业务代码里写死。
+ */
+const platformTuning = readTuning(process.env)
+const platformClient = new FenghouServerClient({
+  baseUrl: readPlatformUrl(),
+  timeoutMs: platformTuning.requestTimeoutMs,
+})
+/** 连接可达性 / 失败计数 / 下次重试时刻：调度退避与界面展示共用同一份。 */
+const platformConnection = createConnectionState()
+let platformHeartbeatLoop = null
+let platformExecutorLoop = null
 let platformExecutionPromise = null
-const activePlatformControllers = new Map()
+/**
+ * 在跑的平台任务：task.id → { controller, leaseToken }。
+ * 存 leaseToken 是为了连接恢复后能续约对账 —— 续不上说明服务端已回收该任务，
+ * 本地再跑下去只是白烧模型额度。
+ */
+const activePlatformTasks = new Map()
 
 // 无头 / 受限环境（自检、远程桌面、无显卡驱动）下 GPU 进程不可用会使主进程 FATAL
 if (isSmokeTest || process.env.FENGHOU_NO_GPU === '1') {
@@ -2328,45 +2344,151 @@ async function ensurePlatformDevice() {
   return deviceId
 }
 
+/**
+ * 带阶梯退避的自调度循环。
+ *
+ * 不用 setInterval：固定间隔无法表达「失败后拉长、成功后复位」——
+ * 断网时会以固定频率刷失败日志，恢复后又要等一整拍才发现。
+ * 每次执行完再决定下一次何时跑。
+ */
+function createBackoffLoop({ label, normalMs, ladder, run }) {
+  let timer = null
+  let stopped = true
+  let attempt = 0
+
+  const schedule = (delay) => {
+    if (stopped) return
+    timer = setTimeout(() => void tick(), delay)
+    timer.unref?.()
+  }
+
+  const tick = async () => {
+    if (stopped) return
+    try {
+      await run()
+      attempt = 0
+      schedule(normalMs)
+    } catch (error) {
+      // 退避只针对「平台不可达」。任务自身的失败（模型报错、审批超时等）
+      // 不是连接问题，不该拖慢轮询节奏 —— 可达性由 withPlatformSession 统一维护，
+      // 这里只读不写，避免把失败计数算两遍。
+      if (platformConnection.snapshot().reachable) {
+        attempt = 0
+        console.warn('[平台] ' + label + '本轮未完成：', error && error.message)
+        schedule(normalMs)
+        return
+      }
+      attempt += 1
+      const delay = backoffDelay(attempt, ladder)
+      platformConnection.setRetryDelay(delay)
+      console.warn(
+        '[平台] ' + label + '失败（第 ' + attempt + ' 次），' + Math.round(delay / 1000) + ' 秒后重试：',
+        error && error.message,
+      )
+      schedule(delay)
+    }
+  }
+
+  return {
+    start({ immediate = true } = {}) {
+      stopped = false
+      attempt = 0
+      if (timer) clearTimeout(timer)
+      if (immediate) void tick()
+      else schedule(normalMs)
+    },
+    stop() {
+      stopped = true
+      if (timer) clearTimeout(timer)
+      timer = null
+    },
+  }
+}
+
 function startPlatformHeartbeat() {
-  if (platformHeartbeatTimer) clearInterval(platformHeartbeatTimer)
-  platformHeartbeatTimer = setInterval(() => {
-    if (!currentUser || currentUser.mode !== 'platform') return
-    withPlatformSession(() => ensurePlatformDevice()).catch((error) =>
-      console.warn('[平台] 设备心跳失败：', error && error.message))
-  }, 60_000)
-  platformHeartbeatTimer.unref?.()
+  platformHeartbeatLoop?.stop()
+  platformHeartbeatLoop = createBackoffLoop({
+    label: '设备心跳',
+    normalMs: platformTuning.heartbeatIntervalMs,
+    ladder: platformTuning.heartbeatBackoffMs,
+    run: () => withPlatformSession(() => ensurePlatformDevice()),
+  })
+  // 不立即跑：登录那一刻刚验证过连通性，没必要再打一次。
+  platformHeartbeatLoop.start({ immediate: false })
 }
 
 function stopPlatformExecutor() {
-  if (platformExecutorTimer) clearInterval(platformExecutorTimer)
-  platformExecutorTimer = null
+  platformExecutorLoop?.stop()
+  platformExecutorLoop = null
 }
 
 function startPlatformExecutorIfEnabled() {
   stopPlatformExecutor()
   if (!readPlatformExecutorEnabled()) return
-  const tick = () => {
-    if (!currentUser || currentUser.mode !== 'platform' || platformExecutionPromise) return
-    platformExecutionPromise = withPlatformSession(() => executeNextPlatformTask())
-      .catch((error) => console.warn('[执行中心] 自动执行失败：', error && error.message))
-      .finally(() => { platformExecutionPromise = null })
-  }
-  platformExecutorTimer = setInterval(tick, 5_000)
-  platformExecutorTimer.unref?.()
-  tick()
+  platformExecutorLoop = createBackoffLoop({
+    label: '任务执行器',
+    normalMs: platformTuning.executorIntervalMs,
+    ladder: platformTuning.executorBackoffMs,
+    run: async () => {
+      if (!currentUser || currentUser.mode !== 'platform') return
+      // 上一轮没跑完就跳过这一拍：任务执行本身是串行的，
+      // 并发 claim 只会让租约互相踩。
+      if (platformExecutionPromise) return
+      platformExecutionPromise = withPlatformSession(() => executeNextPlatformTask())
+        .finally(() => { platformExecutionPromise = null })
+      await platformExecutionPromise
+    },
+  })
+  platformExecutorLoop.start()
 }
 
+/**
+ * 所有平台调用的统一入口。
+ * 成功 / 失败都在这里落到连接状态 —— 只有一处记录，不会漏。
+ * 401 属于「连得上但凭据过期」，不算连接故障。
+ */
 async function withPlatformSession(operation) {
   const session = loadPlatformSession()
   if (!session) throw new Error('尚未登录风候平台')
   try {
-    return await operation()
+    const result = await operation()
+    if (platformConnection.markOk()) await reconcilePlatformTasks()
+    return result
   } catch (error) {
-    if (!/401|令牌|Unauthorized/i.test(String(error && error.message))) throw error
-    const refreshed = await platformClient.refresh(session.refreshToken)
-    savePlatformSession(refreshed.data)
-    return operation()
+    if (!/401|令牌|Unauthorized/i.test(String(error && error.message))) {
+      platformConnection.markFailure(error)
+      throw error
+    }
+    try {
+      const refreshed = await platformClient.refresh(session.refreshToken)
+      savePlatformSession(refreshed.data)
+      const result = await operation()
+      if (platformConnection.markOk()) await reconcilePlatformTasks()
+      return result
+    } catch (refreshError) {
+      platformConnection.markFailure(refreshError)
+      throw refreshError
+    }
+  }
+}
+
+/**
+ * 连接恢复后的对账。
+ *
+ * 断线期间服务端可能因租约到期把任务重新排队、甚至已判失败，
+ * 而本地的模型调用还在跑。这里逐个续约：续不上的立即中止本地执行 ——
+ * 既避免把结果提交到一个已不属于自己的任务上，也不再白烧模型额度。
+ */
+async function reconcilePlatformTasks() {
+  if (!platformTuning.reconcileOnRecover || activePlatformTasks.size === 0) return
+  for (const [taskId, entry] of [...activePlatformTasks]) {
+    try {
+      await platformClient.renewTaskLease(taskId, entry.leaseToken)
+    } catch (error) {
+      console.warn('[平台] 任务 ' + taskId + ' 租约已失效，中止本地执行：', error && error.message)
+      entry.controller.abort()
+      activePlatformTasks.delete(taskId)
+    }
   }
 }
 
@@ -2438,7 +2560,7 @@ ipcMain.handle('platform:createTask', async (_event, payload) => withPlatformSes
 ipcMain.handle('platform:cancelTask', async (_event, taskId) => withPlatformSession(async () => {
   const id = String(taskId || '')
   const result = await platformClient.cancelTask(id)
-  activePlatformControllers.get(id)?.abort()
+  activePlatformTasks.get(id)?.controller.abort()
   return result
 }))
 ipcMain.handle('platform:retryTask', async (_event, taskId) =>
@@ -2461,7 +2583,7 @@ async function executeNextPlatformTask() {
   const task = claimed.data.task
   await platformClient.startTask(task.id, leaseToken)
   const controller = new AbortController()
-  activePlatformControllers.set(String(task.id), controller)
+  activePlatformTasks.set(String(task.id), { controller, leaseToken })
   // 模型请求通常只允许 2 分钟，但高风险工具需要给用户留出审批时间。
   const timer = setTimeout(() => controller.abort(), APPROVAL_WAIT_MS + REQUEST_TIMEOUT_MS)
   try {
@@ -2488,13 +2610,29 @@ async function executeNextPlatformTask() {
     throw new Error(message)
   } finally {
     clearTimeout(timer)
-    activePlatformControllers.delete(String(task.id))
+    activePlatformTasks.delete(String(task.id))
   }
 }
 
 ipcMain.handle('platform:executorStatus', () => {
   requireUser()
   return { enabled: readPlatformExecutorEnabled(), executing: Boolean(platformExecutionPromise) }
+})
+/**
+ * 连接状态：调度退避与界面提示读的是同一份事实，不各算各的。
+ * 顺带把可调参数带上，界面才能说清「多久之后重试」而不用自己写死一份。
+ */
+ipcMain.handle('platform:connection', () => {
+  requireUser()
+  return {
+    ...platformConnection.snapshot(),
+    executing: Boolean(platformExecutionPromise),
+    activeTasks: activePlatformTasks.size,
+    tuning: {
+      heartbeatIntervalMs: platformTuning.heartbeatIntervalMs,
+      executorIntervalMs: platformTuning.executorIntervalMs,
+    },
+  }
 })
 ipcMain.handle('platform:setExecutorEnabled', (_event, enabled) => {
   requireUser()
@@ -3080,8 +3218,8 @@ ipcMain.handle('auth:logout', async () => {
   fallbackToken = null
   if (wasPlatform) {
     stopPlatformExecutor()
-    if (platformHeartbeatTimer) clearInterval(platformHeartbeatTimer)
-    platformHeartbeatTimer = null
+    platformHeartbeatLoop?.stop()
+    platformHeartbeatLoop = null
     const session = loadPlatformSession()
     if (session) platformClient.logout(session.refreshToken).catch(() => {})
     try { fs.unlinkSync(platformSessionFile()) } catch { /* already absent */ }
