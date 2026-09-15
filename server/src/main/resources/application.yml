@@ -56,3 +56,5 @@ fenghou:
     login-rate-limit:
       enabled: ${FENGHOU_LOGIN_RATE_LIMIT_ENABLED:true}
       max-attempts: ${FENGHOU_LOGIN_RATE_LIMIT_MAX_ATTEMPTS:10}
+    # 逗号分隔的 HTTPS 前端来源；留空时不允许浏览器跨域访问。
+    cors-allowed-origins: ${FENGHOU_CORS_ALLOWED_ORIGINS:}
