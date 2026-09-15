@@ -30,3 +30,5 @@ fenghou:
     refresh-token-days: 30
     login-rate-limit:
       enabled: false
+    api-rate-limit:
+      enabled: false
