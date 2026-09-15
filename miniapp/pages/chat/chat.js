@@ -48,7 +48,8 @@ Page({
           this.setData({ agentId: agent.id })
         }
       } catch (e) {
-        // 平台配置未就绪时继续允许使用旧的局域网通道。
+        if (this.isSessionExpired(e)) this.resetPlatformSession()
+        // 其他平台异常时继续允许使用旧的局域网通道。
       }
     }
   },
@@ -205,6 +206,7 @@ Page({
       this.persistMessages(next)
     } catch (e) {
       if (this._sendId !== sendId) return
+      if (this.isSessionExpired(e)) { this.resetPlatformSession(); return }
       this.setData({ error: '连接失败，请检查桌面端是否在线', steps: ['已发送', '处理失败'] })
     } finally {
       clearInterval(this._timer)
@@ -284,6 +286,21 @@ Page({
     wx.showModal({
       title: '需要重新绑定',
       content: reason || '桌面端已解除绑定，请重新登录并绑定设备。',
+      showCancel: false,
+      success: () => wx.reLaunch({ url: '/pages/login/login' }),
+    })
+  },
+
+  isSessionExpired(error) {
+    return String(error && error.message || error || '').indexOf('登录已过期') >= 0
+  },
+
+  resetPlatformSession() {
+    wx.removeStorageSync('fenghou_access_token')
+    wx.removeStorageSync('fenghou_refresh_token')
+    wx.showModal({
+      title: '登录已过期',
+      content: '登录状态无法续期，请重新进行微信授权。',
       showCancel: false,
       success: () => wx.reLaunch({ url: '/pages/login/login' }),
     })

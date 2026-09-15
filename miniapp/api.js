@@ -14,18 +14,41 @@ const request = (baseUrl, token, text, userId) => new Promise((resolve, reject) 
   })
 })
 
-const platformRequest = (serverUrl, accessToken, path, method = 'GET', data) => new Promise((resolve, reject) => {
-  if (!serverUrl) { reject(new Error('请先配置风候服务端地址')); return }
-  wx.request({
-    url: `${serverUrl.replace(/\/$/, '')}${path}`,
-    method,
-    data,
-    header: { 'content-type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
-    timeout: 15000,
-    success: (res) => resolve(res.data),
-    fail: reject,
-  })
+const storageGet = (key) => typeof wx.getStorageSync === 'function' ? wx.getStorageSync(key) : ''
+const storageSet = (key, value) => { if (typeof wx.setStorageSync === 'function') wx.setStorageSync(key, value) }
+let refreshPromise = null
+
+const rawPlatformRequest = (serverUrl, accessToken, path, method = 'GET', data, extraHeaders = {}) => new Promise((resolve, reject) => {
+  wx.request({ url: `${serverUrl.replace(/\/$/, '')}${path}`, method, data,
+    header: { 'content-type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...extraHeaders },
+    timeout: 15000, success: resolve, fail: reject })
 })
+
+/** 401 时只发起一次 refresh，其他并发请求等待同一个结果，避免刷新令牌轮换后互相踢掉。 */
+const refreshSession = (serverUrl) => {
+  if (refreshPromise) return refreshPromise
+  const refreshToken = storageGet('fenghou_refresh_token')
+  if (!refreshToken) return Promise.reject(new Error('登录已过期，请重新登录'))
+  refreshPromise = rawPlatformRequest(serverUrl, '', '/api/v1/auth/refresh', 'POST', { refreshToken }).then((res) => {
+    const result = res.data || {}
+    if (res.statusCode < 200 || res.statusCode >= 300 || result.code !== 'OK' || !result.data) throw new Error(result.message || '登录已过期，请重新登录')
+    storageSet('fenghou_access_token', result.data.accessToken)
+    storageSet('fenghou_refresh_token', result.data.refreshToken)
+    return result.data.accessToken
+  }).finally(() => { refreshPromise = null })
+  return refreshPromise
+}
+
+const platformRequest = async (serverUrl, accessToken, path, method = 'GET', data, extraHeaders = {}) => {
+  if (!serverUrl) throw new Error('请先配置风候服务端地址')
+  const currentToken = storageGet('fenghou_access_token') || accessToken
+  let response = await rawPlatformRequest(serverUrl, currentToken, path, method, data, extraHeaders)
+  if (response.statusCode === 401 && path !== '/api/v1/auth/refresh') {
+    const renewed = await refreshSession(serverUrl)
+    response = await rawPlatformRequest(serverUrl, renewed, path, method, data, extraHeaders)
+  }
+  return response.data
+}
 
 const login = (serverUrl, code) => platformRequest(serverUrl, '', '/api/v1/miniapp/session', 'POST', { code })
 const bindDevice = (serverUrl, accessToken, clientDeviceId, name) =>
@@ -34,13 +57,8 @@ const listDevices = (serverUrl, accessToken) => platformRequest(serverUrl, acces
 const listAgents = (serverUrl, accessToken) => platformRequest(serverUrl, accessToken, '/api/v1/agents')
 const unbindDevice = (serverUrl, accessToken, deviceId) =>
   platformRequest(serverUrl, accessToken, `/api/v1/miniapp/devices/${encodeURIComponent(deviceId)}`, 'DELETE')
-const createTask = (serverUrl, accessToken, payload, idempotencyKey) => new Promise((resolve, reject) => {
-  wx.request({
-    url: `${serverUrl.replace(/\/$/, '')}/api/v1/tasks`, method: 'POST', data: payload,
-    header: { 'content-type': 'application/json', Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': idempotencyKey },
-    timeout: 15000, success: r => resolve(r.data), fail: reject,
-  })
-})
+const createTask = (serverUrl, accessToken, payload, idempotencyKey) =>
+  platformRequest(serverUrl, accessToken, '/api/v1/tasks', 'POST', payload, { 'Idempotency-Key': idempotencyKey })
 const getTask = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}`)
 const getTaskEvents = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/events`)
 const cancelTask = (serverUrl, accessToken, taskId) => platformRequest(serverUrl, accessToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, 'POST', {})

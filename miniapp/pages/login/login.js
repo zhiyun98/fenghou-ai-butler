@@ -32,6 +32,7 @@ Page({
             const auth = result.data
             wx.setStorageSync('fenghou_server_url', serverUrl)
             wx.setStorageSync('fenghou_access_token', auth.accessToken)
+            wx.setStorageSync('fenghou_refresh_token', auth.refreshToken)
             if (auth.user && auth.user.id) wx.setStorageSync('fenghou_user_id', auth.user.id)
           }
           // 绑定是一次性的：已经绑定过就直接进入，不再要求重新扫码/输码。

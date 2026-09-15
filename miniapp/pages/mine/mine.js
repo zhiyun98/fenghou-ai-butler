@@ -101,6 +101,7 @@ Page({
       success: (res) => {
         if (!res.confirm) return
         wx.removeStorageSync('fenghou_access_token')
+        wx.removeStorageSync('fenghou_refresh_token')
         wx.removeStorageSync('fenghou_user_id')
         wx.removeStorageSync('fenghou_device_id')
         wx.removeStorageSync('fenghou_agent_id')
