@@ -1,3 +1,5 @@
+const { syncTabBar } = require('../../tabbar')
+
 Page({
   data: {
     baseUrl: '',
@@ -11,6 +13,7 @@ Page({
   },
 
   onShow() {
+    syncTabBar(this)
     this.setData({
       baseUrl: wx.getStorageSync('fenghou_base_url') || '',
       token: wx.getStorageSync('fenghou_token') || '',

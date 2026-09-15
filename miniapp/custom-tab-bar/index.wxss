@@ -1,0 +1,75 @@
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 100;
+  display: flex;
+  background: #ffffff;
+  border-top: 1rpx solid #eceef4;
+  box-shadow: 0 -8rpx 24rpx rgba(35, 43, 72, 0.05);
+  /* 全面屏底部横条区域，不垫高会被系统手势条压住 */
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.tb {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 104rpx;
+}
+/* 点按反馈：整块轻微变淡。用 hover-class 而不是自己管 touchstart/touchend，
+   可以避免页面滚动时误留下高亮。 */
+.tb-hover { opacity: 0.55; }
+
+.tb-ic {
+  position: relative;
+  width: 48rpx;
+  height: 48rpx;
+}
+
+/* 四张图全部叠在同一位置，用 display 控制显示哪一张。
+   基准是「全隐藏」，再由下面的规则逐层放开 —— 这样新增主题时不必改基础值。 */
+.i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 48rpx;
+  height: 48rpx;
+  display: none;
+}
+
+/* 浅色模式：显示浅色那一套 */
+.tb .i-light { display: block; }
+.tb.on .i-light { display: none; }
+.tb.on .i-light.i-on { display: block; }
+
+.tb-tx {
+  margin-top: 6rpx;
+  font-size: 20rpx;
+  line-height: 1;
+  color: #8a91a3;
+}
+.tb.on .tb-tx {
+  color: #4d5cff;
+  font-weight: 600;
+}
+
+/* 深色模式：换成提亮过的一套配色，否则在 #1e2130 上发闷。
+   媒体查询必须放在最后 —— 块内规则与前文同为单类/双类选择器时，靠源码顺序取胜。 */
+@media (prefers-color-scheme: dark) {
+  .tabbar {
+    background: #1e2130;
+    border-top-color: #2b3040;
+    box-shadow: none;
+  }
+  .tb .i-light { display: none; }
+  .tb.on .i-light.i-on { display: none; }
+  .tb .i-dark { display: block; }
+  .tb.on .i-dark { display: none; }
+  .tb.on .i-dark.i-on { display: block; }
+  .tb-tx { color: #9aa2b8; }
+  .tb.on .tb-tx { color: #7c88ff; }
+}

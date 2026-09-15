@@ -1,0 +1,26 @@
+<!--
+  底部导航。
+  注意 wx:for-item / wx:for-index 必须显式声明：不声明时循环变量叫 item，
+  模板里写 tab.xxx 会全部取到 undefined，而且不会报错，只会静默渲染成空白。
+-->
+<view class="tabbar">
+  <view
+    wx:for="{{list}}"
+    wx:key="pagePath"
+    wx:for-item="tab"
+    wx:for-index="idx"
+    class="tb {{selected === idx ? 'on' : ''}}"
+    data-index="{{idx}}"
+    hover-class="tb-hover"
+    hover-stay-time="80"
+    bindtap="onTap"
+  >
+    <view class="tb-ic">
+      <image class="i i-light" src="{{tab.icon}}" />
+      <image class="i i-light i-on" src="{{tab.iconOn}}" />
+      <image class="i i-dark" src="{{tab.iconDark}}" />
+      <image class="i i-dark i-on" src="{{tab.iconOnDark}}" />
+    </view>
+    <view class="tb-tx">{{tab.text}}</view>
+  </view>
+</view>

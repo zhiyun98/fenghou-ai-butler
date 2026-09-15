@@ -1,3 +1,5 @@
+const { syncTabBar } = require('../../tabbar')
+
 Page({
   data: {
     baseUrl: '',
@@ -10,6 +12,7 @@ Page({
   },
 
   onShow() {
+    syncTabBar(this)
     this.loadConnection()
   },
 

@@ -1,4 +1,5 @@
 const { request } = require('../../api')
+const { syncTabBar } = require('../../tabbar')
 Page({
   data: { baseUrl: '', token: '', text: '', reply: '', busy: false, error: '', messages: [], statusText: '未配置连接', statusClass: 'offline' },
   onLoad() {
@@ -8,6 +9,11 @@ Page({
     const savedTitle = wx.getStorageSync('fenghou_session_title') || ''
     const baseUrl = wx.getStorageSync('fenghou_base_url') || ''; const token = wx.getStorageSync('fenghou_token') || ''
     this.setData({ baseUrl, token, statusText: baseUrl && token ? '已配置桌面端' : '未配置连接', statusClass: baseUrl && token ? 'configured' : 'offline', messages, sessions: messages.length ? [{ id: 'main', title: savedTitle || messages.find(m => m.role === 'user')?.content?.slice(0, 18) || '当前会话', preview: messages[messages.length - 1]?.content || '', time: '刚刚' }] : [], userId })
+  },
+  onShow() {
+    // 自定义 tabBar 需要页面主动告知当前下标。放在 onShow 而不是 onLoad：
+    // 从别的 tab 切回来时不会再走 onLoad，只在 onLoad 里同步会导致高亮停留在旧页。
+    syncTabBar(this)
   },
   save(e) {
     const { baseUrl, token } = e.detail.value
