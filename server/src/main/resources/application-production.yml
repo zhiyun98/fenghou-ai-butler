@@ -1,0 +1,31 @@
+spring:
+  datasource:
+    # 生产环境不允许回落到仓库中的开发密码。
+    password: ${FENGHOU_DB_PASSWORD}
+  data:
+    redis:
+      password: ${FENGHOU_REDIS_PASSWORD}
+
+server:
+  # 正确解析 Nginx 传入的协议和客户端地址，生成链接时保持 HTTPS。
+  forward-headers-strategy: native
+  error:
+    include-message: never
+    include-stacktrace: never
+  tomcat:
+    remoteip:
+      protocol-header: X-Forwarded-Proto
+      remote-ip-header: X-Forwarded-For
+
+management:
+  endpoint:
+    health:
+      show-details: never
+
+fenghou:
+  security:
+    jwt-secret: ${FENGHOU_JWT_SECRET}
+    api-rate-limit:
+      enabled: true
+    login-rate-limit:
+      enabled: true
