@@ -159,10 +159,28 @@ Page({
         if (created.code !== 'OK') throw new Error(created.message || '任务创建失败')
         this._taskId = created.data.id
         this.setData({ steps: ['已发送', '排队中'] })
-        const task = await api.waitTask(this.data.serverUrl, this.data.accessToken, this._taskId, (item, events) => {
+        const onUpdate = (item, events) => {
           if (this._sendId !== sendId) return
           this.setData({ steps: events && events.length ? ['已发送', ...events.map((event) => event.summary).slice(-4)] : ['已发送', item.status === 'QUEUED' ? '排队中' : '执行中'] })
-        })
+        }
+        // 优先订阅服务端推送：状态一变就刷新，不再按秒轮询。
+        // 拿不到分块（旧基础库 / 服务端未开放推送 / 微信的请求超时掐断长连接）就回落到轮询，
+        // 行为与没有推送时完全一致 —— 最坏也只是和以前一样慢，不会更差。
+        const watcher = api.watchTask(this.data.serverUrl, this.data.accessToken, this._taskId, onUpdate)
+        this._watcher = watcher
+        let task
+        if (watcher.supported) {
+          try {
+            task = await watcher.done
+          } catch (e) {
+            // 已被用户取消或已切走：不要再回落轮询，否则会给已取消的任务继续拉状态
+            if (this._sendId !== sendId) return
+            task = await api.waitTask(this.data.serverUrl, this.data.accessToken, this._taskId, onUpdate)
+          }
+        } else {
+          task = await api.waitTask(this.data.serverUrl, this.data.accessToken, this._taskId, onUpdate)
+        }
+        this._watcher = null
         if (task.status === 'SUCCEEDED') answer = task.result && (task.result.text || task.result.reply) || '已完成'
         else {
           answer = task.status === 'CANCELLED' ? '用户已取消' : (task.errorCode || '执行失败')
@@ -196,7 +214,10 @@ Page({
 
   stop() {
     clearInterval(this._timer)
+    // 先作废本次发送，再关订阅 —— 这样订阅被关闭后触发的回落检查会直接退出，
+    // 不会给一个已经被取消的任务继续拉状态。
     this._sendId = ''
+    this._closeWatcher()
     if (this._taskId && this.data.serverUrl && this.data.accessToken) {
       api.cancelTask(this.data.serverUrl, this.data.accessToken, this._taskId).catch(() => {})
     }
@@ -204,6 +225,12 @@ Page({
     const messages = this.decorateMessages(this.data.messages.concat([{ role: 'assistant', content: '用户已取消', time: '刚刚' }]))
     this.setData({ busy: false, steps: ['已发送', '用户已取消'], messages })
     this.persistMessages(messages)
+  },
+
+  /** 关掉进行中的推送订阅。重复调用无副作用（close 内部有 settled 标记）。 */
+  _closeWatcher() {
+    if (this._watcher) this._watcher.close()
+    this._watcher = null
   },
 
   toggleProcess() { this.setData({ showProcess: !this.data.showProcess }) },
@@ -262,7 +289,12 @@ Page({
     })
   },
 
-  onUnload() { clearInterval(this._timer) },
+  onUnload() {
+    clearInterval(this._timer)
+    // 页面已卸载：作废本次发送并关掉订阅，避免订阅关闭后触发回落轮询
+    this._sendId = ''
+    this._closeWatcher()
+  },
 
   onAction() { this.data.busy ? this.stop() : this.send() },
 })
