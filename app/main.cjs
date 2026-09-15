@@ -2763,15 +2763,53 @@ function unbindMiniapp() {
   return { ok: true, status: channelStatus() }
 }
 
-/** 取本机局域网 IPv4，供界面拼出手机可访问的地址 */
+/* ---------------- 局域网地址挑选 ----------------
+ * 不能简单取「第一个非内网 IPv4」：本机常驻的代理（Mihomo / Clash，TUN 模式）
+ * 与虚拟机（VMware / Hyper-V）网卡会排在真实网卡之前，于是配对地址和二维码
+ * 被指向一个手机根本到不了的 IP —— 实测取到过 Mihomo 的 198.18.0.1，
+ * 而真实 WLAN 是 192.168.0.66。
+ * 因此按「排除虚拟网卡 → 优先 WLAN / 以太网 → 优先私网段」的顺序挑选。 */
+
+/** 虚拟 / 代理网卡的名字特征：这些网卡上的地址对手机不可达 */
+const VIRTUAL_IFACE =
+  /(vmware|vmnet|virtualbox|vbox|hyper-?v|vethernet|loopback|docker|wsl|mihomo|clash|surge|tailscale|zerotier|npcap|radmin|hamachi|bluetooth)/i
+
+/** 本机专用或链路本地网段：手机同样到不了 */
+function isUnreachableIPv4(ip) {
+  const p = String(ip).split('.').map(Number)
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
+  if (p[0] === 127) return true // 回环
+  if (p[0] === 169 && p[1] === 254) return true // 链路本地（DHCP 失败时的自分配地址）
+  if (p[0] === 198 && (p[1] === 18 || p[1] === 19)) return true // 198.18.0.0/15：Clash / Mihomo TUN 的 fake-ip 段
+  return false
+}
+
+/** 家庭 / 办公局域网常见的私网地址 */
+function isPrivateIPv4(ip) {
+  const p = String(ip).split('.').map(Number)
+  return p[0] === 10 || (p[0] === 192 && p[1] === 168) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31)
+}
+
+/** 取本机局域网 IPv4，供界面拼出手机可访问的地址；没有可达地址时返回 null */
 function lanAddress() {
   try {
     const nets = os.networkInterfaces()
+    const candidates = []
     for (const name of Object.keys(nets)) {
+      if (VIRTUAL_IFACE.test(name)) continue
       for (const ni of nets[name] || []) {
-        if (ni.family === 'IPv4' && !ni.internal) return ni.address
+        if (ni.family !== 'IPv4' || ni.internal) continue
+        if (isUnreachableIPv4(ni.address)) continue
+        candidates.push({ name, address: ni.address })
       }
     }
+    if (!candidates.length) return null
+    const preferred = candidates.find(
+      (c) => /(wlan|wi-?fi|wireless|无线|以太网|ethernet|eth\d)/i.test(c.name) && isPrivateIPv4(c.address),
+    )
+    if (preferred) return preferred.address
+    const priv = candidates.find((c) => isPrivateIPv4(c.address))
+    return (priv || candidates[0]).address
   } catch (err) {
     console.warn('[通道] 获取局域网地址失败：', err && err.message)
   }
