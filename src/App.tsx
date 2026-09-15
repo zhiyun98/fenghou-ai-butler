@@ -11,7 +11,7 @@ import type { PlatformAgent } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
-import { fmtRelTime, fmtFullTime, groupByDay } from './time'
+import { fmtRelTime, fmtFullTime, fmtMsgTime, groupByDay } from './time'
 import { useTheme } from './theme'
 import { MarkdownMessage, splitDisplayContent } from './MarkdownMessage'
 import QRCode from 'qrcode'
@@ -2277,7 +2277,7 @@ export default function App() {
                   )}
 
                   <div className="msg-meta">
-                    <span>{m.time}</span>
+                    <span>{fmtMsgTime(m.time)}</span>
                     {m.role === 'assistant' && typeof m.durationMs === 'number' && (
                       <span>用时 {formatDuration(m.durationMs)}</span>
                     )}

@@ -70,6 +70,36 @@ export function fmtFullTime(ts: number): string {
 }
 
 /**
+ * 消息时间显示。
+ *
+ * 会话里 `time` 有两种来源：
+ *   - 桌面端本地消息：写入时就是 "HH:mm"（见 App.tsx 的 now()）；
+ *   - 手机助手写入的消息：完整 ISO 时间戳（app/main.cjs 用 new Date().toISOString()）。
+ * 直接把字段丢进界面，后者就会露出 "2026-09-15T00:52:19.110Z" 这种原始值。
+ *
+ * 这里统一做一次显示层归一化：
+ *   - "HH:mm" 原样返回；
+ *   - 能解析成时间的 → 当天只给 HH:mm，跨天补上「月日」；
+ *   - 解析不了的（如"刚刚"这类文案）原样返回，绝不吞掉内容。
+ *
+ * 放在显示层而不是改写入层：历史消息里已经存了 ISO，改写不回来；
+ * 且 ISO 保留了日期与秒，信息量比 "HH:mm" 大，不该丢。
+ */
+export function fmtMsgTime(value: string, now: number = Date.now()): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  if (/^\d{1,2}:\d{2}$/.test(raw)) return raw
+  const ts = Date.parse(raw)
+  if (!Number.isFinite(ts)) return raw
+  const d = new Date(ts)
+  const t = new Date(now)
+  const clock = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const sameDay =
+    d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate()
+  return sameDay ? clock : fmtShortDate(ts, now) + ' ' + clock
+}
+
+/**
  * 会话按时间分组。
  *
  * 用 updatedAt 而非 createdAt 分组：分组的作用是让人快速定位"最近的会话"，
