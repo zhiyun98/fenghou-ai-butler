@@ -111,8 +111,12 @@ public class AuthService {
 
     @Transactional
     public void logout(String refreshToken) {
+        var accounts = jdbc.query("SELECT user_id,tenant_id FROM refresh_token WHERE token_hash=? AND revoked_at IS NULL",
+                (rs, row) -> new LogoutAccount(rs.getObject("user_id", UUID.class), rs.getObject("tenant_id", UUID.class)),
+                tokens.hash(refreshToken));
         jdbc.update("UPDATE refresh_token SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
                 OffsetDateTime.now(ZoneOffset.UTC), tokens.hash(refreshToken));
+        if (!accounts.isEmpty()) audit(accounts.get(0).tenantId(), accounts.get(0).userId(), "AUTH_LOGOUT", "SUCCESS");
     }
 
     @Transactional
@@ -128,7 +132,7 @@ public class AuthService {
     }
 
     @Transactional
-    public void changePassword(UUID userId, String currentPassword, String newPassword) {
+    public void changePassword(UUID userId, UUID tenantId, String currentPassword, String newPassword) {
         String hash;
         try {
             hash = jdbc.queryForObject("SELECT password_hash FROM platform_user WHERE id=? AND status='ACTIVE'", String.class, userId);
@@ -145,6 +149,7 @@ public class AuthService {
         jdbc.update("UPDATE platform_user SET password_hash=?,updated_at=?,version=version+1 WHERE id=?",
                 passwords.encode(newPassword), now, userId);
         jdbc.update("UPDATE refresh_token SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now, userId);
+        audit(tenantId, userId, "PASSWORD_CHANGE", "SUCCESS");
     }
 
     private AuthResult issue(UUID userId, UUID tenantId, String username, String displayName, String role) {
@@ -166,6 +171,7 @@ public class AuthService {
 
     private record Account(UUID userId, UUID tenantId, String username, String passwordHash, String displayName, String role) {}
     private record TokenAccount(UUID tokenId, UUID userId, UUID tenantId, String username, String displayName, String role, Instant expiresAt) {}
+    private record LogoutAccount(UUID userId, UUID tenantId) {}
     public record UserView(UUID id, String username, String displayName) {}
     public record TenantView(UUID id, String role) {}
     public record AuthResult(String accessToken, String refreshToken, String tokenType, long expiresInSeconds, UserView user, TenantView tenant) {}

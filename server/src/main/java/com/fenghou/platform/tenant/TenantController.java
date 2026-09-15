@@ -55,6 +55,7 @@ public class TenantController {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC), expires = now.plusDays(7);
         jdbc.update("INSERT INTO tenant_invitation(id,tenant_id,invited_by,code_hash,role,status,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
                 id, tenant, user, tokens.hash(code), request.role(), "PENDING", expires, now);
+        audit(tenant, user, "TENANT_INVITATION_CREATE", id, "TENANT_INVITATION");
         return ApiResponse.ok(new InvitationView(id, code, request.role(), expires));
     }
 
@@ -81,6 +82,7 @@ public class TenantController {
         }
         jdbc.update("UPDATE tenant_invitation SET status='ACCEPTED',accepted_by=?,accepted_at=? WHERE id=? AND status='PENDING'",
                 user, OffsetDateTime.now(ZoneOffset.UTC), invitation.id());
+        audit(invitation.tenantId(), user, "TENANT_INVITATION_ACCEPT", invitation.id(), "TENANT_INVITATION");
         return ApiResponse.ok(new MembershipView(invitation.tenantId(), invitation.role()));
     }
 
@@ -112,8 +114,12 @@ public class TenantController {
     }
 
     private void audit(UUID tenant, UUID actor, String action, UUID target) {
+        audit(tenant, actor, action, target, "TENANT_MEMBER");
+    }
+
+    private void audit(UUID tenant, UUID actor, String action, UUID target, String resourceType) {
         jdbc.update("INSERT INTO audit_event(id,tenant_id,actor_type,actor_id,action,resource_type,resource_id,result,occurred_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                UUID.randomUUID(), tenant, "USER", actor.toString(), action, "TENANT_MEMBER", target.toString(), "SUCCESS", OffsetDateTime.now(ZoneOffset.UTC));
+                UUID.randomUUID(), tenant, "USER", actor.toString(), action, resourceType, target.toString(), "SUCCESS", OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     private UUID tenant(Jwt jwt) { return UUID.fromString(jwt.getClaimAsString("tenant_id")); }

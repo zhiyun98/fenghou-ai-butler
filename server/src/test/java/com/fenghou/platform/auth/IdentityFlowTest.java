@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest
@@ -21,6 +22,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class IdentityFlowTest {
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate jdbc;
 
     @Test
     void registerAuthenticateRegisterDeviceAndRotateRefreshToken() throws Exception {
@@ -68,6 +70,8 @@ class IdentityFlowTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.role").value("ADMIN"));
         mockMvc.perform(delete("/api/v1/tenant/members/" + guestUserId).header("Authorization", "Bearer " + access))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.removed").value(true));
+        assertAuditExists("TENANT_INVITATION_CREATE");
+        assertAuditExists("TENANT_INVITATION_ACCEPT");
 
         mockMvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + refresh + "\"}"))
@@ -104,5 +108,29 @@ class IdentityFlowTest {
         mockMvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"password-user\",\"password\":\"new-password-84\"}"))
                 .andExpect(status().isOk());
+        assertAuditExists("PASSWORD_CHANGE");
+    }
+
+    @Test
+    void auditsLogoutWithoutStoringTheRefreshToken() throws Exception {
+        String body = mockMvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"logout-user\",\"password\":\"logout-password-42\",\"displayName\":\"Logout User\",\"tenantName\":\"Home\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String refresh = json.readTree(body).get("data").get("refreshToken").asText();
+
+        mockMvc.perform(post("/api/v1/auth/logout").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refresh + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.revoked").value(true));
+
+        assertAuditExists("AUTH_LOGOUT");
+        Integer leaked = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM audit_event WHERE action='AUTH_LOGOUT' AND sanitized_details LIKE ?",
+                Integer.class, "%" + refresh + "%");
+        org.junit.jupiter.api.Assertions.assertEquals(0, leaked);
+    }
+
+    private void assertAuditExists(String action) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM audit_event WHERE action=?", Integer.class, action);
+        org.junit.jupiter.api.Assertions.assertTrue(count != null && count > 0, "missing audit event " + action);
     }
 }

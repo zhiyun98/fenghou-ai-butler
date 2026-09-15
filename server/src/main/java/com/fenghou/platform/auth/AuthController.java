@@ -46,7 +46,8 @@ public class AuthController {
     @PostMapping("/change-password")
     ApiResponse<Map<String, Boolean>> changePassword(@AuthenticationPrincipal Jwt jwt,
             @Valid @RequestBody ChangePasswordRequest request) {
-        auth.changePassword(UUID.fromString(jwt.getSubject()), request.currentPassword(), request.newPassword());
+        auth.changePassword(UUID.fromString(jwt.getSubject()),
+                UUID.fromString(jwt.getClaimAsString("tenant_id")), request.currentPassword(), request.newPassword());
         return ApiResponse.ok(Map.of("sessionsRevoked", true));
     }
 
