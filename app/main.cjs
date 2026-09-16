@@ -4527,7 +4527,6 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                writeChannel2: typeof window.fenghou?.undoWrite,
                convChannel: typeof window.fenghou?.listConversations,
                convItems: document.querySelectorAll('.conv-item').length,
-               newConvBtn: menuLabels.some((t) => /新建聊天/.test(t)),
                menuLabels,
                collapsibleCount,
                collapseState,
@@ -4600,9 +4599,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           '[smoke] conv_channel=' +
             info.convChannel +
             ' / items=' +
-            info.convItems +
-            ' / new_btn=' +
-            info.newConvBtn,
+            info.convItems,
         )
         console.log('[smoke] auth_channel=' + info.authChannel + ' / gate_first=' + info.authShownFirst)
         console.log(
@@ -4767,6 +4764,11 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
+        // 侧栏「开启新会话」入口可接受的产品命名。
+        // 文案改过一次（新建聊天 → 开启会话），所以这里显式列出而不是写死一个：
+        // 以后再改名，要么补进来，要么在提交信息里说明为什么换。
+        // 别让这条断言默默失效 —— 它一失效，冒烟就不再是回归门禁。
+        const NEW_CONVERSATION_LABEL = /^(新建聊天|开启会话)$/
         const checks = [
           ['guard_cases', guardFails.length === 0],
           ['extractor_cases', extractFails.length === 0],
@@ -4785,9 +4787,8 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['write_undo', info.writeChannel2 === 'function'],
           ['conv_channel', info.convChannel === 'function'],
           ['conv_items', info.convItems >= 1],
-          ['conv_new_btn', info.newConvBtn === true],
-          // 功能菜单区：第一项必须是「新建聊天」
-          ['menu_first_is_new_chat', /^新建聊天/.test((info.menuLabels || [])[0] || '')],
+          // 功能菜单区：第一项必须是「开启新会话」的入口
+          ['menu_first_is_new_conversation', NEW_CONVERSATION_LABEL.test((info.menuLabels || [])[0] || '')],
           ['collapsible_sections', info.collapsibleCount === 3],
           // 折叠必须真的生效，再点回来必须恢复
           ['collapse_hides_body', info.collapseState.before === 1 && info.collapseState.after === 0],
