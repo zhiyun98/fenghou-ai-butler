@@ -3692,6 +3692,19 @@ ipcMain.handle('write:undo', async (_e, id) => {
   return { ...r, status: { ...writer.snapshot(), root: workspaceRoot } }
 })
 
+/**
+ * 打开已交付的文件（B0 结果区）。
+ * 与写入共用同一套边界校验：只能打开授权目录内的文件，越界路径会被 resolveInWorkspace 拦下。
+ */
+ipcMain.handle('fs:open', async (_e, relPath) => {
+  requireUser()
+  const abs = resolveInWorkspace(String(relPath || ''))
+  const stat = await fs.promises.stat(abs).catch(() => null)
+  if (!stat) return { ok: false, message: '文件已不存在 —— 可能已被撤销或移动。' }
+  const error = await shell.openPath(abs)
+  return error ? { ok: false, message: `打开失败：${error}` } : { ok: true }
+})
+
 /* ============================================================
  * 账户与登录
  * ============================================================ */

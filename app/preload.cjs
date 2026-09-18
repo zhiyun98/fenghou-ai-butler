@@ -124,6 +124,7 @@ const api = {
   discardWrite: (id) => ipcRenderer.invoke('write:discard', id),
   discardAllWrites: () => ipcRenderer.invoke('write:discardAll'),
   undoWrite: (id) => ipcRenderer.invoke('write:undo', id),
+  openFile: (relPath) => ipcRenderer.invoke('fs:open', relPath),
 
   /* ---------------- 对话（流式） ---------------- */
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),

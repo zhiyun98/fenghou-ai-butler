@@ -1516,6 +1516,33 @@ body,
 .toolrun-chip.failed { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
 .toolrun-chip.failed > .ic { color: var(--warn); }
 
+/* B0 结果区：确认写入后落盘的文件，可直接打开 */
+.delivered-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
+.delivered-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  padding: 2px 2px 2px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+}
+.delivered-chip > .ic { flex: none; color: var(--accent); }
+.delivered-chip > em { font-style: normal; color: var(--text-3); }
+.delivered-open {
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+}
+.delivered-open:hover { filter: brightness(1.08); }
+
 .risk-tag {
   padding: 1px 6px;
   border-radius: 999px;
@@ -1659,6 +1686,10 @@ button.runtime-card { cursor: pointer; }
 .runtime-result { font-size: var(--fs-xs); }
 .runtime-result.ok { color: var(--success); }
 .runtime-result.err { color: var(--danger); }
+.runtime-warn { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--warn-border); border-radius: 12px; background: var(--warn-soft); }
+.runtime-warn > strong { display: block; color: var(--warn); font-size: var(--fs-sm); }
+.runtime-warn p { margin: 6px 0 0; color: var(--text-2); font-size: var(--fs-xs); line-height: 1.6; }
+.runtime-warn code { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel-2); font-size: var(--fs-2xs); }
 .team-preview { margin-top: 12px; padding: 13px 14px; border: 1px dashed var(--accent-border); border-radius: 12px; background: var(--accent-soft); }
 .team-preview > div { display: flex; align-items: center; gap: 7px; }
 .team-preview em { margin-left: auto; font-size: var(--fs-2xs); font-style: normal; color: var(--accent); }

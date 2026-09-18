@@ -159,6 +159,8 @@ interface Msg {
   writeErrors?: string[]
   /** 本次回答调用了哪些本机工具（含成功与失败），用于回看「它到底做了什么」 */
   toolRuns?: ToolRun[]
+  /** 本次回答已交付的文件（写入确认后落盘），用于结果区回看与直接打开 */
+  delivered?: DeliveredFile[]
 }
 
 /** 一次本机工具调用的留痕。 */
@@ -167,6 +169,14 @@ interface ToolRun {
   ok: boolean
   durationMs: number
   summary: string
+}
+
+/** 已落盘并交付的文件（B0 结果区）。确认写入时登记，撤销时移除。 */
+interface DeliveredFile {
+  /** 相对授权目录的路径；打开时交给主进程解析并做越界校验 */
+  relPath: string
+  name: string
+  size: number
 }
 
 /** 等待用户批准的本机工具动作。不批准就不执行。 */
@@ -520,6 +530,8 @@ interface FenghouApi {
   undoWrite: (
     id?: string,
   ) => Promise<{ ok: boolean; rel?: string; restored?: boolean; message?: string; status: WriteStatus }>
+  /** 打开授权目录内已交付的文件；主进程会做越界校验再用系统默认程序打开 */
+  openFile: (relPath: string) => Promise<{ ok: boolean; message?: string }>
   onChatFinal: (
     cb: (d: {
       requestId: string
@@ -1623,7 +1635,28 @@ export default function App() {
         ? '已写入「' + r.rel + '」' + (r.overwrote ? '（覆盖了原文件，可撤销）' : '')
         : '写入失败：' + r.message,
     )
-    dropProposalFromMsgs(id)
+    // 落盘成功就登记进「结果区」：挂到提出该提议的那条助手消息上，撤销时再移除。
+    // 没有消息持有该提议时（提议不在消息上）回退到最近一条助手消息，避免文件「写了但界面不记得」。
+    const rel = r.ok && r.rel ? r.rel : ''
+    setMsgs((prev) => {
+      const reversed = [...prev].reverse()
+      const target = reversed.find((m) => m.proposalIds?.includes(id)) || reversed.find((m) => m.role === 'assistant')
+      return prev.map((m) => {
+        const next: Msg = m.proposalIds ? { ...m, proposalIds: m.proposalIds.filter((x) => x !== id) } : m
+        if (!rel || m !== target) return next
+        const file: DeliveredFile = { relPath: rel, name: rel.split('/').pop() || rel, size: r.bytes || 0 }
+        const rest = (next.delivered || []).filter((f) => f.relPath !== rel)
+        return { ...next, delivered: [...rest, file] }
+      })
+    })
+  }
+
+  /** 打开结果区里已交付的文件；路径解析与越界校验在主进程完成 */
+  const openDeliveredFile = async (file: DeliveredFile) => {
+    const api = window.fenghou
+    if (!api) return
+    const r = await api.openFile(file.relPath)
+    if (!r.ok) setNotice('打开失败：' + (r.message || file.name))
   }
 
   const doDiscardWrite = async (id: string) => {
@@ -1646,6 +1679,14 @@ export default function App() {
           : '已删除新建的「' + r.rel + '」'
         : '撤销失败：' + r.message,
     )
+    // 文件已经不在了，结果区里那条交付记录也要跟着消失，否则「打开」会永远失败。
+    if (r.ok && r.rel) {
+      setMsgs((prev) =>
+        prev.map((m) =>
+          m.delivered ? { ...m, delivered: m.delivered.filter((f) => f.relPath !== r.rel) } : m,
+        ),
+      )
+    }
   }
 
   const dropProposalFromMsgs = (id: string) => {
@@ -2490,6 +2531,26 @@ export default function App() {
                       ))}
                     </div>
                   )}
+                  {m.delivered && m.delivered.length > 0 && (
+                    <div className="delivered-row">
+                      <span className="src-label">已交付</span>
+                      {m.delivered.map((file) => (
+                        <span key={file.relPath} className="delivered-chip" title={file.relPath}>
+                          <IconFile size={11} />
+                          {file.name}
+                          {file.size > 0 && (
+                            <em>{file.size < 1024 ? file.size + ' B' : Math.round(file.size / 1024) + ' KB'}</em>
+                          )}
+                          <button
+                            className="delivered-open"
+                            onClick={() => void openDeliveredFile(file)}
+                          >
+                            打开
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {m.writeErrors && m.writeErrors.length > 0 && (
                     <div className="proposal-errors">
                       {m.writeErrors.map((e, i) => (
@@ -2766,8 +2827,14 @@ function CapabilityCenterPanel({ settings, onSaved, onClose }: {
           {result[item.id] && <div className={`runtime-result ${result[item.id].ok ? 'ok' : 'err'}`}>{result[item.id].message}</div>}
         </div>)}
       </div>
+      {runtime !== 'native' && (
+        <div className="runtime-warn">
+          <strong>外部引擎的工具调用不在风候审批门内</strong>
+          <p>外部引擎在自己的进程里跑工具。只有当它把 <code>tool_calls</code> 回传给风候时，本机审批与审计才会生效；若它自行执行，这些动作风候既看不到也拦不住 —— 这一点尚未在真实基座上实测确认。</p>
+        </div>
+      )}
       <div className="team-preview"><div><IconSparkles size={17} /><strong>联合会话</strong><em>基础编排已就绪</em></div><p>后续可将多个不同运行时的智能体组成团队，并行分析后由主智能体汇总。当前阶段尚未开放正式会话入口。</p></div>
-      <div className="field-note">外部引擎运行在独立进程中；文件访问、工具授权和审批仍由风候控制。正式启用前需要部署对应的风候桥接服务。</div>
+      <div className="field-note">外部引擎运行在独立进程中；文件访问仍由风候代理。工具调用是否经过风候审批门，取决于该引擎是否把 tool_calls 回传 —— 正式启用前需要部署对应的风候桥接服务并实测确认。</div>
     </div>
     <div className="panel-foot"><button className="ghost-btn" onClick={onClose}>取消</button><button className="send-btn" onClick={() => void save()}>保存能力配置</button></div>
   </div></div>
