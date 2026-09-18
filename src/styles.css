@@ -2534,3 +2534,53 @@ button.runtime-card { cursor: pointer; }
 .agent-tool-picker > label span { display: grid; gap: 2px; }
 .agent-tool-picker small { color: var(--text-muted); }
 .agent-manage { margin: 6px 10px; width: calc(100% - 20px); }
+
+/* ============================================================
+ * 本地定时任务（Phase 4 · 诚实本地版）
+ * ============================================================ */
+.local-tasks-view .panel-head { padding: 22px 28px 16px; background: var(--panel); }
+.local-tasks-body { padding: 18px 28px 40px; display: grid; gap: 16px; max-width: 920px; }
+.local-tasks-notice {
+  border: 1px solid var(--warn-border); background: var(--warn-soft);
+  color: var(--text); border-radius: var(--radius); padding: 12px 14px; font-size: var(--fs-sm); line-height: 1.6;
+}
+.local-tasks-notice strong { color: var(--warn); }
+.local-tasks-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.local-tasks-notice-inline { font-size: var(--fs-sm); }
+.local-tasks-notice-inline.ok { color: var(--ok); }
+.local-tasks-notice-inline.err { color: var(--danger); }
+
+.local-task-form { padding: 18px; display: grid; gap: 14px; }
+.local-task-form h3 { margin: 0 0 2px; }
+.local-task-form-actions { display: flex; gap: 10px; }
+
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; width: max-content; }
+.seg button { border: 0; background: var(--panel); color: var(--text-2); padding: 7px 14px; font-size: var(--fs-sm); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg .seg-on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+
+.weekday-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.weekday-chip {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); padding: 5px 9px; font-size: var(--fs-sm); cursor: pointer; color: var(--text-2);
+}
+.weekday-chip.on { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.weekday-chip input { margin: 0; accent-color: var(--accent); }
+
+.local-task-list { padding: 14px 16px; display: grid; gap: 0; }
+.local-task-list .workspace-card-title { margin-bottom: 8px; }
+.local-task-list .workspace-card-title small { color: var(--text-3); font-weight: 400; }
+.task-empty { color: var(--text-3); font-size: var(--fs-sm); padding: 10px 2px; }
+.task-schedule { color: var(--text-2); font-size: var(--fs-sm); }
+.task-row-actions { display: flex; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
+.link-btn { border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 0; font-size: var(--fs-sm); }
+.link-btn:hover:not(:disabled) { text-decoration: underline; }
+.link-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.link-btn.danger { color: var(--danger); }
+.task-records { margin-top: 8px; display: grid; gap: 6px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.task-record { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: baseline; font-size: var(--fs-xs); }
+.task-record .rec-time { color: var(--text-3); white-space: nowrap; }
+.task-record .rec-state { color: var(--text-2); white-space: nowrap; }
+.task-record.ok .rec-state { color: var(--ok); }
+.task-record.err .rec-state { color: var(--danger); }
+.task-record .rec-text { color: var(--text-2); white-space: pre-wrap; word-break: break-word; }

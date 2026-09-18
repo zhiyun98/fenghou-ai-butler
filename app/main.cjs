@@ -38,6 +38,7 @@ const { extractText, isSupported: isExtractable } = require('./extract.cjs')
 const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
 const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
 const { ControlledWriter } = require('./writer.cjs')
+const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
 const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
 const { ConversationStore } = require('./conversations.cjs')
@@ -468,6 +469,13 @@ async function activateUser(user) {
   currentUser = { id: user.id, name: user.name, mode: user.mode || 'local' }
 
   conversations.useDir(path.join(userDir(), 'conversations'))
+  // 切换账户即换一套定时任务：丢弃旧账户内存态后按新账户目录加载
+  localTaskStore.clear()
+  try {
+    localTaskStore.load()
+  } catch (e) {
+    console.warn('[定时] 加载任务失败：', e && e.message)
+  }
 
   workspaceRoot = null
   kbIndex = null
@@ -622,6 +630,22 @@ const writer = new ControlledWriter({
   isSensitive,
   log: (m) => console.log('[写入]', m),
 })
+
+/**
+ * 本地定时任务（Phase 4 · 诚实本地版）。
+ *
+ * 与 writer 一样按「当前登录用户」隔离：路径依赖 requireUserDir()，
+ * 只有登录后才取得到。store 不依赖任何 Electron API，可直接被 Node 测试 require。
+ * 调度循环由 startTaskScheduler() 在应用就绪后启动，按 30 秒粒度检查到期任务。
+ *
+ * 注意：后台执行的任务**不调用任何工具**——没有人当场逐次审批，
+ * 给工具开关就会卡在等待审批，所以只让模型根据指令产出文字。
+ */
+const localTaskStore = new LocalTaskStore({
+  getPath: () => path.join(requireUserDir(), 'tasks.json'),
+  log: (m) => console.log('[定时]', m),
+})
+const runningTaskIds = new Set()
 
 /**
  * 会话存储。
@@ -3706,6 +3730,104 @@ ipcMain.handle('fs:open', async (_e, relPath) => {
 })
 
 /* ============================================================
+ * 本地定时任务（Phase 4 · 诚实本地版）
+ *
+ * 调度与执行都跑在主进程里，定时器随应用存活。应用没运行时不会触发，
+ * 这一限制在界面上如实告知，不假装它是服务端调度。
+ * 后台执行的任务不调用任何工具——没有人当场逐次审批，给工具开关
+ * 只会卡在等待审批，所以只让模型根据指令产出一段文字。
+ * ============================================================ */
+
+/**
+ * 执行一次任务：组装提示词、调用模型、记录结果。
+ * 不含工具调用；失败也记入记录，便于用户回看。
+ */
+async function runLocalTask(taskId) {
+  const task = localTaskStore.get(taskId)
+  if (!task || !task.enabled) return
+  const startedAt = Date.now()
+  const settings = readSettings()
+  const messages = []
+  const sys = (task.systemPrompt || '').trim()
+  if (sys) messages.push({ role: 'system', content: sys })
+  messages.push({ role: 'user', content: task.prompt })
+
+  let full = ''
+  try {
+    await runCompletion({
+      messages,
+      model: typeof settings.model === 'string' && settings.model.trim() ? settings.model.trim().slice(0, 200) : undefined,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      tools: [],
+      onDelta: (text) => {
+        full += text
+      },
+    })
+    localTaskStore.record(taskId, { ok: true, summary: full.slice(0, 800), durationMs: Date.now() - startedAt })
+    localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
+    notify({ title: '定时任务完成', body: task.name, level: 'success' })
+  } catch (error) {
+    const message = String((error && error.message) || error)
+    localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
+    localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
+    notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
+  }
+}
+
+/** 30 秒粒度检查到期任务；只有登录态下才扫描 */
+async function tickTasks() {
+  if (!currentUser) return
+  const now = Date.now()
+  for (const task of localTaskStore.list()) {
+    if (!task.enabled || !task.nextRunAt) continue
+    if (task.nextRunAt > now) continue
+    if (runningTaskIds.has(task.id)) continue
+    runningTaskIds.add(task.id)
+    void runLocalTask(task.id).catch(() => {}).finally(() => runningTaskIds.delete(task.id))
+  }
+}
+
+function startTaskScheduler() {
+  setInterval(() => void tickTasks().catch(() => {}), 30_000).unref?.()
+}
+
+ipcMain.handle('tasks:list', () => {
+  requireUser()
+  return localTaskStore.list()
+})
+
+ipcMain.handle('tasks:create', (_e, input) => {
+  requireUser()
+  return localTaskStore.create(input || {})
+})
+
+ipcMain.handle('tasks:update', (_e, id, patch) => {
+  requireUser()
+  return localTaskStore.update(String(id || ''), patch || {})
+})
+
+ipcMain.handle('tasks:toggle', (_e, id, enabled) => {
+  requireUser()
+  return localTaskStore.toggle(String(id || ''), Boolean(enabled))
+})
+
+ipcMain.handle('tasks:delete', (_e, id) => {
+  requireUser()
+  localTaskStore.remove(String(id || ''))
+  return { ok: true }
+})
+
+ipcMain.handle('tasks:runNow', (_e, id) => {
+  requireUser()
+  const task = localTaskStore.get(String(id || ''))
+  if (!task) throw new Error('任务不存在')
+  if (runningTaskIds.has(task.id)) return { ok: true, running: true }
+  runningTaskIds.add(task.id)
+  void runLocalTask(task.id).catch(() => {}).finally(() => runningTaskIds.delete(task.id))
+  return { ok: true, running: true }
+})
+
+/* ============================================================
  * 账户与登录
  * ============================================================ */
 
@@ -3761,6 +3883,7 @@ ipcMain.handle('auth:logout', async () => {
   workspaceRoot = null
   kbIndex = null
   writer.reset()
+  localTaskStore.clear()
   if (remotePipeline) remotePipeline.reset()
   remotePipeline = null
   fallbackToken = null
@@ -4007,6 +4130,8 @@ app.whenReady().then(async () => {
   }
 
   const w = createWindow()
+  // 定时任务调度循环随应用存活；未登录时 tickTasks 直接跳过，不会误触发
+  startTaskScheduler()
 
   /* ---- 自检模式：加载页面 → 断言渲染与桥接 → 退出 ---- */
   if (isSmokeTest) {

@@ -126,6 +126,17 @@ const api = {
   undoWrite: (id) => ipcRenderer.invoke('write:undo', id),
   openFile: (relPath) => ipcRenderer.invoke('fs:open', relPath),
 
+  /* ---------------- 本地定时任务（Phase 4 · 诚实本地版） ----------------
+   * 任务配置与执行记录都存本机，调度随应用运行；应用不运行时不会触发。
+   * 不暴露任何文件或命令能力，后台执行也不调用工具。
+   * ------------------------------------------------ */
+  tasksList: () => ipcRenderer.invoke('tasks:list'),
+  tasksCreate: (input) => ipcRenderer.invoke('tasks:create', input),
+  tasksUpdate: (id, patch) => ipcRenderer.invoke('tasks:update', id, patch),
+  tasksToggle: (id, enabled) => ipcRenderer.invoke('tasks:toggle', id, enabled),
+  tasksDelete: (id) => ipcRenderer.invoke('tasks:delete', id),
+  tasksRunNow: (id) => ipcRenderer.invoke('tasks:runNow', id),
+
   /* ---------------- 对话（流式） ---------------- */
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
   abortChat: (requestId) => ipcRenderer.send('chat:abort', requestId),

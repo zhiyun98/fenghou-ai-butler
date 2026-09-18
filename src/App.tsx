@@ -11,6 +11,7 @@ import type { Connection as PlatformConnection } from './PlatformPanel'
 import { AgentPanel } from './AgentPanel'
 import type { PlatformAgent, AgentChoice } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
+import { LocalTaskScheduler } from './LocalTaskScheduler'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, fmtMsgTime, groupByDay } from './time'
@@ -439,6 +440,14 @@ interface FenghouApi {
   platformApprovals: (status?: string, limit?: number) => Promise<unknown>
   platformDecideApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
   platformToolCatalog: () => Promise<unknown>
+
+  /* 本地定时任务（Phase 4 · 诚实本地版） */
+  tasksList: () => Promise<unknown>
+  tasksCreate: (input: Record<string, unknown>) => Promise<unknown>
+  tasksUpdate: (id: string, patch: Record<string, unknown>) => Promise<unknown>
+  tasksToggle: (id: string, enabled: boolean) => Promise<unknown>
+  tasksDelete: (id: string) => Promise<unknown>
+  tasksRunNow: (id: string) => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -2396,8 +2405,9 @@ export default function App() {
           {workspaceView === 'workspace' && !auth.localOnly && <WorkspaceBoard onManage={() => setPlatformOpen(true)} />}
           {workspaceView === 'capabilities' && settings && <CapabilityCenterPanel settings={settings} onClose={() => setWorkspaceView('chat')} onSaved={setSettings} />}
           {workspaceView === 'tasks' && !auth.localOnly && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
+          {workspaceView === 'tasks' && auth.localOnly && <LocalTaskScheduler onClose={() => setWorkspaceView('chat')} />}
           {workspaceView === 'knowledge' && <KnowledgeCenterView wsRoot={wsRoot} rootName={rootName} relDir={relDir} entries={entries} kb={kb} kbProgress={kbProgress} wr={wr} onPick={() => void pickWorkspace()} onRevoke={() => void revoke()} onOpen={(entry) => void openEntry(entry)} onUp={goUp} onBuild={() => void doBuildIndex()} onCancel={() => void doCancelIndex()} onClear={() => void doClearIndex()} onToggleWrite={(enabled) => void toggleWrite(enabled)} onUndo={() => void doUndoWrite()} />}
-          {auth.localOnly && ['agents', 'workspace', 'tasks'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
+          {auth.localOnly && ['agents', 'workspace'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
         </div>}
 
         {workspaceView === 'chat' && (empty ? (
