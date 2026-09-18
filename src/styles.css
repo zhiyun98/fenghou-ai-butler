@@ -1709,6 +1709,21 @@ button.runtime-card { cursor: pointer; }
 .runtime-result { font-size: var(--fs-xs); }
 .runtime-result.ok { color: var(--success); }
 .runtime-result.err { color: var(--danger); }
+/* 知识中心 · 就在这儿问（阶段一第 3 项） */
+.kb-search-card { margin-bottom: 18px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+.kb-search-bar { display: flex; align-items: center; gap: 8px; }
+.kb-search-bar > .ic { flex: none; color: var(--text-3); }
+.kb-search-bar > input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); color: var(--text); font: inherit; }
+.kb-search-bar > input:focus { outline: none; border-color: var(--accent); }
+.kb-search-bar > .send-btn { flex: none; }
+.kb-hits { display: grid; gap: 8px; margin-top: 12px; }
+.kb-hit { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.kb-hit-head { display: flex; align-items: center; gap: 10px; }
+.kb-hit-rel { min-width: 0; overflow: hidden; font-size: var(--fs-sm); color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.kb-hit-score { flex: none; color: var(--text-3); font-size: var(--fs-2xs); }
+.kb-hit-head > .link-btn { flex: none; margin-left: auto; }
+.kb-hit-preview { margin: 6px 0 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+
 /* 能力中心 · 能力清单（阶段一第 5 项） */
 .capability-shelf { margin-bottom: 18px; }
 .shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }

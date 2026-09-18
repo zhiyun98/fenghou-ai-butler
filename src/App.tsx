@@ -2764,9 +2764,71 @@ function KnowledgeCenterView({ wsRoot, rootName, relDir, entries, kb, kbProgress
   wsRoot: string | null; rootName: string; relDir: string; entries: FileEntry[]; kb: IndexStatus | null; kbProgress: KbProgress | null; wr: WriteStatus | null
   onPick: () => void; onRevoke: () => void; onOpen: (entry: FileEntry) => void; onUp: () => void; onBuild: () => void; onCancel: () => void; onClear: () => void; onToggleWrite: (enabled: boolean) => void; onUndo: () => void
 }) {
+  type KbHit = { rel: string; kind: string; seq: number; score: number; preview: string }
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<KbHit[]>([])
+  const [message, setMessage] = useState('')
+  const [searching, setSearching] = useState(false)
+
+  const runSearch = async () => {
+    const text = query.trim()
+    if (!text) return
+    setSearching(true)
+    setMessage('')
+    const result = await window.fenghou?.searchIndex(text)
+    const items = result?.ok ? result.items : []
+    setHits(items)
+    setMessage(
+      result?.ok
+        ? items.length
+          ? ''
+          : '没有命中任何片段 —— 换个说法试试。'
+        : result?.message || '检索失败',
+    )
+    setSearching(false)
+  }
+
+  /** 命中出处可以直接打开原文：走 B0 的 fs:open，与结果区同一条边界校验。 */
+  const openHit = async (hit: KbHit) => {
+    const r = await window.fenghou?.openFile(hit.rel)
+    if (r && !r.ok) setMessage(r.message || '打开失败')
+  }
+
   return <section className="workspace-page knowledge-page">
     <div className="workspace-page-head"><div><h2>知识中心</h2><p>管理本机资料目录、检索索引和受控写入</p></div>{wsRoot && <button className="ghost-btn" onClick={onRevoke}>取消目录授权</button>}</div>
-    {!wsRoot ? <div className="workspace-empty"><IconDatabase size={26} /><h2>建立你的本地知识中心</h2><p>选择一个资料目录，风候只会访问你明确授权的范围。</p><button className="send-btn" onClick={onPick}>选择资料目录</button></div> : <div className="knowledge-layout">
+    {!wsRoot ? <div className="workspace-empty"><IconDatabase size={26} /><h2>建立你的本地知识中心</h2><p>选择一个资料目录，风候只会访问你明确授权的范围。</p><button className="send-btn" onClick={onPick}>选择资料目录</button></div> : <>
+      {/* ---------- 就在这儿问（阶段一第 3 项基础版）----------
+          检索搬进知识页本身：给出命中片段与出处，出处可直接打开原文。 */}
+      <div className="kb-search-card">
+        <div className="kb-search-bar">
+          <IconSearch size={15} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void runSearch() }}
+            placeholder="就在这儿问：输入关键词，检索你授权的资料"
+          />
+          <button className="send-btn sm" onClick={() => void runSearch()} disabled={searching || !query.trim()}>
+            {searching ? '检索中' : '检索'}
+          </button>
+        </div>
+        {message && <div className="field-note">{message}</div>}
+        {hits.length > 0 && (
+          <div className="kb-hits">
+            {hits.map((hit) => (
+              <div key={`${hit.rel}#${hit.seq}`} className="kb-hit">
+                <div className="kb-hit-head">
+                  <span className="kb-hit-rel" title={hit.rel}>{hit.rel}</span>
+                  <span className="kb-hit-score">相关度 {hit.score}</span>
+                  <button className="link-btn" onClick={() => void openHit(hit)}>打开原文</button>
+                </div>
+                <p className="kb-hit-preview">{hit.preview}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="knowledge-layout">
       <div className="knowledge-browser">
         <div className="knowledge-browser-head"><div><strong>{rootName}</strong><span>{relDir === '.' ? '根目录' : relDir}</span></div><button className="ghost-btn sm" onClick={onPick}>更换目录</button></div>
         <div className="knowledge-files">
@@ -2782,7 +2844,8 @@ function KnowledgeCenterView({ wsRoot, rootName, relDir, entries, kb, kbProgress
         <div className="workspace-card"><h3>检索索引</h3>{kbProgress ? <><p>正在建立索引：{kbProgress.done}/{kbProgress.total}</p><div className="kb-bar"><span style={{ width: (kbProgress.total ? Math.round(kbProgress.done / kbProgress.total * 100) : 0) + '%' }} /></div><button className="ghost-btn sm" onClick={onCancel}>停止索引</button></> : kb?.built && kb.stats ? <><strong>{kb.stats.indexed} 个文件 · {kb.stats.chunks} 个片段</strong><p>提问时只发送命中的资料片段。</p><div className="workspace-card-actions"><button className="ghost-btn sm" onClick={onBuild}>重建索引</button><button className="ghost-btn sm danger" onClick={onClear}>清空索引</button></div></> : <><p>建立本机检索索引后，可在聊天中开启资料库检索。</p><button className="send-btn sm" onClick={onBuild}>建立索引</button></>}</div>
         <div className="workspace-card"><div className="workspace-card-title"><h3>受控写入</h3><label className="tool-toggle"><input type="checkbox" checked={Boolean(wr?.enabled)} onChange={(e) => onToggleWrite(e.target.checked)} /><span>{wr?.enabled ? '已开启' : '已关闭'}</span></label></div><p>模型只能提出写入建议，每次落盘仍需你确认。</p>{Boolean(wr?.canUndo) && <button className="ghost-btn sm" onClick={onUndo}>撤销上次写入</button>}</div>
       </div>
-    </div>}
+    </div>
+    </>}
   </section>
 }
 
