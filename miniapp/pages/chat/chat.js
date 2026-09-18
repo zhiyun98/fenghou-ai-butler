@@ -148,6 +148,8 @@ Page({
     const sendId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
     this._sendId = sendId
     this._taskId = ''
+    this._notifiedStatus = ''
+    this._notifiedApproval = false
     const messages = this.decorateMessages(this.data.messages.concat([userMessage]))
     const started = Date.now()
     this.setData({ messages, text: '', busy: true, error: '', steps: ['已发送', '思考与处理'], elapsed: 0, showProcess: false })
@@ -163,6 +165,17 @@ Page({
         const onUpdate = (item, events) => {
           if (this._sendId !== sendId) return
           this.setData({ steps: events && events.length ? ['已发送', ...events.map((event) => event.summary).slice(-4)] : ['已发送', item.status === 'QUEUED' ? '排队中' : '执行中'] })
+          // 通知（B2）：状态进入终态 / 出现待审批事件时，各提醒一次。
+          if (item && item.status && item.status !== this._notifiedStatus) {
+            this._notifiedStatus = item.status
+            if (item.status === 'SUCCEEDED') this.notifyUser('任务完成', '本次指令已处理完成')
+            else if (item.status === 'FAILED') this.notifyUser('任务失败', '处理未完成，请查看详情')
+            else if (item.status === 'CANCELLED') this.notifyUser('已取消', '指令已取消')
+          }
+          if (events && events.length && !this._notifiedApproval && events.some((e) => e.eventType === 'APPROVAL_WAITING')) {
+            this._notifiedApproval = true
+            this.notifyUser('需要审批', '智能体请求执行一个动作，请到桌面端确认')
+          }
         }
         // 优先订阅服务端推送：状态一变就刷新，不再按秒轮询。
         // 拿不到分块（旧基础库 / 服务端未开放推送 / 微信的请求超时掐断长连接）就回落到轮询，
@@ -233,6 +246,13 @@ Page({
   _closeWatcher() {
     if (this._watcher) this._watcher.close()
     this._watcher = null
+  },
+
+  /** 通知（B2）：弹系统提示并把手机震一下。终态 / 待审批各提醒一次，避免刷屏。 */
+  notifyUser(title, body) {
+    wx.showToast({ title, icon: 'none', duration: 2000 })
+    if (body) console.log('[fenghou] notify:', title, body)
+    try { wx.vibrateShort({ type: 'medium' }) } catch (e) { /* 部分机型不支持，忽略 */ }
   },
 
   toggleProcess() { this.setData({ showProcess: !this.data.showProcess }) },

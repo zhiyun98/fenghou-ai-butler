@@ -1313,6 +1313,7 @@ async function executeTaskToolWithApproval({ registry, task, leaseToken, grants,
     if (approval.status === 'CONSUMED') throw new Error(`工具动作审批已被消费：${name}`)
     if (!waitingReported) {
       await reportTaskEventSafe(task.id, leaseToken, 'APPROVAL_WAITING', `${name} 等待用户审批`, { tool: name, risk: tool.risk, approvalId: approval.id })
+      notify({ level: 'warn', title: '等待审批', body: `${taskLabel(task)} · ${name} 需你授权` })
       waitingReported = true
     }
     await waitDelay(APPROVAL_POLL_MS, signal)
@@ -2936,7 +2937,7 @@ async function withPlatformSession(operation) {
     return result
   } catch (error) {
     if (!/401|令牌|Unauthorized/i.test(String(error && error.message))) {
-      platformConnection.markFailure(error)
+      recordPlatformFailure(error)
       throw error
     }
     try {
@@ -2946,10 +2947,56 @@ async function withPlatformSession(operation) {
       if (platformConnection.markOk()) await reconcilePlatformTasks()
       return result
     } catch (refreshError) {
-      platformConnection.markFailure(refreshError)
+      recordPlatformFailure(refreshError)
       throw refreshError
     }
   }
+}
+
+/**
+ * 通知通道（B2）。
+ * 桌面提醒的唯一出口：同时触发系统级通知（应用失焦/最小化也可见）
+ * 与渲染进程内浮层（app:notify，见 src/App.tsx 的 ToastStack）。
+ * 去重由各触发点按需控制 —— 例如连接失败只在「首次失败」提示一次。
+ */
+function notify({ title, body = '', level = 'info' }) {
+  const payload = {
+    id: String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8),
+    title, body, level, at: Date.now(),
+  }
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send('app:notify', payload)
+  } catch (e) { /* 渲染进程尚未就绪，忽略 */ }
+  try {
+    const Notification = electronApi.Notification
+    if (Notification && process.platform !== 'linux') {
+      const n = new Notification({ title, body, silent: level !== 'error' })
+      if (typeof n.show === 'function') n.show()
+    }
+  } catch (e) { /* headless / 无显示环境忽略 */ }
+  return payload
+}
+
+/** 取一个任务的简短展示名，用于通知正文。 */
+function taskLabel(task) {
+  if (!task) return '云端任务'
+  const input = task.input || {}
+  const text = typeof input.prompt === 'string' ? input.prompt : (typeof input.text === 'string' ? input.text : '')
+  if (text) return text.length > 40 ? text.slice(0, 40) + '…' : text
+  return task.title || '云端任务'
+}
+
+/** 记录平台连接失败；仅在「首次失败」时发通知，避免退避重试刷屏。 */
+function recordPlatformFailure(error, retryDelayMs = 0) {
+  const count = platformConnection.markFailure(error, retryDelayMs)
+  if (count === 1) {
+    notify({
+      level: 'error',
+      title: '平台连接中断',
+      body: String((error && error.message) || error || '与风候服务端失联，已转入退避重试'),
+    })
+  }
+  return count
 }
 
 /**
@@ -3081,10 +3128,12 @@ async function executeNextPlatformTask() {
     })
     await reportTaskEventSafe(task.id, leaseToken, 'MODEL_COMPLETED', '智能体已生成最终结果', null)
     const completed = await platformClient.completeTask(task.id, leaseToken, { text })
+    notify({ level: 'success', title: '任务完成', body: taskLabel(task) })
     return { ok: true, claimed: true, task: completed.data }
   } catch (error) {
     const message = error && error.name === 'AbortError' ? '模型执行超时' : String(error && error.message || error)
     await platformClient.failTask(task.id, leaseToken, 'MODEL_EXECUTION_FAILED', { message }).catch(() => {})
+    notify({ level: 'error', title: '任务失败', body: `${taskLabel(task)} · ${message}` })
     throw new Error(message)
   } finally {
     clearTimeout(timer)

@@ -352,6 +352,30 @@ interface WriteStatus {
  * 这里只引用，不再重复声明。
  * ------------------------------------------ */
 
+/** 桌面通知（B2）：由主进程统一推送，渲染层只负责展示 */
+export type AppNotification = {
+  id: string
+  title: string
+  body?: string
+  level: 'info' | 'success' | 'warn' | 'error'
+  at: number
+}
+
+/** 右下角通知浮层（B2）：多条堆叠，点击即关，错误类停留更久。 */
+function ToastStack({ toasts, onClose }: { toasts: AppNotification[]; onClose: (id: string) => void }) {
+  if (!toasts.length) return null
+  return (
+    <div className="toast-stack">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast toast-${t.level}`} onClick={() => onClose(t.id)} role="status">
+          <div className="toast-title">{t.title}</div>
+          {t.body ? <div className="toast-body">{t.body}</div> : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 interface FenghouApi {
   getAppInfo: () => Promise<AppInfo>
   platformHealth: () => Promise<{
@@ -437,6 +461,8 @@ interface FenghouApi {
   onChatApproval: (cb: (d: { requestId: string; approval: ChatApproval }) => void) => () => void
   /** 对本机工具动作做出批准 / 拒绝 —— 不批准就不执行 */
   decideChatApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
+  /** 订阅桌面通知（B2）：任务完成/失败、需审批、连接中断等提醒 */
+  onNotify: (cb: (n: AppNotification) => void) => () => void
 
   /* 本地资料（只读） */
   pickWorkspace: () => Promise<{ ok: boolean; root?: string; canceled?: boolean }>
@@ -738,6 +764,7 @@ export default function App() {
   const [availableModels, setAvailableModels] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [toasts, setToasts] = useState<AppNotification[]>([])
   /** 正在等待用户批准的本机工具动作；为 null 表示没有待批动作 */
   const [pendingApproval, setPendingApproval] = useState<ChatApproval | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -769,6 +796,16 @@ export default function App() {
 
   // 主题：状态提到这里，UserDock 只负责展示与切换，避免两处各自持有一份
   const { mode: themeMode, setMode: setThemeMode } = useTheme()
+
+  // 桌面通知（B2）：订阅主进程推送，右下角浮层，自动消失。
+  useEffect(() => {
+    const off = window.fenghou?.onNotify?.((n: AppNotification) => {
+      setToasts((prev) => (prev.some((t) => t.id === n.id) ? prev : [...prev, n]))
+      const ttl = n.level === 'error' ? 8000 : 5000
+      window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== n.id)), ttl)
+    })
+    return () => { off && off() }
+  }, [])
 
   // 账户（本地账户）
   const [auth, setAuth] = useState<AuthStatus | null>(null)
@@ -2252,6 +2289,8 @@ export default function App() {
             </button>
           </div>
         )}
+
+        <ToastStack toasts={toasts} onClose={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
 
         {workspaceView !== 'chat' && <div className="workspace-view">
           {workspaceView === 'agents' && !auth.localOnly && <AgentPanel

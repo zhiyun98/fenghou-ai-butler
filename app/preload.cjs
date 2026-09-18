@@ -187,6 +187,12 @@ const api = {
     ipcRenderer.on('chat:final', handler)
     return () => ipcRenderer.removeListener('chat:final', handler)
   },
+  /** 订阅桌面通知（B2）：任务完成/失败、需审批、连接中断等提醒 */
+  onNotify: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('app:notify', handler)
+    return () => ipcRenderer.removeListener('app:notify', handler)
+  },
 }
 
 contextBridge.exposeInMainWorld('fenghou', api)

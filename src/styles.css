@@ -1115,6 +1115,37 @@ body,
   color: var(--warn);
 }
 
+/* ---------------- 通知浮层（B2） ---------------- */
+.toast-stack {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 80;
+  max-width: 320px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 11px 14px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  font-size: var(--fs-sm);
+  animation: toast-in 0.18s ease-out;
+}
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.toast-title { font-weight: 600; color: var(--text); }
+.toast-body { margin-top: 3px; color: var(--text-3); font-size: 12px; line-height: 1.4; }
+.toast-success { border-left: 3px solid var(--accent); }
+.toast-info { border-left: 3px solid var(--text-3); }
+.toast-warn { border-left: 3px solid var(--warn); }
+.toast-error { border-left: 3px solid var(--danger); }
+
 /* ---------------- 欢迎页 ---------------- */
 .welcome {
   /* 旧欢迎区已整体替换为 .newchat —— 保留类名占位，避免外层样式断链 */
