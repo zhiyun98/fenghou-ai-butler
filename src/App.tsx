@@ -6,6 +6,7 @@ import { AuthScreen } from './AuthScreen'
 import type { AuthStatus, AuthResult, AuthUser } from './AuthScreen'
 import { UserDock } from './UserDock'
 import { PlatformPanel } from './PlatformPanel'
+import { WorkspaceBoard } from './WorkspaceBoard'
 import type { Connection as PlatformConnection } from './PlatformPanel'
 import { AgentPanel } from './AgentPanel'
 import type { PlatformAgent, AgentChoice } from './AgentPanel'
@@ -2353,7 +2354,7 @@ export default function App() {
               }).catch((error) => setNotice(cleanErr(error)))
             }}
           />}
-          {workspaceView === 'workspace' && !auth.localOnly && <PlatformPanel onClose={() => setWorkspaceView('chat')} />}
+          {workspaceView === 'workspace' && !auth.localOnly && <WorkspaceBoard onManage={() => setPlatformOpen(true)} />}
           {workspaceView === 'capabilities' && settings && <CapabilityCenterPanel settings={settings} onClose={() => setWorkspaceView('chat')} onSaved={setSettings} />}
           {workspaceView === 'tasks' && !auth.localOnly && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
           {workspaceView === 'knowledge' && <KnowledgeCenterView wsRoot={wsRoot} rootName={rootName} relDir={relDir} entries={entries} kb={kb} kbProgress={kbProgress} wr={wr} onPick={() => void pickWorkspace()} onRevoke={() => void revoke()} onOpen={(entry) => void openEntry(entry)} onUp={goUp} onBuild={() => void doBuildIndex()} onCancel={() => void doCancelIndex()} onClear={() => void doClearIndex()} onToggleWrite={(enabled) => void toggleWrite(enabled)} onUndo={() => void doUndoWrite()} />}
