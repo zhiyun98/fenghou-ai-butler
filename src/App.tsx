@@ -2794,7 +2794,31 @@ function CapabilityCenterPanel({ settings, onSaved, onClose }: {
   const [runtime, setRuntime] = useState(settings.runtime || 'native')
   const [endpoints, setEndpoints] = useState(settings.runtimeEndpoints || {})
   const [result, setResult] = useState<Record<string, { ok: boolean; message: string }>>({})
+  const [toolCatalog, setToolCatalog] = useState<ToolCatalogItem[]>([])
+  const [tools, setTools] = useState<ToolGrantState>(settings.tools ?? DEFAULT_TOOL_GRANT)
   const external = settings.runtimes.filter((item) => item.kind === 'external')
+
+  // 能力清单同样从主进程注册表读，前端不另写一份 —— 否则新增能力时这里会看不见。
+  useEffect(() => {
+    void window.fenghou?.platformToolCatalog().then((response) => {
+      const list = (response as { tools?: ToolCatalogItem[] } | undefined)?.tools
+      if (Array.isArray(list)) setToolCatalog(list)
+    })
+  }, [])
+
+  /** 授权是安全开关：改完立刻落盘，不能只在界面上看起来变了。 */
+  const persistTools = async (next: ToolGrantState) => {
+    setTools(next)
+    await window.fenghou?.saveSettings({ tools: next })
+    const fresh = await window.fenghou?.getSettings()
+    if (fresh) onSaved(fresh)
+  }
+
+  const toggleTool = (name: string, on: boolean) =>
+    void persistTools({
+      ...tools,
+      allowed: on ? [...tools.allowed, name] : tools.allowed.filter((item) => item !== name),
+    })
   const update = (id: string, key: 'endpoint' | 'model', value: string) => setEndpoints((previous) => ({
     ...previous,
     [id]: { endpoint: previous[id]?.endpoint || '', model: previous[id]?.model || 'default', [key]: value },
@@ -2816,6 +2840,55 @@ function CapabilityCenterPanel({ settings, onSaved, onClose }: {
   return <div className="overlay" onClick={onClose}><div className="panel capability-panel" onClick={(event) => event.stopPropagation()}>
     <div className="panel-head"><div><h2>能力中心</h2><p>管理智能体执行引擎与联合会话能力</p></div><button className="icon-btn plain" onClick={onClose}>×</button></div>
     <div className="panel-body">
+      {/* ---------- 能力清单（阶段一第 5 项基础版）----------
+          点进来先看见「有哪些能力、各自什么状态、能不能用」，而不是先撞上一堆配置项。
+          名单来自主进程工具注册表，授权改动即时落盘。 */}
+      <div className="capability-shelf">
+        <div className="shelf-head">
+          <span>能力清单</span>
+          <em>
+            {toolCatalog.length} 项 · 已启用 {tools.enabled ? tools.allowed.length : 0} 项
+          </em>
+        </div>
+        <div className="ability-list">
+          <div className={`tool-row ${tools.enabled ? 'on' : ''}`}>
+            <label className="ability-toggle">
+              <input
+                type="checkbox"
+                checked={tools.enabled}
+                onChange={(e) => void persistTools({ ...tools, enabled: e.target.checked })}
+              />
+              <span className="ability-name">允许助手调用本机能力</span>
+              <span className="ability-hint">关掉后助手只能纯文本回答，完全不会碰你的文件</span>
+            </label>
+          </div>
+          {tools.enabled &&
+            toolCatalog.map((tool) => {
+              const allowed = tools.allowed.includes(tool.name)
+              const needsApproval = tool.risk !== 'READ'
+              const state = allowed ? (needsApproval ? '可用 · 每次执行仍需你当场批准' : '可用') : '已停用'
+              return (
+                <div key={tool.name} className={`tool-row ${allowed ? 'on' : ''}`}>
+                  <label className="ability-toggle">
+                    <input
+                      type="checkbox"
+                      checked={allowed}
+                      onChange={(e) => toggleTool(tool.name, e.target.checked)}
+                    />
+                    <span className="ability-name">{toolDisplayName(tool.name)}</span>
+                    <span className={`risk-tag ${tool.risk.toLowerCase()}`}>{riskLabel(tool.risk)}</span>
+                    <span className="ability-hint">
+                      {tool.description} · {state}
+                    </span>
+                  </label>
+                </div>
+              )
+            })}
+        </div>
+        {!tools.enabled && (
+          <div className="field-note">当前没有启用任何本机能力 —— 打开上面的开关后即可逐项授权。</div>
+        )}
+      </div>
       <div className="runtime-grid">
         <button className={`runtime-card ${runtime === 'native' ? 'active' : ''}`} onClick={() => setRuntime('native')}>
           <strong>风候内置引擎</strong><span>稳定可用 · 支持工具审批、流式回复与思考过程</span><em>推荐</em>

@@ -1709,6 +1709,12 @@ button.runtime-card { cursor: pointer; }
 .runtime-result { font-size: var(--fs-xs); }
 .runtime-result.ok { color: var(--success); }
 .runtime-result.err { color: var(--danger); }
+/* 能力中心 · 能力清单（阶段一第 5 项） */
+.capability-shelf { margin-bottom: 18px; }
+.shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.shelf-head > span { font-size: var(--fs-md); font-weight: 600; color: var(--text); }
+.shelf-head > em { font-style: normal; font-size: var(--fs-xs); color: var(--text-3); }
+
 .runtime-warn { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--warn-border); border-radius: 12px; background: var(--warn-soft); }
 .runtime-warn > strong { display: block; color: var(--warn); font-size: var(--fs-sm); }
 .runtime-warn p { margin: 6px 0 0; color: var(--text-2); font-size: var(--fs-xs); line-height: 1.6; }
