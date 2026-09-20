@@ -2550,6 +2550,93 @@ button.runtime-card { cursor: pointer; }
 .local-tasks-notice-inline.ok { color: var(--ok); }
 .local-tasks-notice-inline.err { color: var(--danger); }
 
+/* ============================================================
+ * 异步收件箱（一人公司 · 阶段 A）
+ * ============================================================ */
+.inbox-panel { padding: 22px 28px 40px; display: grid; gap: 14px; max-width: 920px; }
+.inbox-head { display: flex; align-items: flex-start; gap: 12px; }
+.inbox-head > svg { color: var(--accent); margin-top: 3px; flex: none; }
+.inbox-head-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.inbox-head-text h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
+.inbox-head-text p { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+
+/* 「采纳只是标记」这条必须显眼：否则用户会以为点了采纳 AI 就自动干活了 */
+.inbox-disclaimer {
+  display: flex; align-items: flex-start; gap: 8px;
+  border: 1px solid var(--warn-border); background: var(--warn-soft);
+  border-radius: var(--radius); padding: 10px 12px;
+  font-size: var(--fs-xs); line-height: 1.6; color: var(--text-2);
+}
+.inbox-disclaimer > svg { flex: none; margin-top: 2px; color: var(--warn); }
+.inbox-disclaimer strong { color: var(--warn); }
+
+.inbox-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.inbox-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--panel);
+  color: var(--text-2); font-size: var(--fs-sm); cursor: pointer;
+}
+.inbox-tab:hover { border-color: var(--border-strong); }
+.inbox-tab.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.inbox-tab-count {
+  min-width: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--panel-3); color: var(--text-2);
+  font-size: var(--fs-2xs); line-height: 16px; text-align: center;
+}
+.inbox-tab.active .inbox-tab-count { background: var(--accent); color: #fff; }
+
+.inbox-bulkbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--panel-2);
+}
+.inbox-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: var(--fs-sm); color: var(--text-2); }
+.inbox-selcount { font-size: var(--fs-xs); color: var(--text-3); }
+.inbox-bulkbar .ghost-btn.danger { color: var(--danger); border-color: var(--danger-border); }
+.inbox-bulkbar .ghost-btn.danger:hover:not(:disabled) { background: var(--danger-soft); }
+
+.inbox-notice { font-size: var(--fs-xs); color: var(--ok); }
+
+.inbox-list { display: grid; gap: 8px; }
+.inbox-empty {
+  padding: 28px; text-align: center; color: var(--text-3);
+  font-size: var(--fs-sm); border: 1px dashed var(--border); border-radius: var(--radius);
+}
+
+.inbox-item { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.inbox-item.accepted { opacity: 0.72; }
+.inbox-item.rejected { opacity: 0.6; }
+.inbox-item.open { border-color: var(--accent-border); }
+.inbox-item-head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; }
+.inbox-item-main {
+  flex: 1; min-width: 0; display: grid; gap: 3px;
+  background: none; border: 0; padding: 0; text-align: left; cursor: pointer; color: inherit;
+}
+.inbox-item-title { font-size: var(--fs-md); color: var(--text); display: flex; align-items: center; gap: 6px; }
+.inbox-item-meta { font-size: var(--fs-xs); color: var(--text-3); }
+.inbox-fail {
+  font-style: normal; font-size: var(--fs-2xs); padding: 1px 6px; border-radius: 999px;
+  background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border);
+}
+/* 窗口行为开关。类名与 .tool-row / .ability-* 分开，
+   免得被「工具授权区行数」的自检断言统计进去。 */
+.behavior-row {
+  padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--panel-2);
+}
+.behavior-toggle { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; cursor: pointer; }
+.behavior-toggle input { grid-row: span 2; margin-top: 3px; }
+.behavior-name { font-size: var(--fs-sm); color: var(--text); }
+.behavior-hint { grid-column: 2; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.6; }
+
+.inbox-item-text {
+  margin: 0; padding: 0 12px 12px 34px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-xs); line-height: 1.7; color: var(--text-2);
+  white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto;
+}
+
 .local-task-form { padding: 18px; display: grid; gap: 14px; }
 .local-task-form h3 { margin: 0 0 2px; }
 .local-task-form-actions { display: flex; gap: 10px; }

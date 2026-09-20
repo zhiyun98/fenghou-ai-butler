@@ -12,6 +12,7 @@ import { AgentPanel } from './AgentPanel'
 import type { PlatformAgent, AgentChoice } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
 import { LocalTaskScheduler } from './LocalTaskScheduler'
+import { InboxPanel } from './InboxPanel'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, fmtMsgTime, groupByDay } from './time'
@@ -30,6 +31,7 @@ import {
   IconFolder,
   IconFolderOpen,
   IconImage,
+  IconInbox,
   IconImagePlus,
   IconListChecks,
   IconMessage,
@@ -133,6 +135,8 @@ interface SettingsState {
   runtime: string
   runtimes: RuntimeDescriptor[]
   runtimeEndpoints: Record<string, { endpoint: string; model: string }>
+  /** 关闭窗口时最小化到托盘而非退出：让本地定时任务在关窗后仍能到点执行 */
+  minimizeToTray?: boolean
 }
 
 interface RuntimeDescriptor {
@@ -448,6 +452,12 @@ interface FenghouApi {
   tasksToggle: (id: string, enabled: boolean) => Promise<unknown>
   tasksDelete: (id: string) => Promise<unknown>
   tasksRunNow: (id: string) => Promise<unknown>
+
+  /* 异步收件箱：后台作业产物归集，批量处置（只标记，不执行动作） */
+  inboxList: () => Promise<unknown>
+  inboxCount: () => Promise<unknown>
+  inboxDecide: (ids: string[], decision: 'accepted' | 'rejected') => Promise<unknown>
+  inboxRemove: (ids: string[]) => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -905,7 +915,39 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox'>('chat')
+
+  /** 收件箱待处置数（侧边栏角标）。后台任务投递后不必等用户点开才知道 */
+  const [inboxPending, setInboxPending] = useState(0)
+  const refreshInboxPending = async () => {
+    const api = window.fenghou
+    if (!api?.inboxCount) return
+    try {
+      const n = (await api.inboxCount()) as number
+      if (typeof n === 'number') setInboxPending(n)
+    } catch {
+      /* 未登录或桥不可用时静默，不打扰用户 */
+    }
+  }
+  useEffect(() => {
+    let alive = true
+    const tick = async () => {
+      const api = window.fenghou
+      if (!api?.inboxCount) return
+      try {
+        const n = (await api.inboxCount()) as number
+        if (alive && typeof n === 'number') setInboxPending(n)
+      } catch {
+        /* 同上 */
+      }
+    }
+    void tick()
+    const timer = setInterval(() => void tick(), 15000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [])
   const [platformAgents, setPlatformAgents] = useState<PlatformAgent[]>([])
 
   useEffect(() => {
@@ -1181,6 +1223,7 @@ export default function App() {
     capabilities: '能力中心',
     tasks: '任务调度',
     knowledge: '知识中心',
+    inbox: '收件箱',
   }
 
   /* ---------------- 发送 ---------------- */
@@ -1892,6 +1935,12 @@ export default function App() {
           <MenuItem active={workspaceView === 'capabilities'} icon={<IconPlug size={16} />} label="能力中心" onClick={() => setWorkspaceView('capabilities')} />
           <MenuItem active={workspaceView === 'tasks'} icon={<IconListChecks size={16} />} label="任务调度" onClick={() => setWorkspaceView('tasks')} />
           <MenuItem
+            active={workspaceView === 'inbox'}
+            icon={<IconInbox size={16} />}
+            label={inboxPending > 0 ? `收件箱 ${inboxPending}` : '收件箱'}
+            onClick={() => setWorkspaceView('inbox')}
+          />
+          <MenuItem
             icon={<IconDatabase size={16} />}
             label="知识中心"
             active={workspaceView === 'knowledge'}
@@ -2406,6 +2455,9 @@ export default function App() {
           {workspaceView === 'capabilities' && settings && <CapabilityCenterPanel settings={settings} onClose={() => setWorkspaceView('chat')} onSaved={setSettings} />}
           {workspaceView === 'tasks' && !auth.localOnly && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
           {workspaceView === 'tasks' && auth.localOnly && <LocalTaskScheduler onClose={() => setWorkspaceView('chat')} />}
+          {workspaceView === 'inbox' && (
+            <InboxPanel onClose={() => setWorkspaceView('chat')} onChanged={() => void refreshInboxPending()} />
+          )}
           {workspaceView === 'knowledge' && <KnowledgeCenterView wsRoot={wsRoot} rootName={rootName} relDir={relDir} entries={entries} kb={kb} kbProgress={kbProgress} wr={wr} onPick={() => void pickWorkspace()} onRevoke={() => void revoke()} onOpen={(entry) => void openEntry(entry)} onUp={goUp} onBuild={() => void doBuildIndex()} onCancel={() => void doCancelIndex()} onClear={() => void doClearIndex()} onToggleWrite={(enabled) => void toggleWrite(enabled)} onUndo={() => void doUndoWrite()} />}
           {auth.localOnly && ['agents', 'workspace'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
         </div>}
@@ -3086,6 +3138,7 @@ function SettingsPanel({
   )
   const [toolGrant, setToolGrant] = useState<ToolGrantState>(settings.tools ?? DEFAULT_TOOL_GRANT)
   const [toolCatalog, setToolCatalog] = useState<ToolCatalogItem[]>([])
+  const [minimizeToTray, setMinimizeToTray] = useState(settings.minimizeToTray !== false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [models, setModels] = useState<string[]>([])
@@ -3121,6 +3174,7 @@ function SettingsPanel({
       systemPrompt,
       abilities,
       tools: toolGrant,
+      minimizeToTray,
     }
     if (apiKey.trim()) patch.apiKey = apiKey.trim()
     await window.fenghou?.saveSettings(patch)
@@ -3392,6 +3446,30 @@ function SettingsPanel({
               授权只决定「助手可以请求什么」。会改动磁盘的动作每一次都要你在对话里当场批准，
               且批准只对那一次、那些参数有效。
             </span>
+          </div>
+
+          {/* ---------- 窗口行为 ----------
+              关窗最小化到托盘：应用进程继续存活，本地定时任务才能到点触发。
+              关掉则关窗即退出，定时任务也随之停摆 —— 如实说明后果，让用户自己选。 */}
+          <div className="field">
+            <span className="field-label">窗口行为</span>
+            {/* ⚠️ 这里刻意不用 .tool-row / .ability-name：
+                自检会断言「工具授权区恰好 6 行（1 总开关 + 5 工具）」，
+                复用那套类名会把这一行算进去，断言必然失败。 */}
+            <div className="behavior-row">
+              <label className="behavior-toggle">
+                <input
+                  type="checkbox"
+                  checked={minimizeToTray}
+                  onChange={(e) => setMinimizeToTray(e.target.checked)}
+                />
+                <span className="behavior-name">关闭窗口时最小化到托盘</span>
+                <span className="behavior-hint">
+                  开着：关窗后应用继续在后台跑，定时任务能到点执行，从托盘图标唤回、右键可真正退出。
+                  关掉：关窗即退出，定时任务在应用没运行时不会触发。
+                </span>
+              </label>
+            </div>
           </div>
 
           {testResult && (

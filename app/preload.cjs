@@ -137,6 +137,14 @@ const api = {
   tasksDelete: (id) => ipcRenderer.invoke('tasks:delete', id),
   tasksRunNow: (id) => ipcRenderer.invoke('tasks:runNow', id),
 
+  /* ---------------- 异步收件箱 ----------------
+     后台作业产物在此归集，支持批量处置。
+     ⚠️ inboxDecide 只标记「采纳 / 驳回」，不会执行任何动作。 */
+  inboxList: () => ipcRenderer.invoke('inbox:list'),
+  inboxCount: () => ipcRenderer.invoke('inbox:count'),
+  inboxDecide: (ids, decision) => ipcRenderer.invoke('inbox:decide', ids, decision),
+  inboxRemove: (ids) => ipcRenderer.invoke('inbox:remove', ids),
+
   /* ---------------- 对话（流式） ---------------- */
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
   abortChat: (requestId) => ipcRenderer.send('chat:abort', requestId),

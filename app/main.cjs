@@ -39,6 +39,8 @@ const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
 const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
 const { ControlledWriter } = require('./writer.cjs')
 const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
+const { createTray } = require('./tray.cjs')
+const { InboxStore } = require('./inbox.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
 const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
 const { ConversationStore } = require('./conversations.cjs')
@@ -292,6 +294,7 @@ function sanitizeSettingsPatch(input) {
   if ('abilities' in src) out.abilities = sanitizeAbilities(src.abilities)
   if ('tools' in src) out.tools = sanitizeToolSettings(src.tools)
   if ('runtime' in src) out.runtime = sanitizeRuntimeId(src.runtime)
+  if ('minimizeToTray' in src) out.minimizeToTray = Boolean(src.minimizeToTray)
   if ('runtimeEndpoints' in src) {
     const endpoints = src.runtimeEndpoints && typeof src.runtimeEndpoints === 'object' ? src.runtimeEndpoints : {}
     out.runtimeEndpoints = {}
@@ -323,6 +326,8 @@ const DEFAULT_SETTINGS = {
   /** 智能体运行时（见 app/agent-runtime/）。目前只有内置实现，字段先落盘以便将来切换。 */
   runtime: agentRuntimes.DEFAULT_RUNTIME_ID,
   runtimeEndpoints: { openclaw: { endpoint: '', model: 'default' }, hermes: { endpoint: '', model: 'default' } },
+  /** 关闭窗口时最小化到托盘而非退出：让本地定时任务在关窗后仍能到点执行。 */
+  minimizeToTray: true,
 }
 
 /* ============================================================
@@ -476,10 +481,23 @@ async function activateUser(user) {
   } catch (e) {
     console.warn('[定时] 加载任务失败：', e && e.message)
   }
+  // 切换账户即换一个收件箱：丢弃旧账户内存态后按新账户目录加载
+  inboxStore.clear()
+  try {
+    inboxStore.load()
+  } catch (e) {
+    console.warn('[收件箱] 加载失败：', e && e.message)
+  }
 
   workspaceRoot = null
   kbIndex = null
   kbAbort = true
+  // 同步「关窗最小化到托盘」开关：登录后按本账户设置决定窗口关闭行为
+  try {
+    minimizeToTray = readSettings().minimizeToTray !== false
+  } catch {
+    minimizeToTray = true
+  }
   await stopLocalChannel()
   channelLan = false
 }
@@ -646,6 +664,27 @@ const localTaskStore = new LocalTaskStore({
   log: (m) => console.log('[定时]', m),
 })
 const runningTaskIds = new Set()
+
+/**
+ * 异步收件箱：定时任务等后台作业把产物投进来，老板一天开一两次批量处置。
+ * 与任务调度同一套隔离规则（按当前登录用户目录落 inbox.json）。
+ * 处置只改状态，不执行任何动作 —— 详见 app/inbox.cjs 顶部的红线说明。
+ */
+const inboxStore = new InboxStore({
+  getPath: () => path.join(requireUserDir(), 'inbox.json'),
+  log: (m) => console.log('[收件箱]', m),
+})
+
+/**
+ * 系统托盘（让本地定时任务真正保活）。
+ *
+ * 窗口关闭时若 minimizeToTray 为真且非主动退出，主进程拦截关闭并隐藏窗口——
+ * 应用进程继续存活，调度循环才能到点触发。真正退出只走托盘菜单的「退出」。
+ * tray 在应用就绪时创建（自检模式下不创建）；任何失败都保持 null，不影响主流程。
+ */
+let tray = null
+let quitting = false
+let minimizeToTray = true
 
 /**
  * 会话存储。
@@ -962,6 +1001,16 @@ function createWindow() {
 
   // 标题固定为「风候」，不让页面改写
   win.on('page-title-updated', (e) => e.preventDefault())
+
+  // 关窗行为：除非用户从托盘点「退出」（quitting=true），否则只是最小化到托盘，
+  // 应用进程继续存活 —— 这是本地定时任务能到点触发的必要前提。
+  win.on('close', (e) => {
+    if (!quitting && minimizeToTray) {
+      e.preventDefault()
+      win.hide()
+      return
+    }
+  })
 
   if (isDev) {
     win.loadURL(DEV_URL)
@@ -3765,11 +3814,15 @@ async function runLocalTask(taskId) {
     })
     localTaskStore.record(taskId, { ok: true, summary: full.slice(0, 800), durationMs: Date.now() - startedAt })
     localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
-    notify({ title: '定时任务完成', body: task.name, level: 'success' })
+    // 完整产物投进收件箱：运行记录只留 800 字摘要，收件箱留全文，供老板批量处置
+    inboxStore.add({ source: task.name, sourceId: taskId, title: task.name, text: full, ok: true })
+    notify({ title: '定时任务完成', body: task.name + '：已投递到收件箱', level: 'success' })
   } catch (error) {
     const message = String((error && error.message) || error)
     localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
     localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
+    // 失败也投递：老板不该去翻运行记录才能发现出事了
+    inboxStore.add({ source: task.name, sourceId: taskId, title: task.name + '（失败）', text: message, ok: false })
     notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
   }
 }
@@ -3825,6 +3878,32 @@ ipcMain.handle('tasks:runNow', (_e, id) => {
   runningTaskIds.add(task.id)
   void runLocalTask(task.id).catch(() => {}).finally(() => runningTaskIds.delete(task.id))
   return { ok: true, running: true }
+})
+
+/* ---------------- 异步收件箱 ----------------
+   后台作业的产物统一投这里，老板批量处置。
+   ⚠️ decide 只改状态，不执行任何动作 —— 需要落到实处的动作仍须走审批门。 */
+
+ipcMain.handle('inbox:list', () => {
+  requireUser()
+  return inboxStore.list()
+})
+
+/** 待处置条数（侧边栏角标）。未登录时返回 0 而不是抛错，避免界面一上来就报错 */
+ipcMain.handle('inbox:count', () => {
+  return currentUser ? inboxStore.pendingCount() : 0
+})
+
+ipcMain.handle('inbox:decide', (_e, ids, decision) => {
+  requireUser()
+  const changed = inboxStore.decide(ids, decision === 'rejected' ? 'rejected' : 'accepted')
+  return { ok: true, changed }
+})
+
+ipcMain.handle('inbox:remove', (_e, ids) => {
+  requireUser()
+  const removed = inboxStore.remove(ids)
+  return { ok: true, removed }
 })
 
 /* ============================================================
@@ -3884,6 +3963,7 @@ ipcMain.handle('auth:logout', async () => {
   kbIndex = null
   writer.reset()
   localTaskStore.clear()
+  inboxStore.clear()
   if (remotePipeline) remotePipeline.reset()
   remotePipeline = null
   fallbackToken = null
@@ -4001,6 +4081,7 @@ ipcMain.handle('settings:get', () => {
     runtime: agentRuntimes.resolve(s.runtime).id,
     runtimes: agentRuntimes.list(),
     runtimeEndpoints: s.runtimeEndpoints || DEFAULT_SETTINGS.runtimeEndpoints,
+    minimizeToTray: s.minimizeToTray !== false,
   }
 })
 
@@ -4009,6 +4090,11 @@ ipcMain.handle('settings:set', (_e, patch) => {
   const { apiKey, ...rest } = patch || {}
   if (typeof apiKey === 'string') writeApiKey(apiKey.trim())
   writeSettings(sanitizeSettingsPatch(rest))
+  try {
+    minimizeToTray = readSettings().minimizeToTray !== false
+  } catch {
+    minimizeToTray = true
+  }
   return { ok: true }
 })
 
@@ -4132,6 +4218,24 @@ app.whenReady().then(async () => {
   const w = createWindow()
   // 定时任务调度循环随应用存活；未登录时 tickTasks 直接跳过，不会误触发
   startTaskScheduler()
+
+  // 系统托盘必须与「关窗最小化」成对出现：只拦截关闭却不给托盘图标，
+  // 窗口会消失且再也唤不回来（应用还在后台跑，用户却找不到入口）。
+  // 自检模式没有显示环境，不建托盘。
+  if (!isSmokeTest) {
+    tray = createTray({
+      onShow: () => {
+        if (!w || w.isDestroyed()) return
+        if (w.isMinimized()) w.restore()
+        w.show()
+        w.focus()
+      },
+      onQuit: () => {
+        quitting = true
+        app.quit()
+      },
+    })
+  }
 
   /* ---- 自检模式：加载页面 → 断言渲染与桥接 → 退出 ---- */
   if (isSmokeTest) {
