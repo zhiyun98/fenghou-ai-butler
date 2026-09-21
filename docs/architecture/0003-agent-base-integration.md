@@ -26,7 +26,9 @@
 2. 工具在基座侧带终端权限执行 → 红线相关防护（如个人微信通道）也失效；
 3. 原「审批门留在我们这一侧」「待 bridge 完成工具回调协议后工具回风候审批」等表述，**对这两基座不成立**。
 
-桥接侧（`external.cjs`）的工具回路已 73/73 全绿、可本地验证；问题在**基座侧**——它们就是这么设计的。
+桥接侧（`external.cjs`）的工具回路已全绿、可本地验证（`npm run test:desktop` ⇒ 194/194；
+其中 `test/external-bridge-integration.test.cjs` 3 例为桥接侧真 socket 用例，
+含「SSE 切碎成 7 字节仍能重装 tool_calls」）；问题在**基座侧**——它们就是这么设计的。
 **剩余选项**（留给产品决策，不由技术定）：
 
 - **(1) 不接自主基座**：保留自研 `native` 运行时，审批门完整；记忆 / 技能 / 渠道三块单独补；
@@ -163,7 +165,8 @@ async function runCompletion(p)
 
 **审批门想留在我们这一侧，但实测做不到（关键更正，2026-09-18）。**
 `external.cjs` 已按 OpenAI 兼容协议声明 `tools` + `tool_choice:auto`，并实现了
-「解析 `tool_calls` → 交 `executeTool` → 多轮收敛」的完整回路（桥接侧 73/73 测试全绿）。
+「解析 `tool_calls` → 交 `executeTool` → 多轮收敛」的完整回路
+（`npm run test:desktop` ⇒ 194/194 全绿；真 socket 用例见 `test/external-bridge-integration.test.cjs`）。
 **但 OpenClaw 与 Hermes 在 `/v1/chat/completions` 上都不把 `tool_calls` 回传给我们**：
 它们把工具在自己的 agent 循环里服务端执行，只回最终文本。
 
@@ -279,7 +282,9 @@ agent 循环：流式分片拼接、工具往返（含跨分片拼 `arguments`�
 - 桥接地址与默认模型按本地账户持久化；未填写地址时禁止启用外部引擎。
 - 新增多智能体并行编排核心，支持 2–8 个成员、统一取消信号、逐成员成功/失败留痕。
 - 联合会话暂不开放正式入口：下一阶段需要补团队定义、主智能体汇总策略、上下文隔离和成本上限。
-- 桥接侧 `external.cjs` **已声明工具能力并实现工具回调回路**（73/73 测试全绿，含真 socket 切碎 SSE 重装）。
+- 桥接侧 `external.cjs` **已声明工具能力并实现工具回调回路**（`npm run test:desktop` ⇒ 194/194 全绿，
+  真 socket 用例见 `test/external-bridge-integration.test.cjs`：含切碎 SSE 重装 `tool_calls`、
+  未配 apiKey 不带 Authorization、配 apiKey 带 `Bearer`）。
   但实测表明 OpenClaw/Hermes **不回传 `tool_calls`**，因此「工具回到风候审批门执行」在当前两基座上**做不到**。
   若坚持接，须改信任模型（隔离 + UI 标注「工具在风候审批门外」），见「关键更正」选项 2。
 

@@ -18,7 +18,8 @@
  *
  * 用法：
  *   node scripts/verify-agent-bridge.cjs --selftest
- *     —— 自包含：起两个假基座（协作型 / 消化型），验证探针判定逻辑本身（6/6）
+ *     —— 自包含：起两个假基座（协作型 / 消化型），验证探针判定逻辑本身。
+ *       预期「协作型符合契约、消化型不符合」⇒ 打印 `--selftest: 2/2 基座判定正确` 且 exit 0。
  *   node scripts/verify-agent-bridge.cjs --endpoint http://127.0.0.1:18790/v1 [--model openclaw] [--upstream http://127.0.0.1:18999/v1]
  *     —— 对真基座跑五项检查（真基座需自行起好；--upstream 指到 s0-mock-upstream.cjs 以便观察 tools 转发）
  */
