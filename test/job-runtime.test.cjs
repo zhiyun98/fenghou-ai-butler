@@ -201,14 +201,15 @@ test('恢复一个不存在的作业要报错，而不是静默跑出一个空�
   await assert.rejects(() => runner.resume('不存在的作业'), /不存在|已被清理/)
 })
 
-test('轮次超过安全上限要停下来，不能无限循环烧 token', async () => {
+test('🔴 「批一个又冒一个」太多轮要停下，不能无限消耗老板的注意力', async () => {
   const paths = tmp()
   const approvals = new DeferredApprovalStore({ getPath: () => paths.approvalsFile })
   const checkpoints = new JobCheckpointStore({ getPath: () => paths.checkpointsFile })
   approvals.load()
   checkpoints.load()
-  // 永远命中工具调用，且每次都用新参数避免去重，逼它一直绕
+  // 每次恢复后模型都会请求一个新的、参数不同的工具 —— 逼着作业无限次向老板要批准
   let n = 0
+  let jobId = null
   const runner = createJobRunner({
     runCompletion: async ({ messages, executeTool }) => {
       await executeTool('write_file', { path: 'f' + n++ + '.txt' })
@@ -220,7 +221,28 @@ test('轮次超过安全上限要停下来，不能无限循环烧 token', async
     checkpoints,
     maxRounds: 3,
   })
-  await assert.rejects(() => runner.start({ title: '绕圈子', messages: [] }), /超过安全上限/)
+
+  const first = await runner.start({ title: '绕圈子', messages: [] })
+  assert.equal(first.suspended, true)
+  jobId = first.jobId
+
+  let threw = null
+  for (let i = 0; i < 8; i += 1) {
+    const pending = approvals.pending()
+    if (!pending.length) break
+    approvals.decide([pending[0].id], 'APPROVE')
+    try {
+      const again = await runner.resume(jobId)
+      // 还没到上限：批准之后会再冒出一个新请求，作业应当继续挂着
+      assert.equal(again.suspended, true, '每次批准后又冒出下一个请求')
+    } catch (error) {
+      threw = error
+      break
+    }
+  }
+  // 「批一个又冒一个」到了上限，必须明确报错，不能继续轮流折腾老板
+  assert.ok(threw, '超过上限后必须停下来')
+  assert.match(String((threw && threw.message) || ''), /超过安全上限/)
 })
 
 test('同一轮里多个工具调用：各自独立登记，一起等老板批', async () => {

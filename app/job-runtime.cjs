@@ -30,6 +30,14 @@
 const { fingerprintOf, APPROVED, PENDING } = require('./deferred-approval.cjs')
 const { nextJobId, SUSPENDED, RUNNING, DONE } = require('./job-checkpoint.cjs')
 
+/**
+ * 一个作业最多被挂起 / 恢复多少次。
+ *
+ * 注意它不是模型内部的工具轮次上限（那个由 runCompletion 自己管）：
+ * runCompletion 一次调用内部就把模型的多轮跑完了，这里的「轮」是
+ * **被叫醒的次数**。管它的理由是防止「批一个又冒一个」无限循环 ——
+ * 每多一次，老板就得多花一次注意力，这才是异步场景里最贵的资源。
+ */
 const DEFAULT_MAX_ROUNDS = 6
 const MAX_TOOL_CONTENT = 100_000
 
