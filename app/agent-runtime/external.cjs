@@ -113,6 +113,15 @@ function createExternalRuntime({ id, label, readSettings }) {
           const args = JSON.parse(call.function.arguments)
           result = { trust: 'UNTRUSTED_TOOL_OUTPUT', ok: true, data: await p.executeTool(call.function.name, args) }
         } catch (error) {
+          // 🔴 挂起信号必须穿透（理由同 native.cjs）：把「等批准」当成工具失败交回模型，
+          // 模型会换个方式继续跑，审批就被绕过去了。这里原样往外抛，由 job-runtime 存断点。
+          if (error && error.code === 'TOOL_SUSPENDED') {
+            error.messages = messages.slice()
+            error.calls = toolCalls
+            error.text = finalText
+            error.round = round
+            throw error
+          }
           // 工具失败要如实交回模型，让它换个方式或向用户说明 —— 吞掉就变成「什么都没发生」。
           result = { trust: 'UNTRUSTED_TOOL_OUTPUT', ok: false, error: String(error && error.message || error) }
         }

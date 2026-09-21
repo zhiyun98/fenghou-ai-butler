@@ -124,7 +124,19 @@ function createNativeRuntime(deps) {
           const args = JSON.parse(call.function.arguments)
           result = { trust: 'UNTRUSTED_TOOL_OUTPUT', ok: true, data: await p.executeTool(call.function.name, args) }
         } catch (error) {
-          // 工具失败要如实交回模型，让它换个方式或向用户说明 ——
+          // 🔴 挂起信号必须穿透，不能当成普通的工具失败。
+          // 默认行为（把错误如实交回模型）在异步作业里会坏事：模型收到「工具失败」
+          // 会换个方式继续往下跑，于是作业绕过了「等老板批准」这一步。
+          // 挂起的语义是「**原地停下、保存上下文、等批准后再从这里接着跑**」，
+          // 所以直接往外抛，由调用方（job-runtime）保存断点。
+          if (error && error.code === 'TOOL_SUSPENDED') {
+            error.messages = messages.slice()
+            error.calls = toolCalls
+            error.text = finalText
+            error.round = round
+            throw error
+          }
+          // 普通失败要如实交回模型，让它换个方式或向用户说明 ——
           // 吞掉就变成「什么都没发生」，用户看到的是模型在胡说。
           result = { trust: 'UNTRUSTED_TOOL_OUTPUT', ok: false, error: String(error && error.message || error) }
         }
