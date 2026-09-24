@@ -1,0 +1,1003 @@
+From c50f88fb492d62fe15fefa9c05493ded1cf9c693 Mon Sep 17 00:00:00 2001
+From: zhiyun98 <zhiyun98@users.noreply.github.com>
+Date: Fri, 18 Sep 2026 16:41:38 +0800
+Subject: [PATCH 6/7] =?utf-8?q?feat(tasks):=20=E4=BB=BB=E5=8A=A1=E8=B0=83?=
+ =?utf-8?q?=E5=BA=A6=E5=9F=BA=E7=A1=80=E7=89=88=20=E2=80=94=E2=80=94=20?=
+ =?utf-8?q?=E6=9C=AC=E5=9C=B0=E8=AF=9A=E5=AE=9E=E7=89=88=E5=AE=9A=E6=97=B6?=
+ =?utf-8?q?=E4=BB=BB=E5=8A=A1=EF=BC=88=E9=98=B6=E6=AE=B5=E4=B8=80=E7=AC=AC?=
+ =?utf-8?q?=206=20=E9=A1=B9=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+路线图第 6 项。无服务端也能跑：调度与执行都在 Electron 主进程内。
+- app/task-scheduler.cjs：纯函数 computeNextRun（每天定时/指定星期/间隔）+ 按账户隔离的 LocalTaskStore（落盘 tasks.json）。
+- main.cjs：30 秒粒度调度循环、runLocalTask（仅调用模型生成文字、不触发工具审批）、tasks:* IPC、登录加载/登出清空、应用就绪启动。
+- preload.cjs：暴露 tasksList/Create/Update/Toggle/Delete/RunNow。
+- src/LocalTaskScheduler.tsx：本地任务视图（新建/编辑/启停/立即执行/运行记录），如实标注「应用未运行时不会执行」。
+- 本地模式下「任务调度」入口由需要连接服务端改为本地面板；服务端模式仍走 TaskCenterPanel。
+- 验证：tsc -b 退出 0；vite build 343 模块；node 测试 9/9；smoke OK。
+---
+ app/main.cjs                 | 125 ++++++++++++++
+ app/preload.cjs              |  11 ++
+ app/task-scheduler.cjs       | 249 +++++++++++++++++++++++++++
+ src/App.tsx                  |  12 +-
+ src/LocalTaskScheduler.tsx   | 318 +++++++++++++++++++++++++++++++++++
+ src/styles.css               |  50 ++++++
+ test/task-scheduler.test.cjs |  94 +++++++++++
+ 7 files changed, 858 insertions(+), 1 deletion(-)
+ create mode 100644 app/task-scheduler.cjs
+ create mode 100644 src/LocalTaskScheduler.tsx
+ create mode 100644 test/task-scheduler.test.cjs
+
+diff --git a/app/main.cjs b/app/main.cjs
+index ac87aee..6787e6c 100644
+--- a/app/main.cjs
++++ b/app/main.cjs
+@@ -38,6 +38,7 @@ const { extractText, isSupported: isExtractable } = require('./extract.cjs')
+ const { buildIndex, search: searchIndex } = require('./retrieval.cjs')
+ const { RemotePipeline, createLocalChannel, generateToken } = require('./channels.cjs')
+ const { ControlledWriter } = require('./writer.cjs')
++const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
+ const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
+ const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
+ const { ConversationStore } = require('./conversations.cjs')
+@@ -468,6 +469,13 @@ async function activateUser(user) {
+   currentUser = { id: user.id, name: user.name, mode: user.mode || 'local' }
+ 
+   conversations.useDir(path.join(userDir(), 'conversations'))
++  // 切换账户即换一套定时任务：丢弃旧账户内存态后按新账户目录加载
++  localTaskStore.clear()
++  try {
++    localTaskStore.load()
++  } catch (e) {
++    console.warn('[定时] 加载任务失败：', e && e.message)
++  }
+ 
+   workspaceRoot = null
+   kbIndex = null
+@@ -623,6 +631,22 @@ const writer = new ControlledWriter({
+   log: (m) => console.log('[写入]', m),
+ })
+ 
++/**
++ * 本地定时任务（Phase 4 · 诚实本地版）。
++ *
++ * 与 writer 一样按「当前登录用户」隔离：路径依赖 requireUserDir()，
++ * 只有登录后才取得到。store 不依赖任何 Electron API，可直接被 Node 测试 require。
++ * 调度循环由 startTaskScheduler() 在应用就绪后启动，按 30 秒粒度检查到期任务。
++ *
++ * 注意：后台执行的任务**不调用任何工具**——没有人当场逐次审批，
++ * 给工具开关就会卡在等待审批，所以只让模型根据指令产出文字。
++ */
++const localTaskStore = new LocalTaskStore({
++  getPath: () => path.join(requireUserDir(), 'tasks.json'),
++  log: (m) => console.log('[定时]', m),
++})
++const runningTaskIds = new Set()
++
+ /**
+  * 会话存储。
+  *
+@@ -3705,6 +3729,104 @@ ipcMain.handle('fs:open', async (_e, relPath) => {
+   return error ? { ok: false, message: `打开失败：${error}` } : { ok: true }
+ })
+ 
++/* ============================================================
++ * 本地定时任务（Phase 4 · 诚实本地版）
++ *
++ * 调度与执行都跑在主进程里，定时器随应用存活。应用没运行时不会触发，
++ * 这一限制在界面上如实告知，不假装它是服务端调度。
++ * 后台执行的任务不调用任何工具——没有人当场逐次审批，给工具开关
++ * 只会卡在等待审批，所以只让模型根据指令产出一段文字。
++ * ============================================================ */
++
++/**
++ * 执行一次任务：组装提示词、调用模型、记录结果。
++ * 不含工具调用；失败也记入记录，便于用户回看。
++ */
++async function runLocalTask(taskId) {
++  const task = localTaskStore.get(taskId)
++  if (!task || !task.enabled) return
++  const startedAt = Date.now()
++  const settings = readSettings()
++  const messages = []
++  const sys = (task.systemPrompt || '').trim()
++  if (sys) messages.push({ role: 'system', content: sys })
++  messages.push({ role: 'user', content: task.prompt })
++
++  let full = ''
++  try {
++    await runCompletion({
++      messages,
++      model: typeof settings.model === 'string' && settings.model.trim() ? settings.model.trim().slice(0, 200) : undefined,
++      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
++      tools: [],
++      onDelta: (text) => {
++        full += text
++      },
++    })
++    localTaskStore.record(taskId, { ok: true, summary: full.slice(0, 800), durationMs: Date.now() - startedAt })
++    localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
++    notify({ title: '定时任务完成', body: task.name, level: 'success' })
++  } catch (error) {
++    const message = String((error && error.message) || error)
++    localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
++    localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
++    notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
++  }
++}
++
++/** 30 秒粒度检查到期任务；只有登录态下才扫描 */
++async function tickTasks() {
++  if (!currentUser) return
++  const now = Date.now()
++  for (const task of localTaskStore.list()) {
++    if (!task.enabled || !task.nextRunAt) continue
++    if (task.nextRunAt > now) continue
++    if (runningTaskIds.has(task.id)) continue
++    runningTaskIds.add(task.id)
++    void runLocalTask(task.id).catch(() => {}).finally(() => runningTaskIds.delete(task.id))
++  }
++}
++
++function startTaskScheduler() {
++  setInterval(() => void tickTasks().catch(() => {}), 30_000).unref?.()
++}
++
++ipcMain.handle('tasks:list', () => {
++  requireUser()
++  return localTaskStore.list()
++})
++
++ipcMain.handle('tasks:create', (_e, input) => {
++  requireUser()
++  return localTaskStore.create(input || {})
++})
++
++ipcMain.handle('tasks:update', (_e, id, patch) => {
++  requireUser()
++  return localTaskStore.update(String(id || ''), patch || {})
++})
++
++ipcMain.handle('tasks:toggle', (_e, id, enabled) => {
++  requireUser()
++  return localTaskStore.toggle(String(id || ''), Boolean(enabled))
++})
++
++ipcMain.handle('tasks:delete', (_e, id) => {
++  requireUser()
++  localTaskStore.remove(String(id || ''))
++  return { ok: true }
++})
++
++ipcMain.handle('tasks:runNow', (_e, id) => {
++  requireUser()
++  const task = localTaskStore.get(String(id || ''))
++  if (!task) throw new Error('任务不存在')
++  if (runningTaskIds.has(task.id)) return { ok: true, running: true }
++  runningTaskIds.add(task.id)
++  void runLocalTask(task.id).catch(() => {}).finally(() => runningTaskIds.delete(task.id))
++  return { ok: true, running: true }
++})
++
+ /* ============================================================
+  * 账户与登录
+  * ============================================================ */
+@@ -3761,6 +3883,7 @@ ipcMain.handle('auth:logout', async () => {
+   workspaceRoot = null
+   kbIndex = null
+   writer.reset()
++  localTaskStore.clear()
+   if (remotePipeline) remotePipeline.reset()
+   remotePipeline = null
+   fallbackToken = null
+@@ -4007,6 +4130,8 @@ app.whenReady().then(async () => {
+   }
+ 
+   const w = createWindow()
++  // 定时任务调度循环随应用存活；未登录时 tickTasks 直接跳过，不会误触发
++  startTaskScheduler()
+ 
+   /* ---- 自检模式：加载页面 → 断言渲染与桥接 → 退出 ---- */
+   if (isSmokeTest) {
+diff --git a/app/preload.cjs b/app/preload.cjs
+index 0d7fb66..aacfc04 100644
+--- a/app/preload.cjs
++++ b/app/preload.cjs
+@@ -126,6 +126,17 @@ const api = {
+   undoWrite: (id) => ipcRenderer.invoke('write:undo', id),
+   openFile: (relPath) => ipcRenderer.invoke('fs:open', relPath),
+ 
++  /* ---------------- 本地定时任务（Phase 4 · 诚实本地版） ----------------
++   * 任务配置与执行记录都存本机，调度随应用运行；应用不运行时不会触发。
++   * 不暴露任何文件或命令能力，后台执行也不调用工具。
++   * ------------------------------------------------ */
++  tasksList: () => ipcRenderer.invoke('tasks:list'),
++  tasksCreate: (input) => ipcRenderer.invoke('tasks:create', input),
++  tasksUpdate: (id, patch) => ipcRenderer.invoke('tasks:update', id, patch),
++  tasksToggle: (id, enabled) => ipcRenderer.invoke('tasks:toggle', id, enabled),
++  tasksDelete: (id) => ipcRenderer.invoke('tasks:delete', id),
++  tasksRunNow: (id) => ipcRenderer.invoke('tasks:runNow', id),
++
+   /* ---------------- 对话（流式） ---------------- */
+   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
+   abortChat: (requestId) => ipcRenderer.send('chat:abort', requestId),
+diff --git a/app/task-scheduler.cjs b/app/task-scheduler.cjs
+new file mode 100644
+index 0000000..9ba3ee5
+--- /dev/null
++++ b/app/task-scheduler.cjs
+@@ -0,0 +1,249 @@
++'use strict'
++
++/**
++ * 本地定时任务调度（Phase 4 · 诚实本地版）
++ *
++ * 为什么是「本地」：没有服务端，只能做本地版。应用没运行时任务不会执行，
++ * 这一点在界面上如实告知用户，不假装它是服务端调度。
++ *
++ * 设计要点：
++ *   - 调度与执行都跑在主进程（Electron）里，定时器随应用存活。
++ *   - 任务按「当前登录用户」隔离，存在该用户的 tasks.json 中。
++ *   - 后台执行的任务**不调用任何工具**（没有人在场逐次审批），只让模型
++ *     根据指令生成一段文字，结果记入任务记录。
++ *   - computeNextRun 是纯函数，便于单测；store 不依赖任何 Electron API，
++ *     因此既能被主进程使用，也能被 Node 测试直接 require。
++ */
++
++const fs = require('fs')
++const path = require('path')
++
++const MAX_TASKS = 50
++const MAX_RECORDS = 30
++const MAX_PROMPT = 8000
++const MAX_SYSPROMPT = 4000
++const MAX_NAME = 60
++
++let seq = 0
++const nextId = () => 't' + Date.now().toString(36) + '-' + (++seq)
++
++/**
++ * 计算下一次运行时间（毫秒时间戳）。纯函数。
++ *
++ * @param {{kind:'daily'|'interval', time?:string, minutes?:number, weekdays?:number[]}} task
++ * @param {number} fromMs 参考时间
++ * @returns {number} 下次运行的毫秒时间戳
++ */
++function computeNextRun(task, fromMs) {
++  if (task.kind === 'interval') {
++    const minutes = Number(task.minutes) || 60
++    return fromMs + minutes * 60 * 1000
++  }
++  // daily：在本地时区找下一个满足 time（与可选 weekdays）的时刻
++  const parts = String(task.time || '09:00').split(':')
++  let hour = parseInt(parts[0], 10)
++  let minute = parseInt(parts[1], 10)
++  if (!Number.isFinite(hour)) hour = 9
++  if (!Number.isFinite(minute)) minute = 0
++  const weekdays =
++    Array.isArray(task.weekdays) && task.weekdays.length
++      ? task.weekdays.map((d) => ((Number(d) % 7) + 7) % 7)
++      : null
++
++  const candidate = new Date(fromMs)
++  candidate.setSeconds(0, 0)
++  candidate.setHours(hour, minute, 0, 0)
++  // 今天的时间已经过了，从明天开始找
++  if (candidate.getTime() <= fromMs) {
++    candidate.setDate(candidate.getDate() + 1)
++  }
++  // 只在指定星期几运行：逐天推进，最多看两周，避免死循环
++  let guard = 0
++  while (weekdays && !weekdays.includes(candidate.getDay())) {
++    candidate.setDate(candidate.getDate() + 1)
++    if (++guard > 14) break
++  }
++  return candidate.getTime()
++}
++
++/**
++ * 校验并归一化一个任务定义。
++ * @throws {Error} 字段不合法时抛错（错误信息直接面向用户）
++ */
++function validateTask(input) {
++  const src = input && typeof input === 'object' ? input : {}
++  const name = String(src.name || '').trim()
++  if (!name) throw new Error('任务名称不能为空')
++  if (name.length > MAX_NAME) throw new Error('任务名称不超过 ' + MAX_NAME + ' 字符')
++
++  const kind = src.kind === 'interval' ? 'interval' : 'daily'
++  const out = { name, kind }
++
++  if (kind === 'interval') {
++    const minutes = Number(src.minutes)
++    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 60 * 24 * 30) {
++      throw new Error('间隔需为 1–43200 分钟')
++    }
++    out.minutes = Math.floor(minutes)
++  } else {
++    const time = String(src.time || '')
++    const m = /^(\d{1,2}):(\d{2})$/.exec(time)
++    if (!m) throw new Error('请填写 HH:MM 格式的时间')
++    const h = parseInt(m[1], 10)
++    const mm = parseInt(m[2], 10)
++    if (h > 23 || mm > 59) throw new Error('时间不合法')
++    out.time = (h < 10 ? '0' + h : '' + h) + ':' + (mm < 10 ? '0' + mm : '' + mm)
++    if (Array.isArray(src.weekdays)) {
++      const set = []
++      for (const d of src.weekdays) {
++        const n = ((Number(d) % 7) + 7) % 7
++        if (n >= 0 && n <= 6 && !set.includes(n)) set.push(n)
++      }
++      if (set.length) out.weekdays = set
++    }
++  }
++
++  const prompt = String(src.prompt || '').trim()
++  if (!prompt) throw new Error('任务指令不能为空')
++  if (prompt.length > MAX_PROMPT) throw new Error('任务指令过长（上限 ' + MAX_PROMPT + ' 字符）')
++  out.prompt = prompt
++
++  out.systemPrompt = String(src.systemPrompt || '').slice(0, MAX_SYSPROMPT)
++  out.enabled = src.enabled !== false
++  return out
++}
++
++class LocalTaskStore {
++  /**
++   * @param {{getPath: Function, log?: Function}} opts
++   *   getPath 在调用时返回 tasks.json 的绝对路径（依赖当前登录用户目录）。
++   */
++  constructor(opts) {
++    this.getPath = opts.getPath
++    this.log = opts.log || (() => {})
++    this.tasks = []
++    this._loaded = false
++  }
++
++  load() {
++    try {
++      const raw = JSON.parse(fs.readFileSync(this.getPath(), 'utf8'))
++      this.tasks = Array.isArray(raw) ? raw.map((t) => this._normalize(t)) : []
++    } catch {
++      this.tasks = []
++    }
++    this._loaded = true
++    return this.tasks
++  }
++
++  /** 切换用户时调用：丢弃内存状态，等待下次 load */
++  clear() {
++    this.tasks = []
++    this._loaded = false
++  }
++
++  save() {
++    try {
++      const p = this.getPath()
++      fs.mkdirSync(path.dirname(p), { recursive: true })
++      fs.writeFileSync(p, JSON.stringify(this.tasks, null, 2), 'utf8')
++    } catch (e) {
++      this.log('保存定时任务失败：' + ((e && e.message) || e))
++    }
++  }
++
++  _normalize(t) {
++    const weekdays = Array.isArray(t.weekdays) ? t.weekdays.filter((d) => d >= 0 && d <= 6) : undefined
++    return {
++      id: String(t.id || nextId()),
++      name: String(t.name || ''),
++      kind: t.kind === 'interval' ? 'interval' : 'daily',
++      time: /^\d{1,2}:\d{2}$/.test(String(t.time || '')) ? t.time : '09:00',
++      minutes: Number(t.minutes) || 60,
++      weekdays,
++      prompt: String(t.prompt || ''),
++      systemPrompt: String(t.systemPrompt || ''),
++      enabled: t.enabled !== false,
++      lastRunAt: t.lastRunAt || null,
++      nextRunAt: typeof t.nextRunAt === 'number' ? t.nextRunAt : null,
++      records: Array.isArray(t.records) ? t.records.slice(-MAX_RECORDS) : [],
++      createdAt: t.createdAt || Date.now(),
++    }
++  }
++
++  list() {
++    return this.tasks.map((t) => ({ ...t, records: t.records.slice() }))
++  }
++
++  get(id) {
++    return this.tasks.find((t) => t.id === id) || null
++  }
++
++  create(input) {
++    if (this.tasks.length >= MAX_TASKS) throw new Error('定时任务数量已达上限（' + MAX_TASKS + '）')
++    const v = validateTask(input)
++    const now = Date.now()
++    const task = this._normalize({
++      ...v,
++      id: nextId(),
++      createdAt: now,
++      nextRunAt: computeNextRun(v, now),
++    })
++    this.tasks.push(task)
++    this.save()
++    return { ...task }
++  }
++
++  update(id, patch) {
++    const task = this.get(id)
++    if (!task) throw new Error('任务不存在')
++    const merged = { ...task, ...patch }
++    const v = validateTask(merged)
++    const scheduleChanged = Boolean(
++      patch.kind !== undefined || patch.time !== undefined || patch.minutes !== undefined || patch.weekdays !== undefined,
++    )
++    const updated = this._normalize({ ...task, ...v })
++    if (scheduleChanged || !updated.nextRunAt) {
++      updated.nextRunAt = computeNextRun(updated, Date.now())
++    }
++    Object.assign(task, updated)
++    this.save()
++    return { ...task }
++  }
++
++  toggle(id, enabled) {
++    const task = this.get(id)
++    if (!task) throw new Error('任务不存在')
++    task.enabled = Boolean(enabled)
++    if (task.enabled && !task.nextRunAt) task.nextRunAt = computeNextRun(task, Date.now())
++    this.save()
++    return { ...task }
++  }
++
++  remove(id) {
++    const i = this.tasks.findIndex((t) => t.id === id)
++    if (i < 0) throw new Error('任务不存在')
++    this.tasks.splice(i, 1)
++    this.save()
++  }
++
++  record(id, rec) {
++    const task = this.get(id)
++    if (!task) return
++    const entry = Object.assign({ at: Date.now() }, rec)
++    task.records.unshift(entry)
++    if (task.records.length > MAX_RECORDS) task.records.length = MAX_RECORDS
++    task.lastRunAt = entry.at
++    this.save()
++  }
++
++  setNext(id, nextRunAt) {
++    const task = this.get(id)
++    if (task) {
++      task.nextRunAt = nextRunAt
++      this.save()
++    }
++  }
++}
++
++module.exports = { computeNextRun, validateTask, LocalTaskStore }
+diff --git a/src/App.tsx b/src/App.tsx
+index 6919031..ee0a31e 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -11,6 +11,7 @@ import type { Connection as PlatformConnection } from './PlatformPanel'
+ import { AgentPanel } from './AgentPanel'
+ import type { PlatformAgent, AgentChoice } from './AgentPanel'
+ import { TaskCenterPanel } from './TaskCenterPanel'
++import { LocalTaskScheduler } from './LocalTaskScheduler'
+ import { SidebarSection, MenuItem } from './SidebarSection'
+ import { PopMenu } from './PopMenu'
+ import { fmtRelTime, fmtFullTime, fmtMsgTime, groupByDay } from './time'
+@@ -440,6 +441,14 @@ interface FenghouApi {
+   platformDecideApproval: (approvalId: string, decision: 'APPROVE' | 'REJECT', note?: string) => Promise<unknown>
+   platformToolCatalog: () => Promise<unknown>
+ 
++  /* 本地定时任务（Phase 4 · 诚实本地版） */
++  tasksList: () => Promise<unknown>
++  tasksCreate: (input: Record<string, unknown>) => Promise<unknown>
++  tasksUpdate: (id: string, patch: Record<string, unknown>) => Promise<unknown>
++  tasksToggle: (id: string, enabled: boolean) => Promise<unknown>
++  tasksDelete: (id: string) => Promise<unknown>
++  tasksRunNow: (id: string) => Promise<unknown>
++
+   /* 账户（本地账户，非联网账号） */
+   authStatus: () => Promise<AuthStatus>
+   register: (p: { name: string; password: string; remember?: boolean }) => Promise<AuthResult>
+@@ -2396,8 +2405,9 @@ export default function App() {
+           {workspaceView === 'workspace' && !auth.localOnly && <WorkspaceBoard onManage={() => setPlatformOpen(true)} />}
+           {workspaceView === 'capabilities' && settings && <CapabilityCenterPanel settings={settings} onClose={() => setWorkspaceView('chat')} onSaved={setSettings} />}
+           {workspaceView === 'tasks' && !auth.localOnly && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
++          {workspaceView === 'tasks' && auth.localOnly && <LocalTaskScheduler onClose={() => setWorkspaceView('chat')} />}
+           {workspaceView === 'knowledge' && <KnowledgeCenterView wsRoot={wsRoot} rootName={rootName} relDir={relDir} entries={entries} kb={kb} kbProgress={kbProgress} wr={wr} onPick={() => void pickWorkspace()} onRevoke={() => void revoke()} onOpen={(entry) => void openEntry(entry)} onUp={goUp} onBuild={() => void doBuildIndex()} onCancel={() => void doCancelIndex()} onClear={() => void doClearIndex()} onToggleWrite={(enabled) => void toggleWrite(enabled)} onUndo={() => void doUndoWrite()} />}
+-          {auth.localOnly && ['agents', 'workspace', 'tasks'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
++          {auth.localOnly && ['agents', 'workspace'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
+         </div>}
+ 
+         {workspaceView === 'chat' && (empty ? (
+diff --git a/src/LocalTaskScheduler.tsx b/src/LocalTaskScheduler.tsx
+new file mode 100644
+index 0000000..8a7f8f8
+--- /dev/null
++++ b/src/LocalTaskScheduler.tsx
+@@ -0,0 +1,318 @@
++import { useEffect, useRef, useState } from 'react'
++
++type TaskRecord = { at: number; ok: boolean; summary?: string; error?: string; durationMs?: number }
++type LocalTask = {
++  id: string
++  name: string
++  kind: 'daily' | 'interval'
++  time?: string
++  minutes?: number
++  weekdays?: number[]
++  prompt: string
++  systemPrompt?: string
++  enabled: boolean
++  lastRunAt?: number | null
++  nextRunAt?: number | null
++  records: TaskRecord[]
++  createdAt: number
++}
++
++const WEEK_LABELS = ['日', '一', '二', '三', '四', '五', '六']
++
++function scheduleSummary(t: LocalTask): string {
++  if (t.kind === 'interval') return `每 ${t.minutes || 60} 分钟`
++  const wd = Array.isArray(t.weekdays) && t.weekdays.length
++    ? '每周' + t.weekdays.map((d) => '周' + WEEK_LABELS[d]).join('/') + ' '
++    : '每天 '
++  return wd + (t.time || '09:00')
++}
++
++function nextRunLabel(t: LocalTask): string {
++  if (!t.enabled) return '已暂停'
++  if (!t.nextRunAt) return '待计算'
++  const diff = t.nextRunAt - Date.now()
++  if (diff <= 0) return '即将执行'
++  if (diff < 60_000) return '1 分钟内'
++  if (diff < 3_600_000) return Math.round(diff / 60_000) + ' 分钟后'
++  if (diff < 86_400_000) return Math.round(diff / 3_600_000) + ' 小时后'
++  return Math.round(diff / 86_400_000) + ' 天后'
++}
++
++const blank = (): Partial<LocalTask> => ({
++  name: '',
++  kind: 'daily',
++  time: '09:00',
++  minutes: 60,
++  weekdays: [],
++  prompt: '',
++  systemPrompt: '',
++})
++
++export function LocalTaskScheduler({ onClose }: { onClose: () => void }) {
++  const api = window.fenghou
++  const [tasks, setTasks] = useState<LocalTask[]>([])
++  const [loading, setLoading] = useState(false)
++  const [editingId, setEditingId] = useState<string | null>(null)
++  const [formOpen, setFormOpen] = useState(false)
++  const [form, setForm] = useState<Partial<LocalTask>>(blank())
++  const [expanded, setExpanded] = useState('')
++  const [error, setError] = useState('')
++  const [notice, setNotice] = useState('')
++  const timerRef = useRef<number | null>(null)
++
++  const reload = async () => {
++    if (!api) return
++    try {
++      const list = (await api.tasksList()) as LocalTask[]
++      setTasks(list || [])
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    }
++  }
++
++  useEffect(() => {
++    void reload().catch(() => {})
++    timerRef.current = window.setInterval(() => void reload().catch(() => {}), 5_000)
++    return () => {
++      if (timerRef.current) window.clearInterval(timerRef.current)
++    }
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [])
++
++  const openCreate = () => {
++    setEditingId(null)
++    setForm(blank())
++    setFormOpen(true)
++    setError('')
++    setNotice('')
++  }
++
++  const openEdit = (t: LocalTask) => {
++    setEditingId(t.id)
++    setForm({
++      name: t.name,
++      kind: t.kind,
++      time: t.time || '09:00',
++      minutes: t.minutes || 60,
++      weekdays: t.weekdays ? t.weekdays.slice() : [],
++      prompt: t.prompt,
++      systemPrompt: t.systemPrompt || '',
++    })
++    setFormOpen(true)
++    setError('')
++    setNotice('')
++  }
++
++  const save = async () => {
++    if (!api || loading) return
++    setLoading(true)
++    setError('')
++    setNotice('')
++    try {
++      if (editingId) await api.tasksUpdate(editingId, form)
++      else await api.tasksCreate(form)
++      setFormOpen(false)
++      setNotice(editingId ? '任务已更新。' : '任务已创建。')
++      await reload()
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    } finally {
++      setLoading(false)
++    }
++  }
++
++  const toggle = async (t: LocalTask) => {
++    if (!api) return
++    try {
++      await api.tasksToggle(t.id, !t.enabled)
++      await reload()
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    }
++  }
++
++  const runNow = async (t: LocalTask) => {
++    if (!api || loading) return
++    setLoading(true)
++    setNotice('已提交执行，结果稍后出现在运行记录中。')
++    try {
++      await api.tasksRunNow(t.id)
++      await reload()
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    } finally {
++      setLoading(false)
++    }
++  }
++
++  const remove = async (t: LocalTask) => {
++    if (!api || loading) return
++    if (!window.confirm(`确认删除任务「${t.name}」？`)) return
++    setLoading(true)
++    try {
++      await api.tasksDelete(t.id)
++      setNotice('任务已删除。')
++      await reload()
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    } finally {
++      setLoading(false)
++    }
++  }
++
++  const toggleWeekday = (d: number) => {
++    const cur = Array.isArray(form.weekdays) ? form.weekdays.slice() : []
++    const i = cur.indexOf(d)
++    if (i >= 0) cur.splice(i, 1)
++    else cur.push(d)
++    setForm({ ...form, weekdays: cur })
++  }
++
++  return (
++    <div className="workspace-view local-tasks-view">
++      <div className="panel-head">
++        <div>
++          <h2>定时任务（本地）</h2>
++          <p>在本机按时间或周期自动执行指令；任务配置与记录都存在你这台电脑上。</p>
++        </div>
++        <button className="icon-btn" onClick={onClose}>×</button>
++      </div>
++
++      <div className="local-tasks-body">
++        <div className="local-tasks-notice">
++          <strong>诚实说明：</strong>定时任务只在风候<strong>后台运行</strong>时才会触发；退出或关闭应用后到点的任务不会执行。如需常驻，请保持风候在后台运行（不要彻底退出）。
++        </div>
++
++        <div className="local-tasks-actions">
++          <button className="send-btn sm" disabled={loading} onClick={openCreate}>新建任务</button>
++          <button className="ghost-btn sm" disabled={loading} onClick={() => void reload()}>刷新</button>
++          {notice && <span className="local-tasks-notice-inline ok">{notice}</span>}
++          {error && <span className="local-tasks-notice-inline err">{error}</span>}
++        </div>
++
++        {formOpen && (
++          <div className="local-task-form workspace-card">
++            <h3>{editingId ? '编辑任务' : '新建任务'}</h3>
++            <div className="field">
++              <label className="field-label">任务名称</label>
++              <input
++                type="text"
++                value={form.name || ''}
++                maxLength={60}
++                placeholder="例如：每天早上整理资料摘要"
++                onChange={(e) => setForm({ ...form, name: e.target.value })}
++              />
++            </div>
++
++            <div className="field">
++              <label className="field-label">执行频率</label>
++              <div className="seg">
++                <button className={form.kind === 'daily' ? 'seg-on' : ''} onClick={() => setForm({ ...form, kind: 'daily' })}>每天 / 指定星期</button>
++                <button className={form.kind === 'interval' ? 'seg-on' : ''} onClick={() => setForm({ ...form, kind: 'interval' })}>每隔几分钟</button>
++              </div>
++            </div>
++
++            {form.kind === 'daily' ? (
++              <>
++                <div className="field">
++                  <label className="field-label">执行时间</label>
++                  <input type="time" value={form.time || '09:00'} onChange={(e) => setForm({ ...form, time: e.target.value })} />
++                </div>
++                <div className="field">
++                  <label className="field-label">限定星期（不选 = 每天）</label>
++                  <div className="weekday-row">
++                    {WEEK_LABELS.map((l, d) => (
++                      <label key={d} className={'weekday-chip' + (Array.isArray(form.weekdays) && form.weekdays.includes(d) ? ' on' : '')}>
++                        <input type="checkbox" checked={Array.isArray(form.weekdays) && form.weekdays.includes(d)} onChange={() => toggleWeekday(d)} />
++                        {l}
++                      </label>
++                    ))}
++                  </div>
++                </div>
++              </>
++            ) : (
++              <div className="field">
++                <label className="field-label">间隔（分钟，1–43200）</label>
++                <input
++                  type="number"
++                  min={1}
++                  max={43200}
++                  value={form.minutes || 60}
++                  onChange={(e) => setForm({ ...form, minutes: Math.max(1, Math.min(43200, Number(e.target.value) || 1)) })}
++                />
++              </div>
++            )}
++
++            <div className="field">
++              <label className="field-label">任务指令</label>
++              <textarea
++                value={form.prompt || ''}
++                maxLength={8000}
++                rows={4}
++                placeholder="交给模型执行的指令，例如：读取资料目录，总结今天新增的文件要点。"
++                onChange={(e) => setForm({ ...form, prompt: e.target.value })}
++              />
++            </div>
++
++            <div className="field">
++              <label className="field-label">系统提示词（可选）</label>
++              <textarea
++                value={form.systemPrompt || ''}
++                maxLength={4000}
++                rows={2}
++                placeholder="可选：为这个任务设定角色或约束，例如「你是一名严谨的编辑」。留空则使用全局设定。"
++                onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
++              />
++            </div>
++
++            <div className="local-task-form-actions">
++              <button className="send-btn sm" disabled={loading} onClick={() => void save()}>{loading ? '保存中…' : '保存'}</button>
++              <button className="ghost-btn sm" disabled={loading} onClick={() => setFormOpen(false)}>取消</button>
++            </div>
++          </div>
++        )}
++
++        <div className="local-task-list workspace-card">
++          <div className="workspace-card-title"><h3>任务列表 <small>（{tasks.length}）</small></h3></div>
++          {tasks.length === 0 ? (
++            <div className="task-empty">还没有定时任务。点「新建任务」让风候在后台帮你按时做事。</div>
++          ) : (
++            tasks.map((t) => (
++              <div className="task-card" key={t.id}>
++                <div className="task-card-head">
++                  <strong>{t.name}</strong>
++                  <label className="tool-toggle"><input type="checkbox" checked={t.enabled} disabled={loading} onChange={() => void toggle(t)} /><span>{t.enabled ? '运行中' : '已暂停'}</span></label>
++                </div>
++                <div className="task-meta">
++                  <span className="task-schedule">{scheduleSummary(t)} · 下次 {nextRunLabel(t)}</span>
++                </div>
++                <div className="task-row-actions">
++                  <button className="link-btn" disabled={loading} onClick={() => void runNow(t)}>立即执行</button>
++                  <button className="link-btn" disabled={loading} onClick={() => openEdit(t)}>编辑</button>
++                  <button className="link-btn" disabled={loading} onClick={() => void toggle(t)}>{t.enabled ? '暂停' : '启用'}</button>
++                  <button className="link-btn danger" disabled={loading} onClick={() => void remove(t)}>删除</button>
++                  <button className="link-btn" onClick={() => setExpanded(expanded === t.id ? '' : t.id)}>{expanded === t.id ? '收起记录' : '运行记录'}</button>
++                </div>
++                {expanded === t.id && (
++                  <div className="task-records">
++                    {t.records.length === 0 ? (
++                      <div className="task-empty">暂无运行记录</div>
++                    ) : (
++                      t.records.slice(0, 10).map((r, i) => (
++                        <div className={'task-record ' + (r.ok ? 'ok' : 'err')} key={i}>
++                          <span className="rec-time">{new Date(r.at).toLocaleString()}</span>
++                          <span className="rec-state">{r.ok ? '成功' : '失败'}{r.durationMs != null ? ' · ' + r.durationMs + 'ms' : ''}</span>
++                          <span className="rec-text">{r.ok ? (r.summary || '（无输出）') : (r.error || '执行失败')}</span>
++                        </div>
++                      ))
++                    )}
++                  </div>
++                )}
++              </div>
++            ))
++          )}
++        </div>
++      </div>
++    </div>
++  )
++}
+diff --git a/src/styles.css b/src/styles.css
+index 99d805a..23c826c 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -2534,3 +2534,53 @@ button.runtime-card { cursor: pointer; }
+ .agent-tool-picker > label span { display: grid; gap: 2px; }
+ .agent-tool-picker small { color: var(--text-muted); }
+ .agent-manage { margin: 6px 10px; width: calc(100% - 20px); }
++
++/* ============================================================
++ * 本地定时任务（Phase 4 · 诚实本地版）
++ * ============================================================ */
++.local-tasks-view .panel-head { padding: 22px 28px 16px; background: var(--panel); }
++.local-tasks-body { padding: 18px 28px 40px; display: grid; gap: 16px; max-width: 920px; }
++.local-tasks-notice {
++  border: 1px solid var(--warn-border); background: var(--warn-soft);
++  color: var(--text); border-radius: var(--radius); padding: 12px 14px; font-size: var(--fs-sm); line-height: 1.6;
++}
++.local-tasks-notice strong { color: var(--warn); }
++.local-tasks-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
++.local-tasks-notice-inline { font-size: var(--fs-sm); }
++.local-tasks-notice-inline.ok { color: var(--ok); }
++.local-tasks-notice-inline.err { color: var(--danger); }
++
++.local-task-form { padding: 18px; display: grid; gap: 14px; }
++.local-task-form h3 { margin: 0 0 2px; }
++.local-task-form-actions { display: flex; gap: 10px; }
++
++.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; width: max-content; }
++.seg button { border: 0; background: var(--panel); color: var(--text-2); padding: 7px 14px; font-size: var(--fs-sm); cursor: pointer; }
++.seg button + button { border-left: 1px solid var(--border); }
++.seg .seg-on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
++
++.weekday-row { display: flex; gap: 6px; flex-wrap: wrap; }
++.weekday-chip {
++  display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border-strong);
++  border-radius: var(--radius-sm); padding: 5px 9px; font-size: var(--fs-sm); cursor: pointer; color: var(--text-2);
++}
++.weekday-chip.on { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
++.weekday-chip input { margin: 0; accent-color: var(--accent); }
++
++.local-task-list { padding: 14px 16px; display: grid; gap: 0; }
++.local-task-list .workspace-card-title { margin-bottom: 8px; }
++.local-task-list .workspace-card-title small { color: var(--text-3); font-weight: 400; }
++.task-empty { color: var(--text-3); font-size: var(--fs-sm); padding: 10px 2px; }
++.task-schedule { color: var(--text-2); font-size: var(--fs-sm); }
++.task-row-actions { display: flex; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
++.link-btn { border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 0; font-size: var(--fs-sm); }
++.link-btn:hover:not(:disabled) { text-decoration: underline; }
++.link-btn:disabled { opacity: 0.45; cursor: not-allowed; }
++.link-btn.danger { color: var(--danger); }
++.task-records { margin-top: 8px; display: grid; gap: 6px; border-top: 1px dashed var(--border); padding-top: 8px; }
++.task-record { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: baseline; font-size: var(--fs-xs); }
++.task-record .rec-time { color: var(--text-3); white-space: nowrap; }
++.task-record .rec-state { color: var(--text-2); white-space: nowrap; }
++.task-record.ok .rec-state { color: var(--ok); }
++.task-record.err .rec-state { color: var(--danger); }
++.task-record .rec-text { color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
+diff --git a/test/task-scheduler.test.cjs b/test/task-scheduler.test.cjs
+new file mode 100644
+index 0000000..44af080
+--- /dev/null
++++ b/test/task-scheduler.test.cjs
+@@ -0,0 +1,94 @@
++'use strict'
++
++const test = require('node:test')
++const assert = require('node:assert/strict')
++const fs = require('fs')
++const os = require('os')
++const path = require('path')
++const { computeNextRun, validateTask, LocalTaskStore } = require('../app/task-scheduler.cjs')
++
++const DAY = 24 * 60 * 60 * 1000
++
++test('computeNextRun: 每天定时，今天未过则取今天', () => {
++  // 用本地时区构造一个「今天 09:00」且参考时间早于它的时刻
++  const base = new Date()
++  base.setHours(0, 0, 0, 0)
++  const from = base.getTime() + 8 * 60 * 60 * 1000 // 今天 08:00
++  const next = computeNextRun({ kind: 'daily', time: '09:00' }, from)
++  assert.equal(next, base.getTime() + 9 * 60 * 60 * 1000) // 今天 09:00
++})
++
++test('computeNextRun: 每天定时，今天已过则取明天', () => {
++  const base = new Date()
++  base.setHours(0, 0, 0, 0)
++  const from = base.getTime() + 10 * 60 * 60 * 1000 // 今天 10:00
++  const next = computeNextRun({ kind: 'daily', time: '09:00' }, from)
++  assert.equal(next, base.getTime() + DAY + 9 * 60 * 60 * 1000) // 明天 09:00
++})
++
++test('computeNextRun: 指定星期几，跳过不命中的天', () => {
++  // 找一个最近的「下周一」作为预期
++  const base = new Date()
++  base.setHours(0, 0, 0, 0)
++  const from = base.getTime() + 12 * 60 * 60 * 1000
++  const next = computeNextRun({ kind: 'daily', time: '08:30', weekdays: [1] }, from) // 周一
++  const d = new Date(next)
++  assert.equal(d.getDay(), 1)
++  assert.equal(d.getHours(), 8)
++  assert.equal(d.getMinutes(), 30)
++  assert.ok(next >= from)
++})
++
++test('computeNextRun: 间隔任务按分钟累加', () => {
++  const from = Date.now()
++  const next = computeNextRun({ kind: 'interval', minutes: 30 }, from)
++  assert.equal(next - from, 30 * 60 * 1000)
++})
++
++test('validateTask: 拒绝空名称与空指令', () => {
++  assert.throws(() => validateTask({ name: '', prompt: '做点事' }), /名称/)
++  assert.throws(() => validateTask({ name: '任务', time: '09:00', prompt: '  ' }), /指令/)
++})
++
++test('validateTask: 拒绝非法时间', () => {
++  assert.throws(() => validateTask({ name: 't', kind: 'daily', time: '25:00', prompt: 'x' }), /时间/)
++  assert.throws(() => validateTask({ name: 't', kind: 'daily', time: '9:5', prompt: 'x' }), /HH:MM/)
++})
++
++test('validateTask: 拒绝非法间隔', () => {
++  assert.throws(() => validateTask({ name: 't', kind: 'interval', minutes: 0, prompt: 'x' }), /间隔/)
++})
++
++test('LocalTaskStore: 增改删与下次运行时间', () => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-tasks-'))
++  const store = new LocalTaskStore({ getPath: () => path.join(dir, 'tasks.json'), log: () => {} })
++  store.load()
++
++  const created = store.create({ name: '晨报', kind: 'daily', time: '08:00', prompt: '写晨报' })
++  assert.ok(created.id && created.nextRunAt > Date.now())
++
++  const listed = store.list()
++  assert.equal(listed.length, 1)
++
++  const updated = store.update(created.id, { name: '晚报到', time: '20:00' })
++  assert.equal(updated.name, '晚报到')
++  assert.equal(updated.time, '20:00')
++
++  // 持久化后重新加载仍可读
++  const store2 = new LocalTaskStore({ getPath: () => path.join(dir, 'tasks.json'), log: () => {} })
++  store2.load()
++  assert.equal(store2.get(created.id).name, '晚报到')
++
++  store2.remove(created.id)
++  assert.equal(store2.list().length, 0)
++})
++
++test('LocalTaskStore: 记录写入轮转上限', () => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenghou-tasks-'))
++  const store = new LocalTaskStore({ getPath: () => path.join(dir, 'tasks.json'), log: () => {} })
++  store.load()
++  const t = store.create({ name: 't', kind: 'interval', minutes: 60, prompt: 'x' })
++  for (let i = 0; i < 40; i++) store.record(t.id, { ok: true, summary: 'r' + i, durationMs: 1 })
++  assert.ok(store.get(t.id).records.length <= 30)
++  assert.equal(store.get(t.id).lastRunAt != null, true)
++})
+-- 
+2.55.0.windows.3
+

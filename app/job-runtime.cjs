@@ -208,6 +208,15 @@ function createJobRunner(deps) {
         // 跑完了：断点没有保留价值，直接删掉（JobCheckpointStore.sweep 也会清 DONE）
         checkpoints.patch(job.jobId, { status: DONE, waitingFor: [], updatedAt: Date.now() })
         checkpoints.remove(job.jobId)
+        if (deliver) {
+          deliver({
+            source: job.title || '后台作业',
+            title: job.title || '后台作业',
+            text: text || '（作业没有产出内容）',
+            ok: true,
+          })
+        }
+        if (notify) notify({ title: '作业已完成', body: `${job.title}：已投递到收件箱`, level: 'success' })
         return { done: true, jobId: job.jobId, text, messages }
       } catch (error) {
         if (!error || error.code !== 'TOOL_SUSPENDED') throw error

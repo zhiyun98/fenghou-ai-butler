@@ -2570,6 +2570,31 @@ button.runtime-card { cursor: pointer; }
 .inbox-disclaimer > svg { flex: none; margin-top: 2px; color: var(--warn); }
 .inbox-disclaimer strong { color: var(--warn); }
 
+/* 待批动作块：这是唯一「点了会真的干活」的区域，用更醒目的边框跟产物区区分开 */
+.appr-block {
+  border: 1px solid var(--warn-border); border-radius: var(--radius);
+  background: var(--warn-soft); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.appr-head { display: flex; align-items: center; gap: 8px; }
+.appr-head > svg { flex: none; color: var(--warn); }
+.appr-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.appr-hint { margin: 0; font-size: var(--fs-xs); line-height: 1.6; color: var(--text-2); }
+.appr-hint strong { color: var(--warn); }
+.appr-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  background: var(--bg-1); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 8px 10px; cursor: pointer;
+}
+.appr-item:hover { border-color: var(--border-strong); }
+.appr-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.appr-tool { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.appr-args {
+  font-size: var(--fs-xs); color: var(--text-2); word-break: break-all;
+  font-family: var(--font-mono, monospace);
+}
+.appr-meta { font-size: var(--fs-xs); color: var(--text-3); }
+
 .inbox-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .inbox-tab {
   display: inline-flex; align-items: center; gap: 6px;

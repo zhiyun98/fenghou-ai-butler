@@ -110,6 +110,9 @@ function validateTask(input) {
 
   out.systemPrompt = String(src.systemPrompt || '').slice(0, MAX_SYSPROMPT)
   out.enabled = src.enabled !== false
+  // 后台作业默认不带工具。开了之后模型想调工具会**挂起等待批准**（见 job-runtime.cjs），
+  // 不是拿到工具就随便用 —— 所以这里是一次「敢不敢让它动手」的显式选择。
+  out.allowTools = src.allowTools === true
   return out
 }
 
@@ -163,6 +166,7 @@ class LocalTaskStore {
       weekdays,
       prompt: String(t.prompt || ''),
       systemPrompt: String(t.systemPrompt || ''),
+      allowTools: t.allowTools === true,
       enabled: t.enabled !== false,
       lastRunAt: t.lastRunAt || null,
       nextRunAt: typeof t.nextRunAt === 'number' ? t.nextRunAt : null,

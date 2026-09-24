@@ -1,0 +1,12 @@
+﻿=== STATUS ===
+?? _cm2.txt
+?? _commit.txt
+?? _r2.txt
+?? _s.txt
+?? pending-push/
+=== HEAD-SHORT ===
+d21d192
+=== COMMITTED job-runtime has fingerprint check? ===
+      approvals.list(APPROVED).find((item) => item.tool === name && item.fingerprint === fingerprint)
+      const approved = approvals.list(APPROVED).find((item) => item.tool === name && item.fingerprint === fingerprint)
+          .find((item) => item && item.tool === name && item.fingerprint === fingerprint && item.status === APPROVED) ||

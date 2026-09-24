@@ -145,6 +145,14 @@ const api = {
   inboxDecide: (ids, decision) => ipcRenderer.invoke('inbox:decide', ids, decision),
   inboxRemove: (ids) => ipcRenderer.invoke('inbox:remove', ids),
 
+  /* ---------------- 待批动作（延期审批） ----------------
+     后台作业跑到工具调用处会停下，把「想做什么」摆在这里等批准。
+     ⚠️ 批准 ≠ 当场执行：真正的动作由主进程在下一步发起，
+        执行前还要再校验一次参数指纹（见 deferred-approval.cjs 的 consume）。 */
+  approvalsList: () => ipcRenderer.invoke('approvals:list'),
+  approvalsCount: () => ipcRenderer.invoke('approvals:count'),
+  approvalsDecide: (ids, decision) => ipcRenderer.invoke('approvals:decide', ids, decision),
+
   /* ---------------- 对话（流式） ---------------- */
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
   abortChat: (requestId) => ipcRenderer.send('chat:abort', requestId),

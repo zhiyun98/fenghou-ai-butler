@@ -41,6 +41,9 @@ const { ControlledWriter } = require('./writer.cjs')
 const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
 const { createTray } = require('./tray.cjs')
 const { InboxStore } = require('./inbox.cjs')
+const { DeferredApprovalStore } = require('./deferred-approval.cjs')
+const { JobCheckpointStore } = require('./job-checkpoint.cjs')
+const { createJobRunner } = require('./job-runtime.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
 const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
 const { ConversationStore } = require('./conversations.cjs')
@@ -488,6 +491,21 @@ async function activateUser(user) {
   } catch (e) {
     console.warn('[收件箱] 加载失败：', e && e.message)
   }
+  // 切换账户即换一套「待批动作」与「作业断点」—— 上一位用户挂起的作业
+  // 对新用户来说既看不见也不该被恢复。
+  localDeferredApprovals.clear()
+  try {
+    localDeferredApprovals.load()
+  } catch (e) {
+    console.warn('[延期审批] 加载失败：', e && e.message)
+  }
+  localJobCheckpoints.clear()
+  try {
+    localJobCheckpoints.load()
+    localJobCheckpoints.sweep()
+  } catch (e) {
+    console.warn('[作业断点] 加载失败：', e && e.message)
+  }
 
   workspaceRoot = null
   kbIndex = null
@@ -673,6 +691,24 @@ const runningTaskIds = new Set()
 const inboxStore = new InboxStore({
   getPath: () => path.join(requireUserDir(), 'inbox.json'),
   log: (m) => console.log('[收件箱]', m),
+})
+
+/**
+ * 延期审批队列与作业断点（一起服务于「异步作业也要过审批门」）。
+ * 隔离规则同上：路径依赖 requireUserDir()，按当前登录用户落盘。
+ *
+ * 背景：对话内的审批门是「阻塞 + 5 分钟 TTL + 纯内存」，它假设老板正坐在屏幕前。
+ * 后台作业恰好相反 —— 发出去时人不在，等他回来那 5 分钟的批准早就过期了。
+ * 所以这里用一层能跨天等待的持久化审批，配合断点让作业从原地接着跑。
+ * ⚠️ 它不是绕开审批门，而是把同一个审批（指纹绑定 + 一次性 + 会过期）搬到异步场景。
+ */
+const localDeferredApprovals = new DeferredApprovalStore({
+  getPath: () => path.join(requireUserDir(), 'deferred-approvals.json'),
+  log: (m) => console.log('[延期审批]', m),
+})
+const localJobCheckpoints = new JobCheckpointStore({
+  getPath: () => path.join(requireUserDir(), 'jobs.json'),
+  log: (m) => console.log('[作业断点]', m),
 })
 
 /**
@@ -1316,6 +1352,57 @@ async function executeChatTool(event, { name, args, requestId }) {
   localApprovals.consume(approval.id, { tool: name, fingerprint })
   return registry.execute(name, args, { grants, approval: { fingerprint, consumed: true } })
 }
+
+/**
+ * 后台作业的工具体验版：只判断「要不要审批」，**不执行**。
+ * 执行与否由 job-runtime 决定 —— 它只有在 deferred-approval 的 consume() 成功之后
+ * 才会调用 executeTool。这里刻意保持「只探不跑」，是为了让「放行的唯一入口」只有一处。
+ */
+function probeBackgroundTool(name, args) {
+  const registry = getTaskToolRegistry()
+  const grants = chatToolGrants()
+  const tool = registry.get(name)
+  if (!tool) throw new Error('没有这个工具：' + name)
+  if (!grants.includes(tool.name)) throw new Error('该工具未在本机设置中授权：' + tool.name)
+  const checked = validateArgs(tool.inputSchema, args)
+  if (!checked.ok) {
+    const error = new Error('工具入参不合法：' + checked.errors.join('；'))
+    error.code = 'TOOL_ARGS_INVALID'
+    throw error
+  }
+  return {
+    needsApproval: Boolean(tool.requiresApproval),
+    fingerprint: actionFingerprint(name, args),
+    risk: tool.risk,
+    reason: `${tool.label || tool.name}：${tool.description || ''}`.slice(0, 200),
+  }
+}
+
+/** 后台作业真正落地工具的地方。执行顺序与对话内一致：授权 → 入参 → 审批 → 执行。 */
+async function executeBackgroundTool(name, args) {
+  const registry = getTaskToolRegistry()
+  const grants = chatToolGrants()
+  const tool = registry.get(name)
+  if (!grants.includes(tool.name)) throw new Error('该工具未在本机设置中授权：' + tool.name)
+  const checked = validateArgs(tool.inputSchema, args)
+  if (!checked.ok) throw new Error('工具入参不合法：' + checked.errors.join('；'))
+  const fingerprint = actionFingerprint(name, args)
+  return registry.execute(name, args, { grants, approval: { fingerprint, consumed: true } })
+}
+
+/**
+ * 后台作业运行时：把「跑 → 遇工具要审批 → 挂起存断点 → 老板批准后从断点续跑」串起来。
+ * 详见 app/job-runtime.cjs。此处只做装配，不放任何判断逻辑。
+ */
+const jobRunner = createJobRunner({
+  runCompletion: (p) => runCompletion(p),
+  probeTool: probeBackgroundTool,
+  executeTool: executeBackgroundTool,
+  approvals: localDeferredApprovals,
+  checkpoints: localJobCheckpoints,
+  deliver: (item) => inboxStore.add(item),
+  notify,
+})
 
 /** 把工具返回压成一句可展示的说明。工具输出可能很大，界面只需要知道「发生了什么」。 */
 function summarizeToolResult(result) {
@@ -3791,6 +3878,15 @@ ipcMain.handle('fs:open', async (_e, relPath) => {
  * 执行一次任务：组装提示词、调用模型、记录结果。
  * 不含工具调用；失败也记入记录，便于用户回看。
  */
+/**
+ * 执行一次任务：组装提示词、调用模型、记录结果。
+ *
+ * 两种形态：
+ *   - 不开工具（默认）：只让模型产出一段文字。快，也足够日报 / 摘要这类场景。
+ *   - 开了工具：走 jobRunner。模型想调工具时作业会**挂起**并存断点，
+ *     等老板在收件箱批准后才从断点接着跑 —— 这是「异步也要过审批门」的实现，
+ *     不是给后台作业发一张万能通行证。
+ */
 async function runLocalTask(taskId) {
   const task = localTaskStore.get(taskId)
   if (!task || !task.enabled) return
@@ -3800,36 +3896,97 @@ async function runLocalTask(taskId) {
   const sys = (task.systemPrompt || '').trim()
   if (sys) messages.push({ role: 'system', content: sys })
   messages.push({ role: 'user', content: task.prompt })
+  const model = typeof settings.model === 'string' && settings.model.trim() ? settings.model.trim().slice(0, 200) : undefined
 
-  let full = ''
+  // ── 形态一：不开工具 ────────────────────────────────────────────
+  if (!task.allowTools) {
+    let full = ''
+    try {
+      await runCompletion({
+        messages,
+        model,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        tools: [],
+        onDelta: (text) => { full += text },
+      })
+      localTaskStore.record(taskId, { ok: true, summary: full.slice(0, 800), durationMs: Date.now() - startedAt })
+      localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
+      // 完整产物投进收件箱：运行记录只留 800 字摘要，收件箱留全文，供老板批量处置
+      inboxStore.add({ source: task.name, sourceId: taskId, title: task.name, text: full, ok: true })
+      notify({ title: '定时任务完成', body: task.name + '：已投递到收件箱', level: 'success' })
+    } catch (error) {
+      const message = String((error && error.message) || error)
+      localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
+      localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
+      // 失败也投递：老板不该去翻运行记录才能发现出事了
+      inboxStore.add({ source: task.name, sourceId: taskId, title: task.name + '（失败）', text: message, ok: false })
+      notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
+    }
+    return
+  }
+
+  // ── 形态二：带工具（会挂起等待批准） ─────────────────────────────
   try {
-    await runCompletion({
+    const out = await jobRunner.start({
+      taskId,
+      title: task.name,
       messages,
-      model: typeof settings.model === 'string' && settings.model.trim() ? settings.model.trim().slice(0, 200) : undefined,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      tools: [],
-      onDelta: (text) => {
-        full += text
-      },
+      tools: chatToolDefinitions(),
     })
-    localTaskStore.record(taskId, { ok: true, summary: full.slice(0, 800), durationMs: Date.now() - startedAt })
     localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
-    // 完整产物投进收件箱：运行记录只留 800 字摘要，收件箱留全文，供老板批量处置
-    inboxStore.add({ source: task.name, sourceId: taskId, title: task.name, text: full, ok: true })
-    notify({ title: '定时任务完成', body: task.name + '：已投递到收件箱', level: 'success' })
+    if (out.suspended) {
+      localTaskStore.record(taskId, { ok: true, summary: '已停下等待批准（' + (out.waitingFor.length || 0) + ' 个动作）', durationMs: Date.now() - startedAt })
+    } else {
+      localTaskStore.record(taskId, { ok: true, summary: (out.text || '').slice(0, 800), durationMs: Date.now() - startedAt })
+    }
   } catch (error) {
     const message = String((error && error.message) || error)
     localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
     localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
-    // 失败也投递：老板不该去翻运行记录才能发现出事了
     inboxStore.add({ source: task.name, sourceId: taskId, title: task.name + '（失败）', text: message, ok: false })
     notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
   }
 }
 
-/** 30 秒粒度检查到期任务；只有登录态下才扫描 */
+/**
+ * 有作业拿到批准后自动续跑。
+ * 挂在 30 秒的调度心跳里就够了 —— 走的就是异步流程，不需要秒级响应。
+ * 没批准的作业不会被碰：它们继续挂在收件箱里等老板。
+ */
+async function resumeApprovedJobs() {
+  if (!currentUser) return
+  for (const checkpoint of localJobCheckpoints.suspended()) {
+    if (runningTaskIds.has(checkpoint.jobId)) continue
+    const hasApproved = checkpoint.waitingFor.some((id) => {
+      const item = localDeferredApprovals.get(id)
+      return item && item.status === 'APPROVED'
+    })
+    if (!hasApproved) continue
+    runningTaskIds.add(checkpoint.jobId)
+    void resumeJob(checkpoint.jobId)
+      .catch((e) => console.warn('[作业] 恢复失败：', e && e.message))
+      .finally(() => runningTaskIds.delete(checkpoint.jobId))
+  }
+}
+
+async function resumeJob(jobId) {
+  try {
+    await jobRunner.resume(jobId)
+  } catch (error) {
+    const message = String((error && error.message) || error)
+    inboxStore.add({ source: '后台作业', sourceId: jobId, title: '作业恢复失败', text: message, ok: false })
+    notify({ title: '作业恢复失败', body: message, level: 'error' })
+  }
+}
+
+/** 30 秒粒度检查到期任务；顺带让「已拿到批准」的作业续跑。只有登录态下才扫描 */
 async function tickTasks() {
   if (!currentUser) return
+  try {
+    await resumeApprovedJobs()
+  } catch (e) {
+    console.warn('[作业] 扫描待续跑作业失败：', e && e.message)
+  }
   const now = Date.now()
   for (const task of localTaskStore.list()) {
     if (!task.enabled || !task.nextRunAt) continue
@@ -3868,6 +4025,34 @@ ipcMain.handle('tasks:delete', (_e, id) => {
   requireUser()
   localTaskStore.remove(String(id || ''))
   return { ok: true }
+})
+
+/**
+ * 待批动作（延期审批）。
+ *
+ * 这是收件箱里最要紧的一类：批准它会让挂起的作业真正执行某个动作，
+ * 所以接口刻意做得窄 —— 只能「列出」和「批准 / 驳回」，没有任何直接执行的口子。
+ * 真正的执行由 heartbeat 里的 resumeApprovedJobs 发起，且执行前还要再过一次
+ * deferred-approval 的 consume（指纹与有效期二次校验）。
+ */
+ipcMain.handle('approvals:list', () => {
+  requireUser()
+  return localDeferredApprovals.pending()
+})
+
+ipcMain.handle('approvals:count', () => {
+  return currentUser ? localDeferredApprovals.pendingCount() : 0
+})
+
+ipcMain.handle('approvals:decide', (_e, ids, decision) => {
+  requireUser()
+  const wanted = decision === 'reject' || decision === 'REJECT' ? 'REJECT' : 'APPROVE'
+  const note = wanted === 'APPROVE' ? '收件箱批准' : '收件箱驳回'
+  const changed = localDeferredApprovals.decide(ids, wanted, note)
+  // 批准不会当场触发执行 —— 真正的动作由下一步 resume 发起，且会再校验一次指纹。
+  // 这里不 await：界面点了就该立刻有反馈，跑多久是作业自己的事。
+  if (changed && wanted === 'APPROVE') void resumeApprovedJobs().catch(() => {})
+  return { ok: true, changed }
 })
 
 ipcMain.handle('tasks:runNow', (_e, id) => {
@@ -3964,6 +4149,10 @@ ipcMain.handle('auth:logout', async () => {
   writer.reset()
   localTaskStore.clear()
   inboxStore.clear()
+  // 登出即作废：挂起的作业与待批动作都属于上一个账户，
+  // 留着会在下次登录另一个账户时被误批准（执行的是别人的动作）。
+  localDeferredApprovals.clear()
+  localJobCheckpoints.clear()
   if (remotePipeline) remotePipeline.reset()
   remotePipeline = null
   fallbackToken = null

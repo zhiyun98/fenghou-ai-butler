@@ -458,6 +458,10 @@ interface FenghouApi {
   inboxCount: () => Promise<unknown>
   inboxDecide: (ids: string[], decision: 'accepted' | 'rejected') => Promise<unknown>
   inboxRemove: (ids: string[]) => Promise<unknown>
+  /** 待批动作（延期审批）：后台作业跑到工具调用处停下来等你点头 */
+  approvalsList: () => Promise<unknown>
+  approvalsCount: () => Promise<unknown>
+  approvalsDecide: (ids: string[], decision: 'approve' | 'reject') => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -917,8 +921,12 @@ export default function App() {
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
   const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox'>('chat')
 
-  /** 收件箱待处置数（侧边栏角标）。后台任务投递后不必等用户点开才知道 */
+  /**
+   * 收件箱待处置数 + 待批动作数（侧边栏角标）。
+   * 后台任务投递后不必等用户点开才知道；待批动作更要紧 —— 作业正卡在那儿等他点头。
+   */
   const [inboxPending, setInboxPending] = useState(0)
+  const [approvalsPending, setApprovalsPending] = useState(0)
   const refreshInboxPending = async () => {
     const api = window.fenghou
     if (!api?.inboxCount) return
@@ -937,6 +945,13 @@ export default function App() {
       try {
         const n = (await api.inboxCount()) as number
         if (alive && typeof n === 'number') setInboxPending(n)
+      } catch {
+        /* 同上 */
+      }
+      if (!api?.approvalsCount) return
+      try {
+        const m = (await api.approvalsCount()) as number
+        if (alive && typeof m === 'number') setApprovalsPending(m)
       } catch {
         /* 同上 */
       }
@@ -1937,7 +1952,7 @@ export default function App() {
           <MenuItem
             active={workspaceView === 'inbox'}
             icon={<IconInbox size={16} />}
-            label={inboxPending > 0 ? `收件箱 ${inboxPending}` : '收件箱'}
+            label={inboxPending + approvalsPending > 0 ? `收件箱 ${inboxPending + approvalsPending}` : '收件箱'}
             onClick={() => setWorkspaceView('inbox')}
           />
           <MenuItem

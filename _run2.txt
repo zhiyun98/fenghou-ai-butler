@@ -1,0 +1,1051 @@
+﻿
+> fenghou@0.3.0-alpha test:desktop
+> node --test test/*.test.cjs
+
+TAP version 13
+# Subtest: 娉ㄥ唽琛細娉ㄥ唽鍚庡彲瑙ｆ瀽銆佸彲鍒椾妇
+ok 1 - 娉ㄥ唽琛細娉ㄥ唽鍚庡彲瑙ｆ瀽銆佸彲鍒椾妇
+  ---
+  duration_ms: 8.4497
+  type: 'test'
+  ...
+# Subtest: 娉ㄥ唽琛細capabilities 鍙鏄惧紡 true锛岀己鐪佸嵆涓嶆敮鎸?ok 2 - 娉ㄥ唽琛細capabilities 鍙鏄惧紡 true锛岀己鐪佸嵆涓嶆敮鎸?  ---
+  duration_ms: 1.9541
+  type: 'test'
+  ...
+# Subtest: 娉ㄥ唽琛細缂?id 鎴栫己 runCompletion 鐨勫疄鐜板湪娉ㄥ唽鏃跺氨鎷掔粷
+ok 3 - 娉ㄥ唽琛細缂?id 鎴栫己 runCompletion 鐨勫疄鐜板湪娉ㄥ唽鏃跺氨鎷掔粷
+  ---
+  duration_ms: 1.4611
+  type: 'test'
+  ...
+# Subtest: 娉ㄥ唽琛細鍚?id 閲嶅娉ㄥ唽鎸夊悗鑰呰鐩栵紝涓嶇暀涓嬩袱涓悓鍚嶅疄鐜?ok 4 - 娉ㄥ唽琛細鍚?id 閲嶅娉ㄥ唽鎸夊悗鑰呰鐩栵紝涓嶇暀涓嬩袱涓悓鍚嶅疄鐜?  ---
+  duration_ms: 0.9319
+  type: 'test'
+  ...
+# Subtest: 娉ㄥ唽琛細鏈煡 id 鍥為€€鍒板唴缃疄鐜板苟鐣欎笅 warn锛岃€屼笉鏄搴旂敤璧蜂笉鏉?ok 5 - 娉ㄥ唽琛細鏈煡 id 鍥為€€鍒板唴缃疄鐜板苟鐣欎笅 warn锛岃€屼笉鏄搴旂敤璧蜂笉鏉?  ---
+  duration_ms: 0.9337
+  type: 'test'
+  ...
+# Subtest: 娉ㄥ唽琛細杩炲唴缃疄鐜伴兘娌℃湁鏃舵樉寮忓け璐ワ紝涓嶈闈欓粯瑁呬綔姝ｅ父
+ok 6 - 娉ㄥ唽琛細杩炲唴缃疄鐜伴兘娌℃湁鏃舵樉寮忓け璐ワ紝涓嶈闈欓粯瑁呬綔姝ｅ父
+  ---
+  duration_ms: 1.27
+  type: 'test'
+  ...
+# Subtest: 娉ㄥ唽琛細DEFAULT_RUNTIME_ID 灏辨槸鍐呯疆瀹炵幇鐨?id 鈥斺€?涓ゅ涓€鏃︿笉涓€鑷达紝鍥為€€浼氬け鏁?ok 7 - 娉ㄥ唽琛細DEFAULT_RUNTIME_ID 灏辨槸鍐呯疆瀹炵幇鐨?id 鈥斺€?涓ゅ涓€鏃︿笉涓€鑷达紝鍥為€€浼氬け鏁?  ---
+  duration_ms: 9.1093
+  type: 'test'
+  ...
+# Subtest: 鍐呯疆瀹炵幇锛氬０鏄庤嚜宸辨槸鍐呯疆绫诲瀷锛屽苟濡傚疄鏍囨敞鑳藉姏
+ok 8 - 鍐呯疆瀹炵幇锛氬０鏄庤嚜宸辨槸鍐呯疆绫诲瀷锛屽苟濡傚疄鏍囨敞鑳藉姏
+  ---
+  duration_ms: 1.0199
+  type: 'test'
+  ...
+# Subtest: 鍗曡疆瀵硅瘽锛氭嫾鎺ユ祦寮忓閲忋€佽繑鍥炲畬鏁存枃鏈€佽姹備綋瀛楁姝ｇ‘
+ok 9 - 鍗曡疆瀵硅瘽锛氭嫾鎺ユ祦寮忓閲忋€佽繑鍥炲畬鏁存枃鏈€佽姹備綋瀛楁姝ｇ‘
+  ---
+  duration_ms: 2.3293
+  type: 'test'
+  ...
+# Subtest: 鍗曟璇锋眰鍙鐩栨ā鍨嬶紝涓斾笉浼氭敼鍐欏叏灞€妯″瀷璁剧疆
+ok 10 - 鍗曟璇锋眰鍙鐩栨ā鍨嬶紝涓斾笉浼氭敼鍐欏叏灞€妯″瀷璁剧疆
+  ---
+  duration_ms: 1.4171
+  type: 'test'
+  ...
+# Subtest: 娌℃湁宸ュ叿鏃惰姹備綋涓嶅甫 tools 瀛楁 鈥斺€?鍏嶅緱妯″瀷琚瀵煎幓璋冧笉瀛樺湪鐨勪笢瑗?ok 11 - 娌℃湁宸ュ叿鏃惰姹備綋涓嶅甫 tools 瀛楁 鈥斺€?鍏嶅緱妯″瀷琚瀵煎幓璋冧笉瀛樺湪鐨勪笢瑗?  ---
+  duration_ms: 1.9393
+  type: 'test'
+  ...
+# Subtest: 鎶婅皟鐢ㄦ柟鐨?AbortSignal 閫忎紶鍒板簳灞傝姹傦紝鍙栨秷涓庤秴鏃舵墠浼氱湡鐨勭敓鏁?ok 12 - 鎶婅皟鐢ㄦ柟鐨?AbortSignal 閫忎紶鍒板簳灞傝姹傦紝鍙栨秷涓庤秴鏃舵墠浼氱湡鐨勭敓鏁?  ---
+  duration_ms: 1.0589
+  type: 'test'
+  ...
+# Subtest: 鎬濊€冭繃绋嬬敤 onReasoning 鍗曠嫭鍥炰紶锛屼笉娣疯繘姝ｆ枃
+ok 13 - 鎬濊€冭繃绋嬬敤 onReasoning 鍗曠嫭鍥炰紶锛屼笉娣疯繘姝ｆ枃
+  ---
+  duration_ms: 1.3349
+  type: 'test'
+  ...
+# Subtest: 缃戝叧鐨勯潪 JSON 蹇冭烦鍒嗙墖琚拷鐣ワ紝涓嶅奖鍝嶆鏂?ok 14 - 缃戝叧鐨勯潪 JSON 蹇冭烦鍒嗙墖琚拷鐣ワ紝涓嶅奖鍝嶆鏂?  ---
+  duration_ms: 1.089
+  type: 'test'
+  ...
+# Subtest: 宸ュ叿璋冪敤锛氳法鍒嗙墖鎷煎嚭瀹屾暣鐨?name 涓?arguments锛屽苟浠ヤ笉鍙俊鏍囪鍥炵亴鍚庡啀闂竴杞?ok 15 - 宸ュ叿璋冪敤锛氳法鍒嗙墖鎷煎嚭瀹屾暣鐨?name 涓?arguments锛屽苟浠ヤ笉鍙俊鏍囪鍥炵亴鍚庡啀闂竴杞?  ---
+  duration_ms: 2.2305
+  type: 'test'
+  ...
+# Subtest: 澶氫釜宸ュ叿璋冪敤鎸?index 褰掍綅锛屼笉鍙楀埌杈鹃『搴忓奖鍝?ok 16 - 澶氫釜宸ュ叿璋冪敤鎸?index 褰掍綅锛屼笉鍙楀埌杈鹃『搴忓奖鍝?  ---
+  duration_ms: 1.8252
+  type: 'test'
+  ...
+# Subtest: 宸ュ叿鎵ц澶辫触鏃跺瀹炲洖鐏岀粰妯″瀷锛屼笉鎵撴柇鏁磋疆
+ok 17 - 宸ュ叿鎵ц澶辫触鏃跺瀹炲洖鐏岀粰妯″瀷锛屼笉鎵撴柇鏁磋疆
+  ---
+  duration_ms: 2.8344
+  type: 'test'
+  ...
+# Subtest: 宸ュ叿杩斿洖鍐呭瓒呰繃涓婇檺鏃舵埅鏂紝閬垮厤鎶婁笂涓嬫枃鎾戠垎
+ok 18 - 宸ュ叿杩斿洖鍐呭瓒呰繃涓婇檺鏃舵埅鏂紝閬垮厤鎶婁笂涓嬫枃鎾戠垎
+  ---
+  duration_ms: 2.636
+  type: 'test'
+  ...
+# Subtest: 妯″瀷瑕佹眰璋冪敤宸ュ叿浣嗘病鏈夋墽琛屽鐞嗗櫒鏃舵槑纭姤閿欙紝鑰屼笉鏄潤榛樹涪鎺?ok 19 - 妯″瀷瑕佹眰璋冪敤宸ュ叿浣嗘病鏈夋墽琛屽鐞嗗櫒鏃舵槑纭姤閿欙紝鑰屼笉鏄潤榛樹涪鎺?  ---
+  duration_ms: 1.3546
+  type: 'test'
+  ...
+# Subtest: 妯″瀷鍙嶅瑕佹眰璋冪敤宸ュ叿鏃讹紝鍒拌疆娆′笂闄愬氨鍋滀笅骞舵姤閿欙紝涓嶄細鏃犻檺寰幆
+ok 20 - 妯″瀷鍙嶅瑕佹眰璋冪敤宸ュ叿鏃讹紝鍒拌疆娆′笂闄愬氨鍋滀笅骞舵姤閿欙紝涓嶄細鏃犻檺寰幆
+  ---
+  duration_ms: 1.9431
+  type: 'test'
+  ...
+# Subtest: 闇€瑕?Key 鐨勬湇鍔″晢鏈厤缃?Key 鏃讹紝缁欏嚭鍙搷浣滄彁绀轰笖涓嶅彂璇锋眰
+ok 21 - 闇€瑕?Key 鐨勬湇鍔″晢鏈厤缃?Key 鏃讹紝缁欏嚭鍙搷浣滄彁绀轰笖涓嶅彂璇锋眰
+  ---
+  duration_ms: 1.1372
+  type: 'test'
+  ...
+# Subtest: HTTP 闈?2xx 鏃舵妸鐘舵€佺爜涓庡搷搴斾綋浜ょ粰 humanizeHttpError 澶勭悊
+ok 22 - HTTP 闈?2xx 鏃舵妸鐘舵€佺爜涓庡搷搴斾綋浜ょ粰 humanizeHttpError 澶勭悊
+  ---
+  duration_ms: 1.2985
+  type: 'test'
+  ...
+# Subtest: 渚濊禆缂哄け鏃跺湪瑁呴厤闃舵灏辨姤閿欙紝鑰屼笉鏄瓑绗竴娆″璇濇墠鐐?ok 23 - 渚濊禆缂哄け鏃跺湪瑁呴厤闃舵灏辨姤閿欙紝鑰屼笉鏄瓑绗竴娆″璇濇墠鐐?  ---
+  duration_ms: 1.6067
+  type: 'test'
+  ...
+# Subtest: separates embedded and provider reasoning from visible content
+ok 24 - separates embedded and provider reasoning from visible content
+  ---
+  duration_ms: 1.4843
+  type: 'test'
+  ...
+# Subtest: hides reasoning from a truncated think block
+ok 25 - hides reasoning from a truncated think block
+  ---
+  duration_ms: 0.3742
+  type: 'test'
+  ...
+# Subtest: provides a visible fallback when a provider returns reasoning without an answer
+ok 26 - provides a visible fallback when a provider returns reasoning without an answer
+  ---
+  duration_ms: 1.4906
+  type: 'test'
+  ...
+# Subtest: persists bounded reasoning and response duration
+ok 27 - persists bounded reasoning and response duration
+  ---
+  duration_ms: 1.079
+  type: 'test'
+  ...
+# Subtest: 鎸囩汗锛氬璞￠敭椤哄簭涓嶅悓绠楀悓涓€涓寚绾?ok 28 - 鎸囩汗锛氬璞￠敭椤哄簭涓嶅悓绠楀悓涓€涓寚绾?  ---
+  duration_ms: 1.8111
+  type: 'test'
+  ...
+# Subtest: 鎸囩汗锛氬弬鏁板摢鎬曞樊涓€涓瓧绗︿篃鏄袱涓寚绾?ok 29 - 鎸囩汗锛氬弬鏁板摢鎬曞樊涓€涓瓧绗︿篃鏄袱涓寚绾?  ---
+  duration_ms: 0.3542
+  type: 'test'
+  ...
+# Subtest: 鐧昏鍚庡浜庡緟鎵癸紝甯?jobId 渚夸簬褰掔被
+ok 30 - 鐧昏鍚庡浜庡緟鎵癸紝甯?jobId 渚夸簬褰掔被
+  ---
+  duration_ms: 15.7331
+  type: 'test'
+  ...
+# Subtest: 鍚屼竴鎸囩汗閲嶅鐧昏鍙暀涓€鏉★紙涓嶆妸鏀朵欢绠卞埛閲嶅锛?ok 31 - 鍚屼竴鎸囩汗閲嶅鐧昏鍙暀涓€鏉★紙涓嶆妸鏀朵欢绠卞埛閲嶅锛?  ---
+  duration_ms: 33.8804
+  type: 'test'
+  ...
+# Subtest: 寰呮壒瓒呰繃涓婇檺鏃舵嫆缁濈櫥璁帮紙璺戦鐨勪綔涓氫笉鑳藉埛鐖嗛槦鍒楋級
+ok 32 - 寰呮壒瓒呰繃涓婇檺鏃舵嫆缁濈櫥璁帮紙璺戦鐨勪綔涓氫笉鑳藉埛鐖嗛槦鍒楋級
+  ---
+  duration_ms: 60.6957
+  type: 'test'
+  ...
+# Subtest: 鎵瑰噯鍚庢墠鏀捐锛屼笖鍙兘娑堣垂涓€娆★紙涓€娆℃€э級
+ok 33 - 鎵瑰噯鍚庢墠鏀捐锛屼笖鍙兘娑堣垂涓€娆★紙涓€娆℃€э級
+  ---
+  duration_ms: 67.8839
+  type: 'test'
+  ...
+# Subtest: 馃敶 鎵瑰噯涔嬪悗鏀瑰姩鍙傛暟锛氭秷璐规椂鎸囩汗瀵逛笉涓婏紝蹇呴』鎷︿笅
+ok 34 - 馃敶 鎵瑰噯涔嬪悗鏀瑰姩鍙傛暟锛氭秷璐规椂鎸囩汗瀵逛笉涓婏紝蹇呴』鎷︿笅
+  ---
+  duration_ms: 47.5061
+  type: 'test'
+  ...
+# Subtest: 馃敶 鎵瑰噯涔嬪悗鎹㈠伐鍏凤細宸ュ叿鍚嶅涓嶄笂锛屽繀椤绘嫤涓?ok 35 - 馃敶 鎵瑰噯涔嬪悗鎹㈠伐鍏凤細宸ュ叿鍚嶅涓嶄笂锛屽繀椤绘嫤涓?  ---
+  duration_ms: 43.5764
+  type: 'test'
+  ...
+# Subtest: 椹冲洖鍚庝笉鑳芥斁琛岋紝涔熶笉鑳姐€屽厛鎷掑悗鎵广€嶆妸缁撴灉缈诲洖鏉?ok 36 - 椹冲洖鍚庝笉鑳芥斁琛岋紝涔熶笉鑳姐€屽厛鎷掑悗鎵广€嶆妸缁撴灉缈诲洖鏉?  ---
+  duration_ms: 47.3175
+  type: 'test'
+  ...
+# Subtest: 鎵归噺鍐冲畾锛氫竴娆″嬀澶氭潯锛屽彧褰卞搷鍕句腑鐨?ok 37 - 鎵归噺鍐冲畾锛氫竴娆″嬀澶氭潯锛屽彧褰卞搷鍕句腑鐨?  ---
+  duration_ms: 32.1213
+  type: 'test'
+  ...
+# Subtest: 浼氳繃鏈燂細TTL 涔嬪悗鑷姩钀戒负 EXPIRED锛屼笉鑳藉啀鎵逛篃涓嶈兘鏀捐
+ok 38 - 浼氳繃鏈燂細TTL 涔嬪悗鑷姩钀戒负 EXPIRED锛屼笉鑳藉啀鎵逛篃涓嶈兘鏀捐
+  ---
+  duration_ms: 15.7821
+  type: 'test'
+  ...
+# Subtest: 宸叉壒鍑嗕絾鍦ㄦ壒鍑嗘湁鏁堟湡澶栨墠鎵ц锛氬悓鏍蜂綔搴燂紙TTL 瀵规壒鍑嗗悗渚濈劧鐢熸晥锛?ok 39 - 宸叉壒鍑嗕絾鍦ㄦ壒鍑嗘湁鏁堟湡澶栨墠鎵ц锛氬悓鏍蜂綔搴燂紙TTL 瀵规壒鍑嗗悗渚濈劧鐢熸晥锛?  ---
+  duration_ms: 16.7577
+  type: 'test'
+  ...
+# Subtest: 浣滀笟涓锛氭妸瀹冨悕涓嬭繕鍦ㄧ瓑寰呯殑璇锋眰鍏ㄩ儴浣滃簾
+ok 40 - 浣滀笟涓锛氭妸瀹冨悕涓嬭繕鍦ㄧ瓑寰呯殑璇锋眰鍏ㄩ儴浣滃簾
+  ---
+  duration_ms: 41.4944
+  type: 'test'
+  ...
+# Subtest: 钀界洏锛氭崲涓疄渚?load 鍥炴潵鐘舵€佷笌鎸囩汗閮借繕鍦?ok 41 - 钀界洏锛氭崲涓疄渚?load 鍥炴潵鐘舵€佷笌鎸囩汗閮借繕鍦?  ---
+  duration_ms: 121.98
+  type: 'test'
+  ...
+# Subtest: 鍐冲畾鍙兘鏄?APPROVE / REJECT
+ok 42 - 鍐冲畾鍙兘鏄?APPROVE / REJECT
+  ---
+  duration_ms: 6.9627
+  type: 'test'
+  ...
+# Subtest: 鍒囨崲鐢ㄦ埛鍚庢竻绌哄唴瀛樻€侊紝涓嶄細涓插彿鍒颁笂涓€涓敤鎴?ok 43 - 鍒囨崲鐢ㄦ埛鍚庢竻绌哄唴瀛樻€侊紝涓嶄細涓插彿鍒颁笂涓€涓敤鎴?  ---
+  duration_ms: 6.9802
+  type: 'test'
+  ...
+# Subtest: 澶栭儴杩愯鏃舵寜鏍囧噯妗ユ帴鍗忚娴佸紡杩斿洖鍐呭
+ok 44 - 澶栭儴杩愯鏃舵寜鏍囧噯妗ユ帴鍗忚娴佸紡杩斿洖鍐呭
+  ---
+  duration_ms: 1.8471
+  type: 'test'
+  ...
+# Subtest: 澶栭儴杩愯鏃舵湭閰嶇疆鍦板潃鏃剁粰鍑哄彲鎿嶄綔鎻愮ず
+ok 45 - 澶栭儴杩愯鏃舵湭閰嶇疆鍦板潃鏃剁粰鍑哄彲鎿嶄綔鎻愮ず
+  ---
+  duration_ms: 0.5394
+  type: 'test'
+  ...
+# Subtest: 澶氭櫤鑳戒綋缂栨帓骞惰鏀堕泦鎴愬姛涓庡け璐ョ粨鏋?ok 46 - 澶氭櫤鑳戒綋缂栨帓骞惰鏀堕泦鎴愬姛涓庡け璐ョ粨鏋?  ---
+  duration_ms: 0.2697
+  type: 'test'
+  ...
+# Subtest: 鑱斿悎浼氳瘽闄愬埗鎴愬憳鏁伴噺
+ok 47 - 鑱斿悎浼氳瘽闄愬埗鎴愬憳鏁伴噺
+  ---
+  duration_ms: 0.1496
+  type: 'test'
+  ...
+# Subtest: 澶栭儴妗ユ帴锛氬杞伐鍏峰洖璺紙鍒囩 SSE 涔熻兘姝ｇ‘閲嶈 tool_calls锛?ok 48 - 澶栭儴妗ユ帴锛氬杞伐鍏峰洖璺紙鍒囩 SSE 涔熻兘姝ｇ‘閲嶈 tool_calls锛?  ---
+  duration_ms: 233.1593
+  type: 'test'
+  ...
+# Subtest: 澶栭儴妗ユ帴锛氭湭閰嶇疆 apiKey 鏃朵笉甯?Authorization 澶?ok 49 - 澶栭儴妗ユ帴锛氭湭閰嶇疆 apiKey 鏃朵笉甯?Authorization 澶?  ---
+  duration_ms: 45.8873
+  type: 'test'
+  ...
+# Subtest: 澶栭儴妗ユ帴锛氶厤缃?apiKey 鏃跺甫 Bearer 澶达紙Hermes 蹇呴渶锛?ok 50 - 澶栭儴妗ユ帴锛氶厤缃?apiKey 鏃跺甫 Bearer 澶达紙Hermes 蹇呴渶锛?  ---
+  duration_ms: 51.4498
+  type: 'test'
+  ...
+# Subtest: 鎶曢€掑悗杩涘叆寰呭缃紝璁℃暟姝ｇ‘
+ok 51 - 鎶曢€掑悗杩涘叆寰呭缃紝璁℃暟姝ｇ‘
+  ---
+  duration_ms: 10.577
+  type: 'test'
+  ...
+# Subtest: 鎵归噺閲囩撼锛氬彧鏀圭姸鎬侊紝浜х墿鍘熸牱淇濈暀锛堥浂鍓綔鐢級
+ok 52 - 鎵归噺閲囩撼锛氬彧鏀圭姸鎬侊紝浜х墿鍘熸牱淇濈暀锛堥浂鍓綔鐢級
+  ---
+  duration_ms: 101.2476
+  type: 'test'
+  ...
+# Subtest: 鎵归噺椹冲洖鍚屾牱鍙敼鐘舵€?ok 53 - 鎵归噺椹冲洖鍚屾牱鍙敼鐘舵€?  ---
+  duration_ms: 43.1212
+  type: 'test'
+  ...
+# Subtest: 閲嶅澶勭疆鍚屼竴鐘舵€佷笉閲嶅璁℃暟
+ok 54 - 閲嶅澶勭疆鍚屼竴鐘舵€佷笉閲嶅璁℃暟
+  ---
+  duration_ms: 47.6329
+  type: 'test'
+  ...
+# Subtest: 绌?id 鍒楄〃涓庝笉瀛樺湪鐨?id 閮借繑鍥?0
+ok 55 - 绌?id 鍒楄〃涓庝笉瀛樺湪鐨?id 閮借繑鍥?0
+  ---
+  duration_ms: 8.758
+  type: 'test'
+  ...
+# Subtest: 鍒犻櫎鎸?id 鐢熸晥
+ok 56 - 鍒犻櫎鎸?id 鐢熸晥
+  ---
+  duration_ms: 30.7203
+  type: 'test'
+  ...
+# Subtest: 瓒呭嚭涓婇檺鍙繚鐣欐渶鏂扮殑 200 鏉?ok 57 - 瓒呭嚭涓婇檺鍙繚鐣欐渶鏂扮殑 200 鏉?  ---
+  duration_ms: 1632.5496
+  type: 'test'
+  ...
+# Subtest: 钀界洏鍚庤兘閲嶆柊璇诲嚭锛堟寜璐︽埛鏂囦欢闅旂锛?ok 58 - 钀界洏鍚庤兘閲嶆柊璇诲嚭锛堟寜璐︽埛鏂囦欢闅旂锛?  ---
+  duration_ms: 7.2416
+  type: 'test'
+  ...
+# Subtest: clear 娓呯┖鍐呭瓨鎬侊紙鍒囨崲璐︽埛鐢級
+ok 59 - clear 娓呯┖鍐呭瓨鎬侊紙鍒囨崲璐︽埛鐢級
+  ---
+  duration_ms: 2.9124
+  type: 'test'
+  ...
+# Subtest: 鑴忔暟鎹笉宕╋細null銆侀潪娉曠姸鎬侀兘鑳藉綊涓€鍖?ok 60 - 鑴忔暟鎹笉宕╋細null銆侀潪娉曠姸鎬侀兘鑳藉綊涓€鍖?  ---
+  duration_ms: 1.1602
+  type: 'test'
+  ...
+# Subtest: 澶辫触浜х墿涔熻兘鎶曢€掞紙ok=false锛?ok 61 - 澶辫触浜х墿涔熻兘鎶曢€掞紙ok=false锛?  ---
+  duration_ms: 2.4462
+  type: 'test'
+  ...
+# Subtest: 鍒涘缓鏂偣骞跺彇鍥烇紝娑堟伅搴忓垪鍘熸牱淇濈暀
+ok 62 - 鍒涘缓鏂偣骞跺彇鍥烇紝娑堟伅搴忓垪鍘熸牱淇濈暀
+  ---
+  duration_ms: 39.7478
+  type: 'test'
+  ...
+# Subtest: patch 鏇存柊鐘舵€佷笌杞锛寀pdatedAt 璺熺潃璧?ok 63 - patch 鏇存柊鐘舵€佷笌杞锛寀pdatedAt 璺熺潃璧?  ---
+  duration_ms: 47.153
+  type: 'test'
+  ...
+# Subtest: 閲嶅 upsert 鍚屼竴 jobId 涓嶇暀涓や唤
+ok 64 - 閲嶅 upsert 鍚屼竴 jobId 涓嶇暀涓や唤
+  ---
+  duration_ms: 22.0163
+  type: 'test'
+  ...
+# Subtest: 瓒呴暱娑堟伅琚埅鏂紙涓嶈鎶婃柇鐐规枃浠跺啓鎴愬嚑鍗?MB锛?ok 65 - 瓒呴暱娑堟伅琚埅鏂紙涓嶈鎶婃柇鐐规枃浠跺啓鎴愬嚑鍗?MB锛?  ---
+  duration_ms: 1.0719
+  type: 'test'
+  ...
+# Subtest: 娑堟伅鏉℃暟瓒呴檺鍙暀鏈€杩戣嫢骞叉潯
+ok 66 - 娑堟伅鏉℃暟瓒呴檺鍙暀鏈€杩戣嫢骞叉潯
+  ---
+  duration_ms: 0.2489
+  type: 'test'
+  ...
+# Subtest: 馃敶 绛夊緟瀹℃壒鐨勬柇鐐逛笉浼氳娓呯悊绛栫暐涓㈡帀
+ok 67 - 馃敶 绛夊緟瀹℃壒鐨勬柇鐐逛笉浼氳娓呯悊绛栫暐涓㈡帀
+  ---
+  duration_ms: 63.7791
+  type: 'test'
+  ...
+# Subtest: remove 鍒犻櫎鎸囧畾鏂偣
+ok 68 - remove 鍒犻櫎鎸囧畾鏂偣
+  ---
+  duration_ms: 25.6054
+  type: 'test'
+  ...
+# Subtest: 钀界洏锛氭崲涓疄渚?load 鍥炴潵杩樿兘鎭㈠涓婁笅鏂?ok 69 - 钀界洏锛氭崲涓疄渚?load 鍥炴潵杩樿兘鎭㈠涓婁笅鏂?  ---
+  duration_ms: 19.1071
+  type: 'test'
+  ...
+# Subtest: sweep 娓呯悊宸插畬缁撲笖瓒呴緞鐨勬柇鐐?ok 70 - sweep 娓呯悊宸插畬缁撲笖瓒呴緞鐨勬柇鐐?  ---
+  duration_ms: 28.8465
+  type: 'test'
+  ...
+# Subtest: list 鍙寜鐘舵€佽繃婊?ok 71 - list 鍙寜鐘舵€佽繃婊?  ---
+  duration_ms: 26.8296
+  type: 'test'
+  ...
+# Subtest: 鍒囨崲鐢ㄦ埛鍚庢竻绌哄唴瀛樻€?ok 72 - 鍒囨崲鐢ㄦ埛鍚庢竻绌哄唴瀛樻€?  ---
+  duration_ms: 69.3594
+  type: 'test'
+  ...
+# Subtest: 涓嶉渶瑕佸伐鍏凤細鐩存帴璺戝畬锛屼笉鐣欐柇鐐逛篃涓嶆寕璧?ok 73 - 涓嶉渶瑕佸伐鍏凤細鐩存帴璺戝畬锛屼笉鐣欐柇鐐逛篃涓嶆寕璧?  ---
+  duration_ms: 77.4192
+  type: 'test'
+  ...
+# Subtest: 鍏嶅鎵圭殑鍙宸ュ叿锛氱洿鎺ユ墽琛岋紝涓嶆墦鎵拌€佹澘
+ok 74 - 鍏嶅鎵圭殑鍙宸ュ叿锛氱洿鎺ユ墽琛岋紝涓嶆墦鎵拌€佹澘
+  ---
+  duration_ms: 62.696
+  type: 'test'
+  ...
+# Subtest: 馃敶 闇€瑕佸鎵圭殑宸ュ叿锛氫綔涓氬仠涓嬶紝涓斾竴娆￠兘娌℃湁鐪熸鎵ц
+ok 75 - 馃敶 闇€瑕佸鎵圭殑宸ュ叿锛氫綔涓氬仠涓嬶紝涓斾竴娆￠兘娌℃湁鐪熸鎵ц
+  ---
+  duration_ms: 56.1155
+  type: 'test'
+  ...
+# Subtest: 馃敶 鑰佹澘杩樻病鎵瑰氨鎭㈠锛氱収鏍峰仠鐫€锛屼緷鐒朵竴娆￠兘娌℃墽琛?ok 76 - 馃敶 鑰佹澘杩樻病鎵瑰氨鎭㈠锛氱収鏍峰仠鐫€锛屼緷鐒朵竴娆￠兘娌℃墽琛?  ---
+  duration_ms: 33.799
+  type: 'test'
+  ...
+# Subtest: 馃敶 鎵瑰噯涔嬪悗鎵嶇湡姝ｆ墽琛岋紝骞朵粠鏂偣鎺ョ潃璺戝畬
+ok 77 - 馃敶 鎵瑰噯涔嬪悗鎵嶇湡姝ｆ墽琛岋紝骞朵粠鏂偣鎺ョ潃璺戝畬
+  ---
+  duration_ms: 127.4862
+  type: 'test'
+  ...
+# Subtest: 馃敶 鎵瑰噯鐨勫唴瀹逛笌瀹為檯鎵ц鐨勪笉涓€鑷存椂锛氶噸鏂拌鎵瑰噯锛屼笉鎵ц
+ok 78 - 馃敶 鎵瑰噯鐨勫唴瀹逛笌瀹為檯鎵ц鐨勪笉涓€鑷存椂锛氶噸鏂拌鎵瑰噯锛屼笉鎵ц
+  ---
+  duration_ms: 129.3864
+  type: 'test'
+  ...
+# Subtest: 宸ュ叿鎵ц澶辫触涓嶇瓑浜庝綔涓氬穿婧冿細澶辫触濡傚疄浜ゅ洖妯″瀷缁х画
+ok 79 - 宸ュ叿鎵ц澶辫触涓嶇瓑浜庝綔涓氬穿婧冿細澶辫触濡傚疄浜ゅ洖妯″瀷缁х画
+  ---
+  duration_ms: 64.9576
+  type: 'test'
+  ...
+# Subtest: 鎭㈠涓€涓笉瀛樺湪鐨勪綔涓氳鎶ラ敊锛岃€屼笉鏄潤榛樿窇鍑轰竴涓┖缁撴灉
+ok 80 - 鎭㈠涓€涓笉瀛樺湪鐨勪綔涓氳鎶ラ敊锛岃€屼笉鏄潤榛樿窇鍑轰竴涓┖缁撴灉
+  ---
+  duration_ms: 2.0151
+  type: 'test'
+  ...
+# Subtest: 馃敶 銆屾壒涓€涓張鍐掍竴涓€嶅お澶氳疆瑕佸仠涓嬶紝涓嶈兘鏃犻檺娑堣€楄€佹澘鐨勬敞鎰忓姏
+ok 81 - 馃敶 銆屾壒涓€涓張鍐掍竴涓€嶅お澶氳疆瑕佸仠涓嬶紝涓嶈兘鏃犻檺娑堣€楄€佹澘鐨勬敞鎰忓姏
+  ---
+  duration_ms: 60.7611
+  type: 'test'
+  ...
+# Subtest: 鍚屼竴杞噷澶氫釜宸ュ叿璋冪敤锛氬悇鑷嫭绔嬬櫥璁帮紝涓€璧风瓑鑰佹澘鎵?ok 82 - 鍚屼竴杞噷澶氫釜宸ュ叿璋冪敤锛氬悇鑷嫭绔嬬櫥璁帮紝涓€璧风瓑鑰佹澘鎵?  ---
+  duration_ms: 54.2311
+  type: 'test'
+  ...
+# Subtest: 涓€娆℃壒鍑嗗彧鑳芥斁琛屼竴娆★細鍚屼竴涓姩浣滀笉浼氳鎵ц涓ら亶
+ok 83 - 涓€娆℃壒鍑嗗彧鑳芥斁琛屼竴娆★細鍚屼竴涓姩浣滀笉浼氳鎵ц涓ら亶
+  ---
+  duration_ms: 32.7575
+  type: 'test'
+  ...
+# Subtest: 娌℃湁鐜鍙橀噺鏃惰繑鍥為粯璁ゅ€?ok 84 - 娌℃湁鐜鍙橀噺鏃惰繑鍥為粯璁ゅ€?  ---
+  duration_ms: 0.8468
+  type: 'test'
+  ...
+# Subtest: 鐜鍙橀噺鍙鐩栵紝闈炴硶鍊煎洖钀介粯璁?ok 85 - 鐜鍙橀噺鍙鐩栵紝闈炴硶鍊煎洖钀介粯璁?  ---
+  duration_ms: 0.2793
+  type: 'test'
+  ...
+# Subtest: 鏄犲皠琛ㄥ彧鑳芥寚鍚?DEFAULTS 閲屽凡鏈夌殑瀛楁
+ok 86 - 鏄犲皠琛ㄥ彧鑳芥寚鍚?DEFAULTS 閲屽凡鏈夌殑瀛楁
+  ---
+  duration_ms: 0.1793
+  type: 'test'
+  ...
+# Subtest: 鐧昏鍚庡浜庡緟鎵圭姸鎬?ok 87 - 鐧昏鍚庡浜庡緟鎵圭姸鎬?  ---
+  duration_ms: 0.5325
+  type: 'test'
+  ...
+# Subtest: 鎵瑰噯鍚庢秷璐逛竴娆℃垚鍔燂紝绗簩娆¤鎷?ok 88 - 鎵瑰噯鍚庢秷璐逛竴娆℃垚鍔燂紝绗簩娆¤鎷?  ---
+  duration_ms: 1.4944
+  type: 'test'
+  ...
+# Subtest: 鎷掔粷鍚庝笉鑳芥秷璐?ok 89 - 鎷掔粷鍚庝笉鑳芥秷璐?  ---
+  duration_ms: 0.1936
+  type: 'test'
+  ...
+# Subtest: 鏈壒鍑嗗氨娑堣垂浼氳鎷?ok 90 - 鏈壒鍑嗗氨娑堣垂浼氳鎷?  ---
+  duration_ms: 0.2038
+  type: 'test'
+  ...
+# Subtest: 鎸囩汗涓嶇鏃舵嫆缁濇秷璐?鈥斺€?鎵瑰噯鐨勬槸銆岃繖浜涘弬鏁般€嶏紝涓嶆槸銆岃繖涓伐鍏枫€?ok 91 - 鎸囩汗涓嶇鏃舵嫆缁濇秷璐?鈥斺€?鎵瑰噯鐨勬槸銆岃繖浜涘弬鏁般€嶏紝涓嶆槸銆岃繖涓伐鍏枫€?  ---
+  duration_ms: 0.1416
+  type: 'test'
+  ...
+# Subtest: 宸ュ叿鍚嶄笉绗︽椂鎷掔粷娑堣垂
+ok 92 - 宸ュ叿鍚嶄笉绗︽椂鎷掔粷娑堣垂
+  ---
+  duration_ms: 0.316
+  type: 'test'
+  ...
+# Subtest: 杩囦簡鏈夋晥鏈熷氨浣滃簾锛屽嵆浣垮凡缁忔壒鍑?ok 93 - 杩囦簡鏈夋晥鏈熷氨浣滃簾锛屽嵆浣垮凡缁忔壒鍑?  ---
+  duration_ms: 0.5653
+  type: 'test'
+  ...
+# Subtest: 瓒呮椂鍚庡啀鍋氬喅瀹氫細琚嫆锛岃€屼笉鏄妸浣滃簾鐨勫鎵瑰娲?ok 94 - 瓒呮椂鍚庡啀鍋氬喅瀹氫細琚嫆锛岃€屼笉鏄妸浣滃簾鐨勫鎵瑰娲?  ---
+  duration_ms: 0.3104
+  type: 'test'
+  ...
+# Subtest: 涓嶈兘瀵瑰悓涓€鏉″鎵瑰仛涓ゆ鍐冲畾
+ok 95 - 涓嶈兘瀵瑰悓涓€鏉″鎵瑰仛涓ゆ鍐冲畾
+  ---
+  duration_ms: 0.2033
+  type: 'test'
+  ...
+# Subtest: 鍐冲畾鍙兘鏄?APPROVE 鎴?REJECT
+ok 96 - 鍐冲畾鍙兘鏄?APPROVE 鎴?REJECT
+  ---
+  duration_ms: 0.1795
+  type: 'test'
+  ...
+# Subtest: 鏈煡瀹℃壒 id 浼氭姤鏄庣‘閿欒
+ok 97 - 鏈煡瀹℃壒 id 浼氭姤鏄庣‘閿欒
+  ---
+  duration_ms: 0.178
+  type: 'test'
+  ...
+# Subtest: 寰呮壒鏁伴噺杈惧埌涓婇檺鍚庢嫆缁濇柊璇锋眰
+ok 98 - 寰呮壒鏁伴噺杈惧埌涓婇檺鍚庢嫆缁濇柊璇锋眰
+  ---
+  duration_ms: 0.1379
+  type: 'test'
+  ...
+# Subtest: cancel 鍙绛夊緟涓殑鐢熸晥
+ok 99 - cancel 鍙绛夊緟涓殑鐢熸晥
+  ---
+  duration_ms: 0.1206
+  type: 'test'
+  ...
+# Subtest: cancelAllPending 鎾ら攢鍏ㄩ儴绛夊緟涓殑瀹℃壒
+ok 100 - cancelAllPending 鎾ら攢鍏ㄩ儴绛夊緟涓殑瀹℃壒
+  ---
+  duration_ms: 0.201
+  type: 'test'
+  ...
+# Subtest: prune 鍙竻鐞嗗凡缁撴潫鐨勶紝涓嶅姩绛夊緟涓殑
+ok 101 - prune 鍙竻鐞嗗凡缁撴潫鐨勶紝涓嶅姩绛夊緟涓殑
+  ---
+  duration_ms: 0.3415
+  type: 'test'
+  ...
+# Subtest: 蹇収甯﹀弬鏁版憳瑕侊紝浣嗕笉鍚畬鏁村弬鏁帮紙寮圭獥鍙渶鎽樿锛?ok 102 - 蹇収甯﹀弬鏁版憳瑕侊紝浣嗕笉鍚畬鏁村弬鏁帮紙寮圭獥鍙渶鎽樿锛?  ---
+  duration_ms: 0.1477
+  type: 'test'
+  ...
+# Subtest: previewArgs 澶勭悊涓嶅彲搴忓垪鍖栫殑鍏ュ弬
+ok 103 - previewArgs 澶勭悊涓嶅彲搴忓垪鍖栫殑鍏ュ弬
+  ---
+  duration_ms: 0.0965
+  type: 'test'
+  ...
+# Subtest: 骞冲彴璇锋眰 401 鍚庡埛鏂颁护鐗屽苟閲嶈瘯鍘熻姹?ok 104 - 骞冲彴璇锋眰 401 鍚庡埛鏂颁护鐗屽苟閲嶈瘯鍘熻姹?  ---
+  duration_ms: 10.4964
+  type: 'test'
+  ...
+# Subtest: 骞跺彂 401 鍏辩敤涓€娆″埛鏂拌姹?ok 105 - 骞跺彂 401 鍏辩敤涓€娆″埛鏂拌姹?  ---
+  duration_ms: 1.6031
+  type: 'test'
+  ...
+# Subtest: 缂哄皯鍒锋柊浠ょ墝鏃惰繑鍥為噸鏂扮櫥褰曟彁绀?ok 106 - 缂哄皯鍒锋柊浠ょ墝鏃惰繑鍥為噸鏂扮櫥褰曟彁绀?  ---
+  duration_ms: 2.9305
+  type: 'test'
+  ...
+# Subtest: 绾?ASCII 涓庝腑鏂囬兘鑳芥纭В鐮?ok 107 - 绾?ASCII 涓庝腑鏂囬兘鑳芥纭В鐮?  ---
+  duration_ms: 1.1452
+  type: 'test'
+  ...
+# Subtest: 涓枃鍦ㄤ换鎰忓瓧鑺傝竟鐣岃鍒囧紑閮借兘杩樺師锛堢┓涓炬墍鏈夊垏鐐癸級
+ok 108 - 涓枃鍦ㄤ换鎰忓瓧鑺傝竟鐣岃鍒囧紑閮借兘杩樺師锛堢┓涓炬墍鏈夊垏鐐癸級
+  ---
+  duration_ms: 1.5294
+  type: 'test'
+  ...
+# Subtest: 閫愬瓧鑺傚杺鍏ヤ篃鑳借繕鍘燂紙妯℃嫙鏋佺纰庣墖鍖栵級
+ok 109 - 閫愬瓧鑺傚杺鍏ヤ篃鑳借繕鍘燂紙妯℃嫙鏋佺纰庣墖鍖栵級
+  ---
+  duration_ms: 0.2697
+  type: 'test'
+  ...
+# Subtest: 涓€涓潖瀛楄妭涓嶄細姣佹帀鍚庨潰鐨勫唴瀹?ok 110 - 涓€涓潖瀛楄妭涓嶄細姣佹帀鍚庨潰鐨勫唴瀹?  ---
+  duration_ms: 0.1275
+  type: 'test'
+  ...
+# Subtest: reset 浼氭竻鎺夋畫鐣欏瓧鑺?ok 111 - reset 浼氭竻鎺夋畫鐣欏瓧鑺?  ---
+  duration_ms: 0.1894
+  type: 'test'
+  ...
+# Subtest: 浼犲叆瀛楃涓叉椂鍘熸牱杩斿洖锛堥儴鍒嗗熀纭€搴撶洿鎺ョ粰鏂囨湰锛?ok 112 - 浼犲叆瀛楃涓叉椂鍘熸牱杩斿洖锛堥儴鍒嗗熀纭€搴撶洿鎺ョ粰鏂囨湰锛?  ---
+  duration_ms: 0.0711
+  type: 'test'
+  ...
+# Subtest: 瑙ｆ瀽鍗曟潯浜嬩欢锛屽彇鍑轰簨浠跺悕涓庢暟鎹?ok 113 - 瑙ｆ瀽鍗曟潯浜嬩欢锛屽彇鍑轰簨浠跺悕涓庢暟鎹?  ---
+  duration_ms: 0.2655
+  type: 'test'
+  ...
+# Subtest: 澶氳 data 鎸夋崲琛屾嫾鎺?ok 114 - 澶氳 data 鎸夋崲琛屾嫾鎺?  ---
+  duration_ms: 0.0946
+  type: 'test'
+  ...
+# Subtest: 鏈敹瀹岀殑鍧楃暀鍦ㄧ紦鍐插尯锛屼笉浼氭彁鍓嶆垚浜嬩欢
+ok 115 - 鏈敹瀹岀殑鍧楃暀鍦ㄧ紦鍐插尯锛屼笉浼氭彁鍓嶆垚浜嬩欢
+  ---
+  duration_ms: 0.2445
+  type: 'test'
+  ...
+# Subtest: 娉ㄩ噴琛屼笌绌哄潡涓嶆垚浜嬩欢
+ok 116 - 娉ㄩ噴琛屼笌绌哄潡涓嶆垚浜嬩欢
+  ---
+  duration_ms: 0.3426
+  type: 'test'
+  ...
+# Subtest: \\r 涓?\\n 钀藉湪涓嶅悓鍒嗙墖鏃朵笉浼氳璇垽鎴愪簨浠惰竟鐣?ok 117 - \\r 涓?\\n 钀藉湪涓嶅悓鍒嗙墖鏃朵笉浼氳璇垽鎴愪簨浠惰竟鐣?  ---
+  duration_ms: 0.1755
+  type: 'test'
+  ...
+# Subtest: CRLF 鍒嗛殧绗﹀悓鏍疯В鏋愬緱鍑烘潵
+ok 118 - CRLF 鍒嗛殧绗﹀悓鏍疯В鏋愬緱鍑烘潵
+  ---
+  duration_ms: 0.0908
+  type: 'test'
+  ...
+# Subtest: 涓€娆″垎鐗囧彲鍚鏉′簨浠讹紝鎸夐『搴忓叏閮ㄨ繑鍥?ok 119 - 涓€娆″垎鐗囧彲鍚鏉′簨浠讹紝鎸夐『搴忓叏閮ㄨ繑鍥?  ---
+  duration_ms: 0.0922
+  type: 'test'
+  ...
+# Subtest: 瀛楁鍊煎彧鍘绘帀涓€涓墠瀵肩┖鏍?ok 120 - 瀛楁鍊煎彧鍘绘帀涓€涓墠瀵肩┖鏍?  ---
+  duration_ms: 0.0518
+  type: 'test'
+  ...
+# Subtest: 鎶婄湡瀹?SSE 瀛楄妭娴佹寜浠绘剰杈圭晫鍒囧紑锛屼腑鏂囨憳瑕佷粛鑳借В鏋愬嚭鏉?ok 121 - 鎶婄湡瀹?SSE 瀛楄妭娴佹寜浠绘剰杈圭晫鍒囧紑锛屼腑鏂囨憳瑕佷粛鑳借В鏋愬嚭鏉?  ---
+  duration_ms: 14.11
+  type: 'test'
+  ...
+# Subtest: app.json 宸插垏鍒拌嚜瀹氫箟 tabBar锛屼笖 list 椤哄簭涓庤矾鐢遍兘瀛樺湪
+ok 122 - app.json 宸插垏鍒拌嚜瀹氫箟 tabBar锛屼笖 list 椤哄簭涓庤矾鐢遍兘瀛樺湪
+  ---
+  duration_ms: 2.1729
+  type: 'test'
+  ...
+# Subtest: 缁勪欢鐢熸垚鐨勫洓濂楀浘鏍囪矾寰勯兘鐪熷疄瀛樺湪锛屼笖閮芥槸闈炵┖鐨?96脳96 閫忔槑 PNG
+ok 123 - 缁勪欢鐢熸垚鐨勫洓濂楀浘鏍囪矾寰勯兘鐪熷疄瀛樺湪锛屼笖閮芥槸闈炵┖鐨?96脳96 閫忔槑 PNG
+  ---
+  duration_ms: 91.4502
+  type: 'test'
+  ...
+# Subtest: 鐐瑰嚮鏈€変腑鐨?tab 浼?switchTab锛屽苟甯︿笂杞诲井瑙︽劅
+ok 124 - 鐐瑰嚮鏈€変腑鐨?tab 浼?switchTab锛屽苟甯︿笂杞诲井瑙︽劅
+  ---
+  duration_ms: 1.4536
+  type: 'test'
+  ...
+# Subtest: 鐐瑰嚮褰撳墠宸查€変腑鐨?tab 涓嶅仛浠讳綍浜嬶紝閬垮厤鐧借窇涓€娆￠〉闈?onShow
+ok 125 - 鐐瑰嚮褰撳墠宸查€変腑鐨?tab 涓嶅仛浠讳綍浜嬶紝閬垮厤鐧借窇涓€娆￠〉闈?onShow
+  ---
+  duration_ms: 1.0754
+  type: 'test'
+  ...
+# Subtest: 涓嬫爣瓒婄晫鏃朵笉璺宠浆涔熶笉鎶涢敊
+ok 126 - 涓嬫爣瓒婄晫鏃朵笉璺宠浆涔熶笉鎶涢敊
+  ---
+  duration_ms: 1.0235
+  type: 'test'
+  ...
+# Subtest: 瑙︽劅涓嶅彲鐢紙鏃у熀纭€搴擄級鏃跺垏鎹粛鐒舵甯?ok 127 - 瑙︽劅涓嶅彲鐢紙鏃у熀纭€搴擄級鏃跺垏鎹粛鐒舵甯?  ---
+  duration_ms: 0.9161
+  type: 'test'
+  ...
+# Subtest: 姣忎釜 tab 椤靛湪 onShow 鏃舵妸姝ｇ‘鐨勪笅鏍囧啓鍥?tabBar
+ok 128 - 姣忎釜 tab 椤靛湪 onShow 鏃舵妸姝ｇ‘鐨勪笅鏍囧啓鍥?tabBar
+  ---
+  duration_ms: 26.958
+  type: 'test'
+  ...
+# Subtest: syncTabBar锛氶潪 tab 椤佃烦杩囥€佹棤 getTabBar 璺宠繃銆佸悓涓嬫爣涓嶉噸澶?setData
+ok 129 - syncTabBar锛氶潪 tab 椤佃烦杩囥€佹棤 getTabBar 璺宠繃銆佸悓涓嬫爣涓嶉噸澶?setData
+  ---
+  duration_ms: 1.0624
+  type: 'test'
+  ...
+# Subtest: 缁勪欢 wxml 鏄惧紡澹版槑浜?wx:for-item / wx:for-index
+ok 130 - 缁勪欢 wxml 鏄惧紡澹版槑浜?wx:for-item / wx:for-index
+  ---
+  duration_ms: 4.093
+  type: 'test'
+  ...
+# Subtest: 搴曟爮楂樺害灏忎簬椤甸潰棰勭暀鐨勭暀鐧斤紝鍚﹀垯鍐呭浼氳鍥哄畾瀹氫綅鐨勫簳鏍忓帇浣?ok 131 - 搴曟爮楂樺害灏忎簬椤甸潰棰勭暀鐨勭暀鐧斤紝鍚﹀垯鍐呭浼氳鍥哄畾瀹氫綅鐨勫簳鏍忓帇浣?  ---
+  duration_ms: 25.7265
+  type: 'test'
+  ...
+# Subtest: .safe-bottom 蹇呴』甯?!important锛屽惁鍒欏簳閮ㄥ畨鍏ㄥ尯褰㈠悓铏氳
+ok 132 - .safe-bottom 蹇呴』甯?!important锛屽惁鍒欏簳閮ㄥ畨鍏ㄥ尯褰㈠悓铏氳
+  ---
+  duration_ms: 14.9666
+  type: 'test'
+  ...
+# Subtest: 蹇収鍗崇粓鎬佹椂鍏戠幇缁撴灉锛屽苟鍏虫帀璇锋眰
+ok 133 - 蹇収鍗崇粓鎬佹椂鍏戠幇缁撴灉锛屽苟鍏虫帀璇锋眰
+  ---
+  duration_ms: 15.7976
+  type: 'test'
+  ...
+# Subtest: 璇锋眰澶村甫浜嬩欢娴佹爣璁颁笌閴存潈锛岃蛋鐨勬槸浠诲姟娴佺鐐?ok 134 - 璇锋眰澶村甫浜嬩欢娴佹爣璁颁笌閴存潈锛岃蛋鐨勬槸浠诲姟娴佺鐐?  ---
+  duration_ms: 3.3918
+  type: 'test'
+  ...
+# Subtest: 鐘舵€佹帹杩涗笌鎵ц浜嬩欢閮戒細鍒锋柊锛屼笖浜嬩欢鏄疮绉殑
+ok 135 - 鐘舵€佹帹杩涗笌鎵ц浜嬩欢閮戒細鍒锋柊锛屼笖浜嬩欢鏄疮绉殑
+  ---
+  duration_ms: 2.0466
+  type: 'test'
+  ...
+# Subtest: 蹇冭烦涓嶈Е鍙戠晫闈㈠埛鏂?ok 136 - 蹇冭烦涓嶈Е鍙戠晫闈㈠埛鏂?  ---
+  duration_ms: 1.8198
+  type: 'test'
+  ...
+# Subtest: 闈欓粯瓒呮椂浼氳鎷掔粷锛屼氦缁欒皟鐢ㄦ柟鍥炶惤杞
+ok 137 - 闈欓粯瓒呮椂浼氳鎷掔粷锛屼氦缁欒皟鐢ㄦ柟鍥炶惤杞
+  ---
+  duration_ms: 1008.0282
+  type: 'test'
+  ...
+# Subtest: 蹇冭烦鍒拌揪浼氶噸缃潤榛樿鏃讹紝闀夸换鍔′笉浼氳璇垽涓烘柇绾?ok 138 - 蹇冭烦鍒拌揪浼氶噸缃潤榛樿鏃讹紝闀夸换鍔′笉浼氳璇垽涓烘柇绾?  ---
+  duration_ms: 171.5533
+  type: 'test'
+  ...
+# Subtest: 鍩虹搴撲笉鏀寔鍒嗗潡鎺ユ敹鏃跺瀹炴姤鍛婂苟绔嬪埢鏀舵帀璇锋眰
+ok 139 - 鍩虹搴撲笉鏀寔鍒嗗潡鎺ユ敹鏃跺瀹炴姤鍛婂苟绔嬪埢鏀舵帀璇锋眰
+  ---
+  duration_ms: 2.3633
+  type: 'test'
+  ...
+# Subtest: close() 浼氳绛夊緟鏂规敹鍒版嫆缁濓紝浠庤€岃Е鍙戝洖钀芥垨閫€鍑?ok 140 - close() 浼氳绛夊緟鏂规敹鍒版嫆缁濓紝浠庤€岃Е鍙戝洖钀芥垨閫€鍑?  ---
+  duration_ms: 1.4623
+  type: 'test'
+  ...
+# Subtest: 涓枃鎽樿琚垏鍦ㄤ换鎰忓瓧鑺傝竟鐣屼篃涓嶅奖鍝嶇姸鎬佹満
+ok 141 - 涓枃鎽樿琚垏鍦ㄤ换鎰忓瓧鑺傝竟鐣屼篃涓嶅奖鍝嶇姸鎬佹満
+  ---
+  duration_ms: 23.8395
+  type: 'test'
+  ...
+# Subtest: 娌℃湁浠讳綍鐜鍙橀噺鏃讹紝杩斿洖榛樿鍊?ok 142 - 娌℃湁浠讳綍鐜鍙橀噺鏃讹紝杩斿洖榛樿鍊?  ---
+  duration_ms: 1.9413
+  type: 'test'
+  ...
+# Subtest: 鐜鍙橀噺鑳借鐩栧搴斿弬鏁?ok 143 - 鐜鍙橀噺鑳借鐩栧搴斿弬鏁?  ---
+  duration_ms: 0.1675
+  type: 'test'
+  ...
+# Subtest: 闈炴硶鐜鍙橀噺琚拷鐣ュ苟鍥炶惤鍒伴粯璁ゅ€硷紝鑰屼笉鏄姏閿?ok 144 - 闈炴硶鐜鍙橀噺琚拷鐣ュ苟鍥炶惤鍒伴粯璁ゅ€硷紝鑰屼笉鏄姏閿?  ---
+  duration_ms: 0.2424
+  type: 'test'
+  ...
+# Subtest: 鏈槧灏勭殑鐜鍙橀噺涓嶄骇鐢熷壇浣滅敤
+ok 145 - 鏈槧灏勭殑鐜鍙橀噺涓嶄骇鐢熷壇浣滅敤
+  ---
+  duration_ms: 0.284
+  type: 'test'
+  ...
+# Subtest: 杩斿洖鍊兼槸娣辨嫹璐濓紝鏀瑰姩涓嶄細姹℃煋 DEFAULTS
+ok 146 - 杩斿洖鍊兼槸娣辨嫹璐濓紝鏀瑰姩涓嶄細姹℃煋 DEFAULTS
+  ---
+  duration_ms: 0.8689
+  type: 'test'
+  ...
+# Subtest: 榛樿寮€鍚祦寮忔帹閫侊紝涓斿厹搴曡疆璇㈣繙闀夸簬绾疆璇㈤棿闅?ok 147 - 榛樿寮€鍚祦寮忔帹閫侊紝涓斿厹搴曡疆璇㈣繙闀夸簬绾疆璇㈤棿闅?  ---
+  duration_ms: 0.0971
+  type: 'test'
+  ...
+# Subtest: 甯冨皵鐜鍙橀噺鎸夊父瑙佸啓娉曡В鏋愶紝绌哄€煎洖钀介粯璁?ok 148 - 甯冨皵鐜鍙橀噺鎸夊父瑙佸啓娉曡В鏋愶紝绌哄€煎洖钀介粯璁?  ---
+  duration_ms: 0.2538
+  type: 'test'
+  ...
+# Subtest: 鍙敤鐜鍙橀噺鏁翠綋鍏虫帀娴佸紡鎺ㄩ€佷互閫€鍥炶疆璇?ok 149 - 鍙敤鐜鍙橀噺鏁翠綋鍏虫帀娴佸紡鎺ㄩ€佷互閫€鍥炶疆璇?  ---
+  duration_ms: 0.1052
+  type: 'test'
+  ...
+# Subtest: 娴佸紡鎺ㄩ€佺殑鏁板€煎弬鏁板彲瑕嗙洊锛岄潪娉曞€煎洖钀?ok 150 - 娴佸紡鎺ㄩ€佺殑鏁板€煎弬鏁板彲瑕嗙洊锛岄潪娉曞€煎洖钀?  ---
+  duration_ms: 0.2921
+  type: 'test'
+  ...
+# Subtest: 閫€閬挎寜闃舵鍙栧€硷紝瓒呭嚭鍚庣敤鏈」灏侀《
+ok 151 - 閫€閬挎寜闃舵鍙栧€硷紝瓒呭嚭鍚庣敤鏈」灏侀《
+  ---
+  duration_ms: 0.3952
+  type: 'test'
+  ...
+# Subtest: 閫€閬垮叆鍙傚紓甯告椂鍙栫涓€椤硅€屼笉鏄穿鎺?ok 152 - 閫€閬垮叆鍙傚紓甯告椂鍙栫涓€椤硅€屼笉鏄穿鎺?  ---
+  duration_ms: 0.1414
+  type: 'test'
+  ...
+# Subtest: 绌洪樁姊繑鍥?0锛岃皟鐢ㄦ柟鎹閫€鍖栦负绔嬪嵆閲嶈瘯
+ok 153 - 绌洪樁姊繑鍥?0锛岃皟鐢ㄦ柟鎹閫€鍖栦负绔嬪嵆閲嶈瘯
+  ---
+  duration_ms: 0.0669
+  type: 'test'
+  ...
+# Subtest: 鍒濆鐘舵€佷箰瑙傦細瑙嗕负鍙揪銆佹棤澶辫触
+ok 154 - 鍒濆鐘舵€佷箰瑙傦細瑙嗕负鍙揪銆佹棤澶辫触
+  ---
+  duration_ms: 0.1318
+  type: 'test'
+  ...
+# Subtest: 澶辫触浼氱疮鍔犺鏁板苟缁欏嚭涓嬫閲嶈瘯鍊掕鏃?ok 155 - 澶辫触浼氱疮鍔犺鏁板苟缁欏嚭涓嬫閲嶈瘯鍊掕鏃?  ---
+  duration_ms: 0.1166
+  type: 'test'
+  ...
+# Subtest: 杩炵画澶辫触鎸佺画绱姞锛岀洿鍒版垚鍔熸墠澶嶄綅
+ok 156 - 杩炵画澶辫触鎸佺画绱姞锛岀洿鍒版垚鍔熸墠澶嶄綅
+  ---
+  duration_ms: 0.0935
+  type: 'test'
+  ...
+# Subtest: 銆屽垰鎭㈠銆嶆爣璁板彧涓婃姤涓€娆?ok 157 - 銆屽垰鎭㈠銆嶆爣璁板彧涓婃姤涓€娆?  ---
+  duration_ms: 0.065
+  type: 'test'
+  ...
+# Subtest: 浠庢湭澶辫触杩囨椂鎴愬姛涓嶄骇鐢熴€屾仮澶嶃€嶆爣璁?ok 158 - 浠庢湭澶辫触杩囨椂鎴愬姛涓嶄骇鐢熴€屾仮澶嶃€嶆爣璁?  ---
+  duration_ms: 0.0435
+  type: 'test'
+  ...
+# Subtest: 澶辫触鍘熷洜缂哄け鏃剁粰鍑哄彲璇荤殑鍏滃簳鏂囨
+ok 159 - 澶辫触鍘熷洜缂哄け鏃剁粰鍑哄彲璇荤殑鍏滃簳鏂囨
+  ---
+  duration_ms: 0.0503
+  type: 'test'
+  ...
+# Subtest: setRetryDelay 鍙敼鍊掕鏃讹紝涓嶆妸澶辫触璁℃暟绠椾袱閬?ok 160 - setRetryDelay 鍙敼鍊掕鏃讹紝涓嶆妸澶辫触璁℃暟绠椾袱閬?  ---
+  duration_ms: 0.086
+  type: 'test'
+  ...
+# Subtest: 宸叉仮澶嶆椂杩熷埌鐨?setRetryDelay 涓嶄細鎶婄姸鎬佹敼鍥炪€岄噸璇曚腑銆?ok 161 - 宸叉仮澶嶆椂杩熷埌鐨?setRetryDelay 涓嶄細鎶婄姸鎬佹敼鍥炪€岄噸璇曚腑銆?  ---
+  duration_ms: 0.1545
+  type: 'test'
+  ...
+# Subtest: normalizes an HTTP platform address
+ok 162 - normalizes an HTTP platform address
+  ---
+  duration_ms: 1.4496
+  type: 'test'
+  ...
+# Subtest: rejects unsupported or credential-bearing addresses
+ok 163 - rejects unsupported or credential-bearing addresses
+  ---
+  duration_ms: 0.8562
+  type: 'test'
+  ...
+# Subtest: reads the platform health contract
+ok 164 - reads the platform health contract
+  ---
+  duration_ms: 106.4281
+  type: 'test'
+  ...
+# Subtest: claims a task using the authenticated device route
+ok 165 - claims a task using the authenticated device route
+  ---
+  duration_ms: 45.7363
+  type: 'test'
+  ...
+# Subtest: renews a running task lease with the lease token
+ok 166 - renews a running task lease with the lease token
+  ---
+  duration_ms: 2.6246
+  type: 'test'
+  ...
+# Subtest: reports and reads task execution events
+ok 167 - reports and reads task execution events
+  ---
+  duration_ms: 38.2498
+  type: 'test'
+  ...
+# Subtest: requeues a failed task for retry
+ok 168 - requeues a failed task for retry
+  ---
+  duration_ms: 3.9788
+  type: 'test'
+  ...
+# Subtest: cancels a running task through the platform client
+ok 169 - cancels a running task through the platform client
+  ---
+  duration_ms: 3.7841
+  type: 'test'
+  ...
+# Subtest: 瑙ｆ瀽鍗曟潯浜嬩欢锛屽彇鍑轰簨浠跺悕涓庢暟鎹?ok 170 - 瑙ｆ瀽鍗曟潯浜嬩欢锛屽彇鍑轰簨浠跺悕涓庢暟鎹?  ---
+  duration_ms: 1.4373
+  type: 'test'
+  ...
+# Subtest: 澶氳 data 鎸夋崲琛屾嫾鎺ワ紝绗﹀悎 SSE 瑙勮寖
+ok 171 - 澶氳 data 鎸夋崲琛屾嫾鎺ワ紝绗﹀悎 SSE 瑙勮寖
+  ---
+  duration_ms: 0.2947
+  type: 'test'
+  ...
+# Subtest: 鏈敹瀹岀殑鍧楃暀鍦ㄧ紦鍐插尯锛屼笉浼氭彁鍓嶆垚浜嬩欢
+ok 172 - 鏈敹瀹岀殑鍧楃暀鍦ㄧ紦鍐插尯锛屼笉浼氭彁鍓嶆垚浜嬩欢
+  ---
+  duration_ms: 0.7772
+  type: 'test'
+  ...
+# Subtest: 娉ㄩ噴琛屼笌绌哄瓧娈典笉鎴愪簨浠讹紙浠ｇ悊淇濇椿甯哥敤娉ㄩ噴锛?ok 173 - 娉ㄩ噴琛屼笌绌哄瓧娈典笉鎴愪簨浠讹紙浠ｇ悊淇濇椿甯哥敤娉ㄩ噴锛?  ---
+  duration_ms: 0.2635
+  type: 'test'
+  ...
+# Subtest: \\r 涓?\\n 钀藉湪涓嶅悓鍒嗙墖鏃朵笉浼氳璇垽鎴愪簨浠惰竟鐣?ok 174 - \\r 涓?\\n 钀藉湪涓嶅悓鍒嗙墖鏃朵笉浼氳璇垽鎴愪簨浠惰竟鐣?  ---
+  duration_ms: 0.1923
+  type: 'test'
+  ...
+# Subtest: CRLF 鍒嗛殧绗﹀悓鏍疯В鏋愬緱鍑烘潵
+ok 175 - CRLF 鍒嗛殧绗﹀悓鏍疯В鏋愬緱鍑烘潵
+  ---
+  duration_ms: 0.1878
+  type: 'test'
+  ...
+# Subtest: 涓€娆″垎鐗囧彲鍚鏉′簨浠讹紝鎸夐『搴忓叏閮ㄨ繑鍥?ok 176 - 涓€娆″垎鐗囧彲鍚鏉′簨浠讹紝鎸夐『搴忓叏閮ㄨ繑鍥?  ---
+  duration_ms: 0.2698
+  type: 'test'
+  ...
+# Subtest: 瀛楁鍊煎彧鍘绘帀涓€涓墠瀵肩┖鏍硷紝淇濈暀鍏朵綑鍐呭
+ok 177 - 瀛楁鍊煎彧鍘绘帀涓€涓墠瀵肩┖鏍硷紝淇濈暀鍏朵綑鍐呭
+  ---
+  duration_ms: 0.1088
+  type: 'test'
+  ...
+# Subtest: 浠庣湡瀹炵鐐规帴鏀朵簨浠讹紝骞跺甫涓婄害瀹氱殑璇锋眰澶?ok 178 - 浠庣湡瀹炵鐐规帴鏀朵簨浠讹紝骞跺甫涓婄害瀹氱殑璇锋眰澶?  ---
+  duration_ms: 203.919
+  type: 'test'
+  ...
+# Subtest: 绔偣杩斿洖闈?200 鏃跺洖璋冪姸鎬佺爜锛屽苟鎸夐€€閬块樁姊噸杩?ok 179 - 绔偣杩斿洖闈?200 鏃跺洖璋冪姸鎬佺爜锛屽苟鎸夐€€閬块樁姊噸杩?  ---
+  duration_ms: 185.7708
+  type: 'test'
+  ...
+# Subtest: 鏈嶅姟绔叧闂繛鎺ュ悗鑷姩閲嶈繛骞堕噸鏂版媺鍙栧揩鐓?ok 180 - 鏈嶅姟绔叧闂繛鎺ュ悗鑷姩閲嶈繛骞堕噸鏂版媺鍙栧揩鐓?  ---
+  duration_ms: 93.8441
+  type: 'test'
+  ...
+# Subtest: 闈欓粯瓒呮椂浼氫富鍔ㄩ噸杩烇紝涓嶄細涓€鐩存寕鍦ㄦ閾捐矾涓?ok 181 - 闈欓粯瓒呮椂浼氫富鍔ㄩ噸杩烇紝涓嶄細涓€鐩存寕鍦ㄦ閾捐矾涓?  ---
+  duration_ms: 282.0708
+  type: 'test'
+  ...
+# Subtest: stop() 涔嬪悗涓嶅啀閲嶈繛
+ok 182 - stop() 涔嬪悗涓嶅啀閲嶈繛
+  ---
+  duration_ms: 185.2271
+  type: 'test'
+  ...
+# Subtest: computeNextRun: 姣忓ぉ瀹氭椂锛屼粖澶╂湭杩囧垯鍙栦粖澶?ok 183 - computeNextRun: 姣忓ぉ瀹氭椂锛屼粖澶╂湭杩囧垯鍙栦粖澶?  ---
+  duration_ms: 5.0528
+  type: 'test'
+  ...
+# Subtest: computeNextRun: 姣忓ぉ瀹氭椂锛屼粖澶╁凡杩囧垯鍙栨槑澶?ok 184 - computeNextRun: 姣忓ぉ瀹氭椂锛屼粖澶╁凡杩囧垯鍙栨槑澶?  ---
+  duration_ms: 0.1678
+  type: 'test'
+  ...
+# Subtest: computeNextRun: 鎸囧畾鏄熸湡鍑狅紝璺宠繃涓嶅懡涓殑澶?ok 185 - computeNextRun: 鎸囧畾鏄熸湡鍑狅紝璺宠繃涓嶅懡涓殑澶?  ---
+  duration_ms: 0.1573
+  type: 'test'
+  ...
+# Subtest: computeNextRun: 闂撮殧浠诲姟鎸夊垎閽熺疮鍔?ok 186 - computeNextRun: 闂撮殧浠诲姟鎸夊垎閽熺疮鍔?  ---
+  duration_ms: 0.0863
+  type: 'test'
+  ...
+# Subtest: validateTask: 鎷掔粷绌哄悕绉颁笌绌烘寚浠?ok 187 - validateTask: 鎷掔粷绌哄悕绉颁笌绌烘寚浠?  ---
+  duration_ms: 0.5401
+  type: 'test'
+  ...
+# Subtest: validateTask: 鎷掔粷闈炴硶鏃堕棿
+ok 188 - validateTask: 鎷掔粷闈炴硶鏃堕棿
+  ---
+  duration_ms: 0.2151
+  type: 'test'
+  ...
+# Subtest: validateTask: 鎷掔粷闈炴硶闂撮殧
+ok 189 - validateTask: 鎷掔粷闈炴硶闂撮殧
+  ---
+  duration_ms: 0.0943
+  type: 'test'
+  ...
+# Subtest: LocalTaskStore: 澧炴敼鍒犱笌涓嬫杩愯鏃堕棿
+ok 190 - LocalTaskStore: 澧炴敼鍒犱笌涓嬫杩愯鏃堕棿
+  ---
+  duration_ms: 21.1529
+  type: 'test'
+  ...
+# Subtest: LocalTaskStore: 璁板綍鍐欏叆杞浆涓婇檺
+ok 191 - LocalTaskStore: 璁板綍鍐欏叆杞浆涓婇檺
+  ---
+  duration_ms: 300.7939
+  type: 'test'
+  ...
+# Subtest: canonicalizes nested object keys and creates stable fingerprints
+ok 192 - canonicalizes nested object keys and creates stable fingerprints
+  ---
+  duration_ms: 2.8326
+  type: 'test'
+  ...
+# Subtest: executes a granted read-only tool without approval
+ok 193 - executes a granted read-only tool without approval
+  ---
+  duration_ms: 0.8121
+  type: 'test'
+  ...
+# Subtest: rejects a tool missing from the agent grants
+ok 194 - rejects a tool missing from the agent grants
+  ---
+  duration_ms: 0.6072
+  type: 'test'
+  ...
+# Subtest: requires an exact consumed approval for a high-risk action
+ok 195 - requires an exact consumed approval for a high-risk action
+  ---
+  duration_ms: 0.383
+  type: 'test'
+  ...
+# Subtest: 缂哄繀濉瓧娈典細琚嫆缁濓紝涓旈敊璇噷鎸囧嚭浜嗘槸鍝釜瀛楁
+ok 196 - 缂哄繀濉瓧娈典細琚嫆缁濓紝涓旈敊璇噷鎸囧嚭浜嗘槸鍝釜瀛楁
+  ---
+  duration_ms: 0.3547
+  type: 'test'
+  ...
+# Subtest: 绫诲瀷涓嶇浼氳鎷掔粷
+ok 197 - 绫诲瀷涓嶇浼氳鎷掔粷
+  ---
+  duration_ms: 0.3196
+  type: 'test'
+  ...
+# Subtest: 鏋氫妇澶栫殑鍙栧€间細琚嫆缁?ok 198 - 鏋氫妇澶栫殑鍙栧€间細琚嫆缁?  ---
+  duration_ms: 0.2811
+  type: 'test'
+  ...
+# Subtest: 瀛楃涓查暱搴︿笂涓嬮檺浼氱敓鏁?ok 199 - 瀛楃涓查暱搴︿笂涓嬮檺浼氱敓鏁?  ---
+  duration_ms: 0.5389
+  type: 'test'
+  ...
+# Subtest: 澶瑰甫鏈０鏄庡瓧娈典細琚嫆缁濓紝鑰屼笉鏄潤榛樺拷鐣?ok 200 - 澶瑰甫鏈０鏄庡瓧娈典細琚嫆缁濓紝鑰屼笉鏄潤榛樺拷鐣?  ---
+  duration_ms: 0.5163
+  type: 'test'
+  ...
+# Subtest: 鏈０鏄?additionalProperties 鐨勫伐鍏蜂笉闄愬埗鏈煡瀛楁
+ok 201 - 鏈０鏄?additionalProperties 鐨勫伐鍏蜂笉闄愬埗鏈煡瀛楁
+  ---
+  duration_ms: 0.5626
+  type: 'test'
+  ...
+# Subtest: 鏈０鏄?schema 鐨勫伐鍏烽粯璁ゅ鏉撅紙涓嶇害鏉熷弬鏁帮級
+ok 202 - 鏈０鏄?schema 鐨勫伐鍏烽粯璁ゅ鏉撅紙涓嶇害鏉熷弬鏁帮級
+  ---
+  duration_ms: 0.2702
+  type: 'test'
+  ...
+# Subtest: 鍏ュ弬涓嶆槸瀵硅薄浼氳鎷掔粷
+ok 203 - 鍏ュ弬涓嶆槸瀵硅薄浼氳鎷掔粷
+  ---
+  duration_ms: 0.279
+  type: 'test'
+  ...
+# Subtest: 闈炴硶鍙傛暟鍦ㄨ姹傚鎵逛箣鍓嶅氨琚尅涓?ok 204 - 闈炴硶鍙傛暟鍦ㄨ姹傚鎵逛箣鍓嶅氨琚尅涓?  ---
+  duration_ms: 0.1365
+  type: 'test'
+  ...
+# Subtest: validateArgs 鍙洿鎺ョ敤浜庡睍绀猴紝杩斿洖閫愭潯鍘熷洜
+ok 205 - validateArgs 鍙洿鎺ョ敤浜庡睍绀猴紝杩斿洖閫愭潯鍘熷洜
+  ---
+  duration_ms: 0.1283
+  type: 'test'
+  ...
+1..205
+# tests 205
+# suites 0
+# pass 205
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2449.5457
+EXIT=0

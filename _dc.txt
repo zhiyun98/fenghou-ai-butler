@@ -1,0 +1,25 @@
+﻿=== STAT ===
+ app/job-runtime.cjs       |   9 ++
+ app/main.cjs              | 217 +++++++++++++++++++++++++++++++++++++++++++---
+ app/preload.cjs           |   8 ++
+ app/task-scheduler.cjs    |   4 +
+ src/App.tsx               |  19 +++-
+ src/InboxPanel.tsx        | 110 ++++++++++++++++++++++-
+ src/styles.css            |  25 ++++++
+ test/job-runtime.test.cjs |   5 +-
+ 8 files changed, 378 insertions(+), 19 deletions(-)
+=== new IPC channels added ===
++const { JobCheckpointStore } = require('./job-checkpoint.cjs')
++const { createJobRunner } = require('./job-runtime.cjs')
++  localJobCheckpoints.clear()
++    localJobCheckpoints.load()
++    localJobCheckpoints.sweep()
++const localJobCheckpoints = new JobCheckpointStore({
++  getPath: () => path.join(requireUserDir(), 'jobs.json'),
++ * 鍚庡彴浣滀笟鐨勫伐鍏蜂綋楠岀増锛氬彧鍒ゆ柇銆岃涓嶈瀹℃壒銆嶏紝**涓嶆墽琛?*銆?+ * 鎵ц涓庡惁鐢?job-runtime 鍐冲畾 鈥斺€?瀹冨彧鏈夊湪 deferred-approval 鐨?consume() 鎴愬姛涔嬪悗
++ * 鍚庡彴浣滀笟杩愯鏃讹細鎶娿€岃窇 鈫?閬囧伐鍏疯瀹℃壒 鈫?鎸傝捣瀛樻柇鐐?鈫?鑰佹澘鎵瑰噯鍚庝粠鏂偣缁窇銆嶄覆璧锋潵銆?+ * 璇﹁ app/job-runtime.cjs銆傛澶勫彧鍋氳閰嶏紝涓嶆斁浠讳綍鍒ゆ柇閫昏緫銆?+ */
++const jobRunner = createJobRunner({
++  checkpoints: localJobCheckpoints,
++ *   - 涓嶅紑宸ュ叿锛堥粯璁わ級锛氬彧璁╂ā鍨嬩骇鍑轰竴娈垫枃瀛椼€傚揩锛屼篃瓒冲鏃ユ姤 / 鎽樿杩欑被鍦烘櫙銆?+ *   - 寮€浜嗗伐鍏凤細璧?jobRunner銆傛ā鍨嬫兂璋冨伐鍏锋椂浣滀笟浼?*鎸傝捣**骞跺瓨鏂偣锛?+ *     绛夎€佹澘鍦ㄦ敹浠剁鎵瑰噯鍚庢墠浠庢柇鐐规帴鐫€璺?鈥斺€?杩欐槸銆屽紓姝ヤ篃瑕佽繃瀹℃壒闂ㄣ€嶇殑瀹炵幇锛?+ *     涓嶆槸缁欏悗鍙颁綔涓氬彂涓€寮犱竾鑳介€氳璇併€?+ */
++    const out = await jobRunner.start({
++async function resumeApprovedJobs() {

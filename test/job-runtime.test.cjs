@@ -97,7 +97,10 @@ test('不需要工具：直接跑完，不留断点也不挂起', async () => {
   assert.equal(out.done, true)
   assert.equal(out.text, '今天的天气不错')
   assert.equal(executed.length, 0)
-  assert.equal(delivered.length, 0)
+  // 跑完的产物要投进收件箱（阶段 A 的约定：异步跑完的东西交给老板批量处置），
+  // 否则作业跑完了老板也看不见 —— 所以这里必须是 1，不是 0。
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].text, '今天的天气不错')
   assert.equal(checkpoints.list().length, 0)
 })
 

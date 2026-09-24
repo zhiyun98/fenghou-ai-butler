@@ -1,0 +1,13 @@
+﻿=== LOG ===
+d21d192 feat(job-runtime): 鍚庡彴浣滀笟鍙寕璧?鎭㈠ 鈥斺€?寮傛涔熻杩囧鎵归棬锛堥樁娈?B1 缂栨帓锛?ba8aba6 WIP: 淇濆瓨寮傛瀹℃壒浣滀笟寮曟搸 job-runtime + TOOL_SUSPENDED 绌块€忥紙闃叉矙绠卞洖婊氫繚鍏紝娴嬭瘯 8/11锛屼綑鑰呭緟淇級
+206a7fc docs: 鐢ㄥ疄娴嬫暟瀛楁浛鎹㈣繃鏃剁殑 73/73锛?94/194锛夛紝骞朵慨姝ｆ帰閽?--selftest 棰勬湡杈撳嚭
+98d588d feat(deferred-approval): 鎸佷箙鍖栧欢鏈熷鎵?+ 浣滀笟鏂偣锛堥樁娈?B1 鍦板熀锛?fa86ec4 S0: 閲嶅缓楠岃瘉閾捐矾锛堟帰閽?runbook/WSL 鑴氭湰锛夊苟琛?external.cjs 宸ュ叿鍥炶矾鐪?socket 娴嬭瘯
+0f65a4d feat(s0): external 妗ユ帴琛ュ伐鍏峰洖璺笌 Bearer 閴存潈锛岄檮鐪?socket 闆嗘垚娴嬭瘯
+=== KEY FILES IN HEAD ===
+IN-HEAD   app/job-runtime.cjs
+IN-HEAD   test/job-runtime.test.cjs
+IN-HEAD   scripts/verify-agent-bridge.cjs
+IN-HEAD   docs/architecture/0003-s0-runbook.md
+IN-HEAD   scripts/wsl-bootstrap-bases.sh
+IN-HEAD   scripts/wsl-net-check.sh
+IN-HEAD   docs/architecture/0003-agent-base-integration.md
