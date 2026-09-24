@@ -41,6 +41,7 @@ const { ControlledWriter } = require('./writer.cjs')
 const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
 const { createTray } = require('./tray.cjs')
 const { InboxStore } = require('./inbox.cjs')
+const { profileFor, summary: roleProfileSummary } = require('./role-profile.cjs')
 const { IndustryRoleStore } = require('./industry-roles.cjs')
 const { DeferredApprovalStore } = require('./deferred-approval.cjs')
 const { JobCheckpointStore } = require('./job-checkpoint.cjs')
@@ -4143,6 +4144,19 @@ ipcMain.handle('industryRole:clear', () => {
   return { ok: industryRoleStore.persist() }
 })
 
+/* ---------------- 行业信息分包（选完角色后主界面展示什么）
+   纯静态数据，无副作用、不落盘、不涉及工具授权。
+   ⚠️ 未登录也返回得出来（给的是通用包）—— 它只影响「显示什么」，
+      挡在它前面会让界面白屏，比"信息不贴切"严重得多。 */
+ipcMain.handle('roleProfile:get', (_e, roleId) => {
+  // 不传 roleId 就用当前用户选的角色 —— 界面大多数时候只关心这个
+  const key = roleId == null || roleId === '' ? industryRoleStore.current().id : roleId
+  return profileFor(key)
+})
+
+/** 每个角色的信息包概览（自检 / 调试用，不含正文） */
+ipcMain.handle('roleProfile:summary', () => roleProfileSummary())
+
 /* ============================================================
  * 账户与登录
  * ============================================================ */
@@ -5613,6 +5627,71 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             console.log('[shot] dark computed=' + JSON.stringify(darkProbe))
             await capture('03-dark')
             console.log('[shot] theme captured = ' + dark)
+
+            /* 行业速览：两个主题各截一张。
+               这一页全是静态资料卡片，浅色下的分色（坑=警示黄 / 模板=主题蓝）
+               和深色下的对比度都必须用眼睛看过才算数 —— 卡片边框在深色里
+               最容易糊成一片。顺带核对新视图不产生滚动溢出。 */
+            await pickTheme(0)
+            const openProfile = async () =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const btn = [...document.querySelectorAll('.section-menu button')]
+                     .find((b) => (b.textContent || '').includes('行业速览'))
+                   if (btn) { btn.click(); await sleep(700) }
+                   const panel = document.querySelector('.role-profile-panel')
+                   return {
+                     panel: !!panel,
+                     headline: (document.querySelector('.rp-head-text h2')?.textContent || '').trim(),
+                     cards: document.querySelectorAll('.rp-card').length,
+                     types: [...document.querySelectorAll('.rp-card')].map((c) =>
+                       [...c.classList].filter((x) => x !== 'rp-card').join('')),
+                     tabs: [...document.querySelectorAll('.rp-tab')].map((b) => b.textContent.trim()),
+                     // 溢出检查：祖先 .workspace-view 是 overflow:hidden，
+                     // 面板自己必须能滚，否则底部内容被裁掉、用户够不到。
+                     overflow: panel
+                       ? { x: panel.scrollWidth - panel.clientWidth, y: panel.scrollHeight - panel.clientHeight }
+                       : null,
+                     scrollable: panel
+                       ? panel.scrollHeight > panel.clientHeight &&
+                         getComputedStyle(panel).overflowY !== 'visible'
+                       : null,
+                   }
+                 })()`,
+              )
+            const profileProbe = await openProfile()
+            console.log('[shot] profile probe=' + JSON.stringify(profileProbe))
+            await new Promise((r) => setTimeout(r, 300))
+            await capture('04-profile-light')
+            /* 深色：直接改 data-theme。
+               这里不能再走 pickTheme（它靠设置面板里的 .seg-item），
+               面板此时是关着的 —— 之前踩过一次「两张截图一模一样」。 */
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await new Promise((r) => setTimeout(r, 500))
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            const profileDark = await w.webContents.executeJavaScript(
+              `(() => {
+                 const el = document.querySelector('.rp-card.pitfall')
+                 const t = document.querySelector('.rp-card.template')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   pitfallBorder: el ? getComputedStyle(el).borderLeftColor : '(none)',
+                   pitfallBg: el ? getComputedStyle(el).backgroundColor : '(none)',
+                   templateBorder: t ? getComputedStyle(t).borderLeftColor : '(none)',
+                   body: getComputedStyle(document.body).backgroundColor,
+                 }
+               })()`,
+            )
+            console.log('[shot] profile dark computed=' + JSON.stringify(profileDark))
+            await capture('05-profile-dark')
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
           } catch (e) {
             console.error('[shot] 截图失败: ' + (e && e.message))
           }

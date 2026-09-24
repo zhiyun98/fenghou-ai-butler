@@ -154,6 +154,12 @@ const api = {
   industryRoleSelect: (roleId) => ipcRenderer.invoke('industryRole:select', roleId),
   industryRoleClear: () => ipcRenderer.invoke('industryRole:clear'),
 
+  /* ---------------- 行业信息分包 ----------------
+     选完角色后主界面展示什么（该知道的事 / 常踩的坑 / 模板 / 术语）。
+     纯展示数据，不涉及工具授权 —— 看了不等于能用。 */
+  roleProfileGet: (roleId) => ipcRenderer.invoke('roleProfile:get', roleId),
+  roleProfileSummary: () => ipcRenderer.invoke('roleProfile:summary'),
+
   /* ---------------- 待批动作（延期审批） ----------------
      后台作业跑到工具调用处会停下，把「想做什么」摆在这里等批准。
      ⚠️ 批准 ≠ 当场执行：真正的动作由主进程在下一步发起，

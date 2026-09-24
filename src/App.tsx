@@ -14,6 +14,7 @@ import type { PlatformAgent, AgentChoice } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
 import { LocalTaskScheduler } from './LocalTaskScheduler'
 import { InboxPanel } from './InboxPanel'
+import { RoleProfilePanel } from './RoleProfilePanel'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -24,6 +25,7 @@ import QRCode from 'qrcode'
 import {
   IconAlert,
   IconArrowUp,
+  IconBook,
   IconCheck,
   IconCheckDot,
   IconDatabase,
@@ -471,6 +473,11 @@ interface FenghouApi {
   industryRoleHasSelection: () => Promise<boolean>
   industryRoleSelect: (roleId: string) => Promise<{ ok: boolean; message?: string; role?: unknown }>
   industryRoleClear: () => Promise<{ ok: boolean }>
+
+  /* 行业信息分包：选完角色后该行业「该知道的事 / 常踩的坑 / 模板 / 术语」
+     ⚠️ 纯展示数据，不含任何可执行能力，与工具授权、审批门无关 */
+  roleProfileGet: (roleId?: string) => Promise<unknown>
+  roleProfileSummary: () => Promise<unknown>
 
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
@@ -938,7 +945,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile'>('chat')
 
   /**
    * 收件箱待处置数 + 待批动作数（侧边栏角标）。
@@ -1290,6 +1297,7 @@ export default function App() {
     tasks: '任务调度',
     knowledge: '知识中心',
     inbox: '收件箱',
+    profile: '行业速览',
   }
 
   /* ---------------- 发送 ---------------- */
@@ -2026,6 +2034,15 @@ export default function App() {
               setWorkspaceView('knowledge')
             }}
           />
+          {/* 行业速览：选完行业角色后「这一行该知道的事」。
+              它和上面几项不同 —— 上面是功能入口，这一项是**资料**。
+              放在导航里而不是藏进菜单，是为了让新用户第一眼就看见「选的角色有用」。 */}
+          <MenuItem
+            icon={<IconBook size={16} />}
+            label="行业速览"
+            active={workspaceView === 'profile'}
+            onClick={() => setWorkspaceView('profile')}
+          />
         </div>
 
         <div className="legacy-sidebar-module">
@@ -2537,6 +2554,22 @@ export default function App() {
             <InboxPanel onClose={() => setWorkspaceView('chat')} onChanged={() => void refreshInboxPending()} />
           )}
           {workspaceView === 'knowledge' && <KnowledgeCenterView wsRoot={wsRoot} rootName={rootName} relDir={relDir} entries={entries} kb={kb} kbProgress={kbProgress} wr={wr} onPick={() => void pickWorkspace()} onRevoke={() => void revoke()} onOpen={(entry) => void openEntry(entry)} onUp={goUp} onBuild={() => void doBuildIndex()} onCancel={() => void doCancelIndex()} onClear={() => void doClearIndex()} onToggleWrite={(enabled) => void toggleWrite(enabled)} onUndo={() => void doUndoWrite()} />}
+          {/* 行业速览：把卡片文字填进输入框（**不覆盖已写的草稿**，也不自动发送）——
+              走的是和手打完全一样的通道，审批门照旧。 */}
+          {workspaceView === 'profile' && (
+            <RoleProfilePanel
+              onClose={() => setWorkspaceView('chat')}
+              onUseHint={(text) => {
+                setWorkspaceView('chat')
+                if (input.trim()) {
+                  setInput((prev) => prev.replace(/\s*$/, '') + '\n\n' + text)
+                } else {
+                  setInput(text)
+                }
+                setNotice('已填入输入框，可先修改再发送。')
+              }}
+            />
+          )}
           {auth.localOnly && ['agents', 'workspace'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
         </div>}
 

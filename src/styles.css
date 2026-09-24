@@ -478,8 +478,7 @@ body,
 .workspace-view .panel-body,
 .workspace-view .platform-panel,
 .workspace-view .agent-panel,
-.workspace-view .task-center-panel { min-height: 0; overflow: auto; }
-.workspace-view .task-create,
+.workspace-view .task-center-panel { min-height: 0; overflow: auto; }.workspace-view .task-create,
 .workspace-view .agent-form { padding: 20px 28px 0; }
 .workspace-view .agent-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .workspace-view .agent-form > textarea,
@@ -2655,6 +2654,102 @@ button.runtime-card { cursor: pointer; }
   font-style: normal; font-size: var(--fs-2xs); padding: 1px 6px; border-radius: 999px;
   background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border);
 }
+/* ============================================================
+ * 行业速览（Role Profile）—— 一人公司 · 角色驱动
+ * 独立类名 rp-*，不参与工具授权行 / 能力卡片的自检统计
+ * ============================================================ */
+.role-profile-panel {
+  padding: 22px 28px 40px; max-width: 920px;
+  /* 注意用 flex 而不是 grid：grid 默认 align-content:stretch，
+     子项（免责条 / 列表）会被拉高撑满剩余空间，出现大片空白。 */
+  display: flex; flex-direction: column; gap: 14px;
+  align-items: stretch; justify-content: flex-start;
+  /* 🔴 滚动必须由本面板自己承担：祖先 .workspace-view 是 overflow:hidden，
+     面板若不滚，超出视口的内容会被直接裁掉、用户够不到底部的卡片。
+     min-height:0 是关键 —— flex 子项默认 min-height:auto 会撑着不收缩。 */
+  min-height: 0; overflow-y: auto; overflow-x: hidden;
+}
+.role-profile-panel > * { flex: none; }
+.rp-head { display: flex; align-items: flex-start; gap: 12px; }
+.rp-head > svg { color: var(--accent); margin-top: 3px; flex: none; }
+.rp-head-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.rp-head-text h2 {
+  margin: 0; font-size: var(--fs-xl); font-weight: 600;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.rp-head-text p { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+/* 角色信息包缺失时退回通用包 —— 标明，免得用户以为「就这些」是给他定制的 */
+.rp-fallback-tag {
+  font-size: var(--fs-2xs); font-weight: 500; padding: 1px 7px; border-radius: 999px;
+  background: var(--panel-3); color: var(--text-3); border: 1px solid var(--border);
+}
+
+/* 「资料 ≠ 授权」这条必须说清楚：否则用户会以为点卡片等于让 AI 自动干活 */
+.rp-disclaimer {
+  display: flex; align-items: flex-start; gap: 8px;
+  border: 1px solid var(--warn-border); background: var(--warn-soft);
+  border-radius: var(--radius); padding: 10px 12px;
+  font-size: var(--fs-xs); line-height: 1.6; color: var(--text-2);
+}
+.rp-disclaimer > svg { flex: none; margin-top: 2px; color: var(--warn); }
+.rp-disclaimer strong { color: var(--warn); }
+
+.rp-notice { font-size: var(--fs-xs); color: var(--warn); }
+
+.rp-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.rp-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--panel);
+  color: var(--text-2); font-size: var(--fs-sm); cursor: pointer;
+}
+.rp-tab:hover { border-color: var(--border-strong); }
+.rp-tab.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.rp-tab-count {
+  min-width: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--panel-3); color: var(--text-2);
+  font-size: var(--fs-2xs); line-height: 16px; text-align: center;
+}
+.rp-tab.active .rp-tab-count { background: var(--accent); color: #fff; }
+
+.rp-list { display: grid; gap: 10px; }
+.rp-empty {
+  padding: 28px; text-align: center; color: var(--text-3);
+  font-size: var(--fs-sm); border: 1px dashed var(--border); border-radius: var(--radius);
+}
+
+.rp-card {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); padding: 12px 14px; display: grid; gap: 8px;
+}
+/* 四种卡片刻意做出差异：坑要刺眼（左沿警示色），模板要像能动手 */
+.rp-card.pitfall { border-left: 3px solid var(--warn); background: var(--warn-soft); }
+.rp-card.template { border-left: 3px solid var(--accent); }
+.rp-card.term { border-left: 3px solid var(--border-strong); }
+
+.rp-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rp-card-icon { display: inline-flex; color: var(--text-3); flex: none; }
+.rp-card.pitfall .rp-card-icon { color: var(--warn); }
+.rp-card.template .rp-card-icon { color: var(--accent); }
+.rp-card-title { font-size: var(--fs-md); font-weight: 600; color: var(--text); }
+.rp-card-tag {
+  font-size: var(--fs-2xs); padding: 1px 7px; border-radius: 999px;
+  background: var(--panel-3); color: var(--text-3); border: 1px solid var(--border);
+}
+.rp-card.pitfall .rp-card-tag { background: transparent; color: var(--warn); border-color: var(--warn-border); }
+.rp-card-hint { font-size: var(--fs-2xs); color: var(--text-3); margin-left: auto; }
+
+.rp-card-items { margin: 0; padding-left: 18px; display: grid; gap: 5px; }
+.rp-card-items li { font-size: var(--fs-sm); line-height: 1.7; color: var(--text-2); }
+
+.rp-card-foot {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-top: 2px; border-top: 1px dashed var(--border);
+}
+.rp-card-foot-note { font-size: var(--fs-2xs); color: var(--text-3); }
+
+.rp-foot { margin: 0; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.7; }
+
 /* 窗口行为开关。类名与 .tool-row / .ability-* 分开，
    免得被「工具授权区行数」的自检断言统计进去。 */
 .behavior-row {
