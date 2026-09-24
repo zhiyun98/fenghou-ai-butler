@@ -4494,6 +4494,15 @@ app.whenReady().then(async () => {
 
   /* ---- 自检模式：加载页面 → 断言渲染与桥接 → 退出 ---- */
   if (isSmokeTest) {
+    // 渲染进程的错误默认是看不见的：一旦 React 没挂上，#root 就是空的，
+    // 报出来只有一堆「元素找不到」，得逐个反推。这里把渲染侧的报错转出来，
+    // 让失败原因一眼可见。（用 once 之外的方式会刷屏，只收 error 级）
+    w.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+      if (level >= 2) console.error('[renderer] ' + message + ' @' + sourceId + ':' + line)
+    })
+    w.webContents.on('render-process-gone', (_e, details) =>
+      console.error('[renderer-gone] ' + JSON.stringify(details)),
+    )
     // 先把「应用实际在读哪里」打出来 —— 登录态类断言失败时，
     // 第一个要排除的就是数据目录与预期不一致。
     const accFile = path.join(USER_ROOT(), 'accounts.json')

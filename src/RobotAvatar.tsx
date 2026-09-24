@@ -63,17 +63,38 @@ const SHARED_MAX = 1024
 
 let sharedRenderer: THREE.WebGLRenderer | null = null
 let sharedEnv: THREE.Texture | null = null
+/** 已判定拿不到 WebGL —— 记住它，别每次渲染都重试一遍（会刷爆控制台） */
+let webglUnavailable = false
 
-function getSharedRenderer(): THREE.WebGLRenderer {
+/**
+ * 🔴 拿 WebGL 上下文**必须**包在 try 里。
+ *
+ * 无独显 / 远程桌面 / 旧驱动 / GPU 被禁时，`new THREE.WebGLRenderer()` 会直接抛
+ * `Error creating WebGL context`。这个异常如果在 React 渲染期冒出去，会**卸载整棵树**
+ * —— 用户看到的不是「机器人画不出来」，而是整个应用白屏（实测：冒烟里 #root 为空、
+ * 40+ 条断言连坐失败）。
+ *
+ * 所以这里失败就返回 null，让调用方走静态兜底（RobotMascot / 留白）。
+ * 机器人是装饰，绝不能因为它把主界面拖下水。
+ */
+function getSharedRenderer(): THREE.WebGLRenderer | null {
   if (sharedRenderer) return sharedRenderer
-  const renderer = new THREE.WebGLRenderer({
-    alpha: true,
-    antialias: true,
-    powerPreference: 'low-power',
-    // 必须开：渲染结果要在同一帧里 drawImage 出去，
-    // 否则 drawingBuffer 在 compositing 后已被清空，读到空白。
-    preserveDrawingBuffer: true,
-  })
+  if (webglUnavailable) return null
+  let renderer: THREE.WebGLRenderer
+  try {
+    renderer = new THREE.WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      powerPreference: 'low-power',
+      // 必须开：渲染结果要在同一帧里 drawImage 出去，
+      // 否则 drawingBuffer 在 compositing 后已被清空，读到空白。
+      preserveDrawingBuffer: true,
+    })
+  } catch (err) {
+    webglUnavailable = true
+    console.warn('[RobotAvatar] 无法创建 WebGL 上下文，3D 形象降级为静态兜底', err)
+    return null
+  }
   renderer.setPixelRatio(1)
   renderer.setSize(SHARED_MAX, SHARED_MAX, false)
   // 白瓷材质需要电影级色调映射，否则高光死白、没有体积
@@ -110,6 +131,8 @@ let lastTs = 0
 
 function renderView(view: View) {
   const renderer = getSharedRenderer()
+  // 拿不到 WebGL 就静默跳过：2D 画布保持空白，不抛异常、不影响任何别的东西
+  if (!renderer) return
   const px = Math.max(1, Math.round(Math.min(view.cssSize * view.dpr, SHARED_MAX)))
   renderer.setViewport(0, 0, px, px)
   renderer.render(view.scene, view.camera)
@@ -212,7 +235,14 @@ export function RobotAvatar({
     if (!ctx) return
     host.appendChild(canvas)
 
+    // 无 WebGL 时到此为止：画布留着（尺寸已撑好，不塌版），但不建场景、不进主循环。
+    // 上层 RobotFigure 会据此显示静态兜底形象。
     const renderer = getSharedRenderer()
+    if (!renderer) {
+      return () => {
+        canvas.remove()
+      }
+    }
 
     const scene = new THREE.Scene()
     scene.environment = sharedEnv
