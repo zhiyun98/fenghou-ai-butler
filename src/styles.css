@@ -2666,6 +2666,23 @@ button.runtime-card { cursor: pointer; }
 .local-task-form h3 { margin: 0 0 2px; }
 .local-task-form-actions { display: flex; gap: 10px; }
 
+/* 「允许调用工具」开关：独立类名，不参与工具授权行的统计 */
+.task-allow-tools {
+  display: flex; align-items: flex-start; gap: 10px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-1); padding: 10px 12px; cursor: pointer;
+}
+.task-allow-tools input { margin-top: 2px; flex: none; }
+.task-allow-tools span { display: flex; flex-direction: column; gap: 3px; }
+.task-allow-tools strong { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.task-allow-tools em {
+  font-style: normal; font-size: var(--fs-xs); line-height: 1.6; color: var(--text-2);
+}
+.task-badge.tools {
+  font-size: var(--fs-xs); padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--warn-border); background: var(--warn-soft); color: var(--warn);
+}
+
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; width: max-content; }
 .seg button { border: 0; background: var(--panel); color: var(--text-2); padding: 7px 14px; font-size: var(--fs-sm); cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--border); }
