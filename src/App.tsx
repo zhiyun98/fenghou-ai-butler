@@ -4,6 +4,7 @@ import { ChannelPanel } from './ChannelPanel'
 import type { ChannelStatus } from './ChannelPanel'
 import { AuthScreen } from './AuthScreen'
 import type { AuthStatus, AuthResult, AuthUser } from './AuthScreen'
+import { RoleSelectScreen } from './RoleSelectScreen'
 import { UserDock } from './UserDock'
 import { PlatformPanel } from './PlatformPanel'
 import { WorkspaceBoard } from './WorkspaceBoard'
@@ -464,6 +465,13 @@ interface FenghouApi {
   approvalsCount: () => Promise<unknown>
   approvalsDecide: (ids: string[], decision: 'approve' | 'reject') => Promise<unknown>
 
+  /* 行业角色 → 机器人助手（注册成功后先选角色） */
+  industryRoleList: () => Promise<unknown>
+  industryRoleCurrent: () => Promise<unknown>
+  industryRoleHasSelection: () => Promise<boolean>
+  industryRoleSelect: (roleId: string) => Promise<{ ok: boolean; message?: string; role?: unknown }>
+  industryRoleClear: () => Promise<{ ok: boolean }>
+
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
   register: (p: { name: string; password: string; remember?: boolean }) => Promise<AuthResult>
@@ -885,6 +893,16 @@ export default function App() {
 
   // 账户（本地账户）
   const [auth, setAuth] = useState<AuthStatus | null>(null)
+  /**
+   * 注册成功后先选行业角色 —— 三态：
+   *   'unknown' 还没查出来（显示加载页）
+   *   'need'    没选过，必须先选这个角色才能进主界面
+   *   'ok'      已选过、或环境不支持、或查询失败 —— 都放行
+   *
+   * 🔴 兜底原则：**查不到就放行**。这个界面挡在主界面前面，
+   *    一旦它自己出问题，用户就永远进不去应用了 —— 那比「没选角色」严重得多。
+   */
+  const [roleGate, setRoleGate] = useState<'unknown' | 'need' | 'ok'>('unknown')
 
   // 会话
   const [convList, setConvList] = useState<ConversationMeta[]>([])
@@ -1019,6 +1037,38 @@ export default function App() {
     }
     api.authStatus().then(setAuth).catch(() => {})
   }, [])
+
+  /**
+   * 登录之后问一次「选过行业角色没」。
+   * 没选过就把主界面挡住，先走选角色这一步（新注册的账户第一次进来都是这个状态）。
+   * 依赖 user.id：换账户要重新问一遍，否则新账户会沿用上一个账户的「已选过」。
+   */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!auth?.loggedIn) {
+      setRoleGate('unknown')
+      return
+    }
+    // 浏览器预览模式 / 老版本桥：没有这个能力就当已选过，直接进主界面
+    if (!api || typeof api.industryRoleHasSelection !== 'function') {
+      setRoleGate('ok')
+      return
+    }
+    let alive = true
+    setRoleGate('unknown')
+    api
+      .industryRoleHasSelection()
+      .then((has) => {
+        if (alive) setRoleGate(has ? 'ok' : 'need')
+      })
+      .catch(() => {
+        // 查不到就放行 —— 不能因为这一步把用户挡在应用外面
+        if (alive) setRoleGate('ok')
+      })
+    return () => {
+      alive = false
+    }
+  }, [auth?.loggedIn, auth?.user?.id])
 
   /**
    * 用户数据只在「已登录」之后加载，且换账户时全部重新加载。
@@ -1918,6 +1968,18 @@ export default function App() {
   }
   if (!auth.loggedIn) {
     return <AuthScreen status={auth} onDone={setAuth} />
+  }
+  // 还没查出来选没选过：短暂停一下，避免「先闪进主界面再被弹回去」
+  if (roleGate === 'unknown') {
+    return (
+      <div className="auth-screen">
+        <div className="auth-loading">正在准备…</div>
+      </div>
+    )
+  }
+  // 注册成功后先选行业角色：没选过就停在这一步
+  if (roleGate === 'need') {
+    return <RoleSelectScreen onDone={() => setRoleGate('ok')} />
   }
 
   const empty = msgs.length === 0

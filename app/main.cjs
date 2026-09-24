@@ -4553,6 +4553,9 @@ app.whenReady().then(async () => {
              // ---- 第二步：走一遍真实的注册流程 ----
              let registerClicked = false
              let registerDiag = ''
+             // 注册后的「先选行业角色」这一步：可能挡在主界面前面
+             let roleScreenShown = false
+             let rolePicked = false
              if (authShownFirst) {
                clickByText(/新建账户|注册/)
                // 等表单真正出现再填，而不是赌一个固定的 150ms
@@ -4595,6 +4598,16 @@ app.whenReady().then(async () => {
                  b.click()
                  return true
                })()
+               // 注册成功后可能要求「先选行业角色」—— 先把这一步走完，再等主界面。
+               // 用 waitFor 等选择页而不是固定 sleep：打包/开发时序不同。
+               roleScreenShown = await waitFor(() => q('.role-select-screen'), 4000)
+               if (roleScreenShown) {
+                 const roleCard = document.querySelector('.role-card')
+                 if (roleCard) {
+                   roleCard.click()
+                   rolePicked = true
+                 }
+               }
                // 等主界面出现，而不是固定 1 秒
                await waitFor(() => document.querySelector('.app'), 8000)
                if (!formReady || !submitReady || !registerClicked) {
@@ -5076,6 +5089,8 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                authShownFirst,
                registerClicked,
                registerDiag,
+               roleScreenShown,
+               rolePicked,
                appRendered,
                dockShown,
                dockMenu,
@@ -5140,7 +5155,9 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             ' → app:' +
             info.appRendered +
             ' → dock:' +
-            info.dockShown,
+            info.dockShown +
+            ' → role:' +
+            info.rolePicked,
         )
         console.log(
           '[smoke] theme=' +
@@ -5404,6 +5421,8 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['auth_channel', info.authChannel === 'function'],
           ['auth_gate', info.authShownFirst === true],
           ['auth_register', info.registerClicked === true],
+          // 注册后必须先过「选行业角色」这一步：选择页要出现，且能选中并进入主界面
+          ['role_selection_flow', info.roleScreenShown === true && info.rolePicked === true],
           ['auth_app_rendered', info.appRendered === true],
           ['dock_shown', info.dockShown === true],
           ['theme_segments', info.appearanceSegs === 3],

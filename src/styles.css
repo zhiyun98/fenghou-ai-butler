@@ -2683,6 +2683,32 @@ button.runtime-card { cursor: pointer; }
   border: 1px solid var(--warn-border); background: var(--warn-soft); color: var(--warn);
 }
 
+/* ===== 注册成功后 · 选行业角色 =====
+   只做「可选 + 能选中」，助手形象的具体视觉后续再设计 ——
+   这里 role-figure 仅用后端给的 color/badge 做朴素占位。 */
+.role-select-card { max-width: 560px; padding: 28px 28px 22px; }
+.role-select-title { font-size: 20px; font-weight: 700; color: var(--text-1); margin-bottom: 6px; }
+.role-select-sub { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; margin-bottom: 16px; }
+.role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.role-card {
+  display: flex; align-items: flex-start; gap: 10px; text-align: left;
+  padding: 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-1); cursor: pointer; transition: border-color .15s, background .15s;
+}
+.role-card:hover { border-color: var(--border-strong); background: var(--panel); }
+.role-card.active { border-color: var(--accent, #2f6bff); }
+.role-card:disabled { cursor: default; opacity: .55; }
+.role-card.active:disabled { opacity: 1; }
+.role-figure {
+  flex: 0 0 34px; width: 34px; height: 34px; border-radius: 10px;
+  display: grid; place-items: center; color: #fff; font-size: 14px; font-weight: 700;
+}
+.role-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.role-industry { font-size: var(--fs-xs); color: var(--text-2); }
+.role-name { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.role-desc { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.5; }
+@media (max-width: 560px) { .role-grid { grid-template-columns: 1fr; } }
+
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; width: max-content; }
 .seg button { border: 0; background: var(--panel); color: var(--text-2); padding: 7px 14px; font-size: var(--fs-sm); cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--border); }
