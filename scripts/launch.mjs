@@ -16,6 +16,9 @@
  *   node scripts/launch.mjs           生产模式启动（加载 dist/）
  *   node scripts/launch.mjs --dev     开发模式启动（加载 Vite dev server）
  *   node scripts/launch.mjs --smoke   无头自检：启动 → 断言 → 退出
+ *
+ * 若启动时报 "GPU process isn't usable. Goodbye."，补上开关：
+ *   node scripts/launch.mjs --dev --no-sandbox --disable-gpu
  */
 
 import { spawn } from 'node:child_process'
@@ -74,6 +77,14 @@ if (isSmoke) {
   if (shotArg) electronArgs.push(shotArg)
 } else if (!isDev) {
   electronArgs.push('--prod')
+}
+
+// 受限环境（无独显 / 远程桌面 / 虚拟网卡抢占）下 Chromium 的 GPU 进程会反复
+// 崩溃，最终 "GPU process isn't usable. Goodbye." 让主进程直接 FATAL 退出 ——
+// 桌面端在本机就是这么挂的。这几个开关可以救回来，按白名单转发，
+// 避免把打错的参数当成 Chromium 开关塞进去。
+for (const f of ['--no-sandbox', '--disable-gpu', '--in-process-gpu', '--disable-software-rasterizer']) {
+  if (argv.includes(f) && !electronArgs.includes(f)) electronArgs.push(f)
 }
 
 const env = { ...process.env }
