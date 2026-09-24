@@ -1024,6 +1024,17 @@ body,
 }
 .dock-pwd-actions { display: flex; gap: 7px; justify-content: flex-end; padding-top: 2px; }
 
+/* 换角色（dock 内联视图）：只做「选谁、谁是当前」，形象视觉后续再设计 */
+.dock-role-list { display: flex; flex-direction: column; gap: 4px; max-height: 264px; overflow-y: auto; }
+.dock-hint { padding: 6px 4px; font-size: var(--fs-xs); color: var(--text-3); }
+.role-pick { gap: 8px; }
+.role-pick.active { background: var(--hover); }
+.role-pick-name { flex: 1 1 auto; text-align: left; }
+.role-dot {
+  flex: 0 0 22px; width: 22px; height: 22px; border-radius: 7px;
+  display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700;
+}
+
 .dock-user {
   display: flex;
   align-items: center;

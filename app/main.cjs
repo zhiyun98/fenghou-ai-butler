@@ -4636,6 +4636,7 @@ app.whenReady().then(async () => {
              let dockMenu = false
              let dockHasRemote = false
              let dockHasLogout = false
+             let dockHasRole = false
              let appearanceSegs = 0
              let themeAfterDark = ''
              let themeAfterLight = ""
@@ -4707,6 +4708,7 @@ app.whenReady().then(async () => {
                const bodyText = document.body.textContent || ''
                dockHasRemote = /远控通道/.test(bodyText)
                dockHasLogout = /退出登录/.test(bodyText)
+               dockHasRole = /更换行业角色/.test(bodyText)
 
                // 主题切换实测：不能只看按钮在不在，要看 html[data-theme] 真的变了。
                // 这是本次新增功能里最容易被「看起来实现了」骗过去的一处。
@@ -5096,6 +5098,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                dockMenu,
                dockHasRemote,
                dockHasLogout,
+               dockHasRole,
                appearanceSegs,
                themeAfterDark,
                themeAfterLight,
@@ -5266,7 +5269,9 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             ' / remote:' +
             info.dockHasRemote +
             ' / logout:' +
-            info.dockHasLogout,
+            info.dockHasLogout +
+            ' / role:' +
+            info.dockHasRole,
         )
         console.log('[smoke] composer_hint=' + JSON.stringify(info.composerHint))
 
@@ -5435,6 +5440,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['dock_menu', info.dockMenu === true],
           ['dock_remote', info.dockHasRemote === true],
           ['dock_logout', info.dockHasLogout === true],
+          ['dock_role_entry', info.dockHasRole === true],
           ['composer_hint', info.composerHint === '内容由 AI 生成，请核实核心信息'],
           ['topbar_clean', info.topbarLegacyBtns === 0],
           ['dom_rendered', info.nodes > 0],

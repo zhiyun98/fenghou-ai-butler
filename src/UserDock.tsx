@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AuthStatus, AuthUser } from './AuthScreen'
+import type { IndustryRole } from './RoleSelectScreen'
 import type { ThemeMode } from './theme'
 import {
   IconCheck,
@@ -13,6 +14,7 @@ import {
   IconSliders,
   IconSmartphone,
   IconSun,
+  IconUserPlus,
 } from './icons'
 
 /* ============================================================
@@ -60,12 +62,17 @@ export function UserDock({
   onAuthChange: (s: AuthStatus) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState<'menu' | 'password'>('menu')
+  const [view, setView] = useState<'menu' | 'password' | 'role'>('menu')
   const [oldPwd, setOldPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  // 行业角色（换角色入口）：目录与当前选择
+  const [roles, setRoles] = useState<IndustryRole[] | null>(null)
+  const [currentRole, setCurrentRole] = useState<IndustryRole | null>(null)
+  const [roleBusy, setRoleBusy] = useState(false)
+  const [roleErr, setRoleErr] = useState<string | null>(null)
 
   const boxRef = useRef<HTMLDivElement>(null)
   const api = window.fenghou
@@ -82,6 +89,45 @@ export function UserDock({
     document.addEventListener('mousedown', onDoc)
     return () => document.removeEventListener('mousedown', onDoc)
   }, [open])
+
+  /**
+   * 展开菜单时拉一次目录与当前角色。
+   * 展开才拉而不是常驻：换角色是低频操作，没必要平时也占着。
+   */
+  useEffect(() => {
+    if (!open) return
+    if (!api || typeof api.industryRoleList !== 'function') return
+    api
+      .industryRoleList()
+      .then((list) => setRoles(Array.isArray(list) ? (list as IndustryRole[]) : []))
+      .catch(() => setRoles([]))
+    api
+      .industryRoleCurrent()
+      .then((cur) => setCurrentRole(cur && (cur as IndustryRole).id ? (cur as IndustryRole) : null))
+      .catch(() => {})
+  }, [open, api])
+
+  /** 换角色：选中即落盘，成功才收起并提示 */
+  const pickRole = async (role: IndustryRole) => {
+    if (!api || roleBusy) return
+    setRoleBusy(true)
+    setRoleErr(null)
+    try {
+      const r = await api.industryRoleSelect(role.id)
+      if (!r || r.ok === false) {
+        setRoleErr((r && r.message) || '切换失败，请重试')
+        return
+      }
+      setCurrentRole(role)
+      setView('menu')
+      setOpen(false)
+      onNotice(`已切换到「${role.role}」。`)
+    } catch (e) {
+      setRoleErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRoleBusy(false)
+    }
+  }
 
   const initial = user.name.slice(0, 1).toUpperCase()
 
@@ -179,6 +225,17 @@ export function UserDock({
               <button
                 className="dock-item"
                 onClick={() => {
+                  setView('role')
+                  setRoleErr(null)
+                }}
+              >
+                <IconUserPlus size={16} />
+                更换行业角色
+                {currentRole && <span className="dock-tag on">{currentRole.role}</span>}
+              </button>
+              <button
+                className="dock-item"
+                onClick={() => {
                   setView('password')
                   setErr(null)
                 }}
@@ -220,7 +277,7 @@ export function UserDock({
                 退出登录
               </button>
             </>
-          ) : (
+          ) : view === 'password' ? (
             <div className="dock-pwd">
               <div className="dock-model-label" style={{ padding: '2px 4px 6px' }}>
                 修改密码
@@ -263,6 +320,51 @@ export function UserDock({
                   onClick={() => void submitPassword()}
                 >
                   {busy ? '提交中…' : '确定'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* 换角色：与「修改密码」一样做成菜单内的内联视图，不弹独立窗口。
+               助手形象视觉后续再设计，这里只做「选谁、谁是当前」。 */
+            <div className="dock-pwd dock-role">
+              <div className="dock-model-label" style={{ padding: '2px 4px 6px' }}>
+                更换行业角色
+              </div>
+              {roles === null && <div className="dock-hint">正在读取可选角色…</div>}
+              <div className="dock-role-list">
+                {(roles || []).map((r) => (
+                  <button
+                    key={r.id}
+                    className={`dock-item role-pick ${
+                      currentRole && currentRole.id === r.id ? 'active' : ''
+                    }`}
+                    disabled={roleBusy}
+                    onClick={() => void pickRole(r)}
+                  >
+                    <span
+                      className="role-dot"
+                      style={{ background: r.assistant.color }}
+                      aria-hidden="true"
+                    >
+                      {r.assistant.badge}
+                    </span>
+                    <span className="role-pick-name">{r.role}</span>
+                    {currentRole && currentRole.id === r.id && (
+                      <span className="dock-tag on">当前</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              {roleErr && <div className="dock-err">{roleErr}</div>}
+              <div className="dock-pwd-actions">
+                <button
+                  className="ghost-btn sm"
+                  onClick={() => {
+                    setView('menu')
+                    setRoleErr(null)
+                  }}
+                >
+                  返回
                 </button>
               </div>
             </div>
