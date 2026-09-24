@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>小助手形象预览（仅开发用）</title>
+    <style>
+      /* 仅本预览页使用。vite 只以 index.html 为构建入口，不会打进产物。 */
+      body { margin: 0; }
+      .pv { padding: 16px 20px 40px; background: var(--bg); color: var(--text); font-family: var(--font); }
+      .pv section { margin-bottom: 22px; }
+      .pv h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+      .pv-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
+      .pv-tile {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        padding: 6px 8px 4px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--panel);
+        /* .robot-root 才定义这两个变量，预览页里要自己给 */
+        --robot-accent-soft: color-mix(in srgb, var(--robot-accent) 14%, transparent);
+        --robot-accent-border: color-mix(in srgb, var(--robot-accent) 34%, transparent);
+      }
+      .pv-tile span { font-size: 10px; color: var(--text-3); }
+      .pv .robot-skin { width: 78px; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/preview-mascot.tsx"></script>
+  </body>
+</html>

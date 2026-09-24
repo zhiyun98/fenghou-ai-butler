@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import './robot.css'
 import { IconX, IconSliders, IconArrowUp, IconStop, IconCpu } from './icons'
 import { MarkdownMessage } from './MarkdownMessage'
+import { MASCOT_SKINS, RobotMascot, type MascotSkinId } from './RobotMascot'
 
 /* ============================================================
  * 小机器人（桌面端浮动助手）
@@ -13,8 +14,9 @@ import { MarkdownMessage } from './MarkdownMessage'
  *   2) 对话必须复用现有 window.fenghou 的流式管线（与主会话同一套 IPC），
  *      自己掌控事件订阅最干净，也不会污染主会话（主进程按 requestId 区分）；
  *   3) 零新增依赖、零构建改动，风险最低。
- * 形态：右下角悬浮气泡，可拖动、可展开聊天；按角色换头像配色；设置可配
- * 位置 / 主题色 / 默认角色 / 启动展开 / 特效 / 体型，全部 localStorage 持久化。
+ * 形态：右下角悬浮气泡，可拖动、可展开聊天；按角色换形象配色；设置可配
+ * 形象皮肤 / 自定义图片 / 位置 / 主题色 / 默认角色 / 启动展开 / 特效 / 体型，
+ * 全部 localStorage 持久化。
  * ============================================================ */
 
 interface Persona {
@@ -83,11 +85,18 @@ interface RobotConfig {
   autoOpen: boolean
   effects: boolean
   size: SizeKey
+  /** 内置形象皮肤 */
+  skin: MascotSkinId
+  /** 自定义形象（data URL）。非空时优先于皮肤。 */
+  avatar: string
   x: number
   y: number
 }
 
 const STORAGE_KEY = 'fenghou.robot.v1'
+
+/** 自定义形象上限：localStorage 通常 5MB，且配置里还存别的，留出余量。 */
+const AVATAR_MAX_BYTES = 400 * 1024
 
 const DEFAULT_CONFIG: RobotConfig = {
   personaId: 'general',
@@ -96,6 +105,8 @@ const DEFAULT_CONFIG: RobotConfig = {
   autoOpen: false,
   effects: true,
   size: 'md',
+  skin: 'astro',
+  avatar: '',
   x: 0,
   y: 0,
 }
@@ -146,29 +157,6 @@ function loadConfig(): RobotConfig {
   return { ...DEFAULT_CONFIG, x: a.x, y: a.y }
 }
 
-/* ---------------- 机器人头像（SVG，随角色变色、会眨眼） ---------------- */
-function RobotMascot({ size = 34 }: { size?: number }) {
-  return (
-    <svg
-      className="robot-mascot"
-      width={size}
-      height={size}
-      viewBox="0 0 40 40"
-      aria-hidden="true"
-    >
-      <line x1="20" y1="11" x2="20" y2="5" stroke="var(--robot-accent)" strokeWidth="1.6" strokeLinecap="round" />
-      <circle className="rm-antenna-light" cx="20" cy="4" r="2.4" style={{ fill: 'var(--robot-accent)' }} />
-      <g className="rm-head">
-        <rect x="6" y="10" width="28" height="23" rx="10" style={{ fill: 'var(--robot-accent)' }} />
-        <rect x="9" y="14" width="22" height="15" rx="7" fill="rgba(255,255,255,0.92)" />
-        <circle className="rm-eye" cx="15" cy="21.5" r="2.3" fill="#1b2330" />
-        <circle className="rm-eye" cx="25" cy="21.5" r="2.3" fill="#1b2330" />
-        <path d="M15 27 Q20 30 25 27" stroke="#1b2330" strokeWidth="1.4" fill="none" strokeLinecap="round" opacity="0.7" />
-      </g>
-    </svg>
-  )
-}
-
 /* ---------------- 打字指示 ---------------- */
 function TypingDots() {
   return (
@@ -192,6 +180,9 @@ export function RobotCompanion() {
   const [effects, setEffects] = useState(initial.effects)
   const [size, setSize] = useState<SizeKey>(initial.size)
   const [autoOpen, setAutoOpen] = useState(initial.autoOpen)
+  const [skin, setSkin] = useState<MascotSkinId>(initial.skin)
+  const [avatar, setAvatar] = useState(initial.avatar)
+  const [avatarErr, setAvatarErr] = useState('')
   const [anchor, setAnchor] = useState({ x: initial.x, y: initial.y })
   const anchorRef = useRef({ x: initial.x, y: initial.y })
 
@@ -217,14 +208,16 @@ export function RobotCompanion() {
   const hasAlert = busy
 
   /* ---------------- 持久化 ---------------- */
-  const save = useCallback((patch: Partial<RobotConfig>) => {
+  /** 返回是否写入成功 —— 自定义形象可能撑爆 localStorage 配额，调用方要能感知。 */
+  const save = useCallback((patch: Partial<RobotConfig>): boolean => {
     try {
       const next = { ...loadConfig(), ...patch }
       next.x = anchorRef.current.x
       next.y = anchorRef.current.y
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+      return true
     } catch {
-      /* 忽略 */
+      return false
     }
   }, [])
 
@@ -363,11 +356,47 @@ export function RobotCompanion() {
     setAccent(c)
     save({ accent: c })
   }
+  const changeSkin = (id: MascotSkinId) => {
+    setSkin(id)
+    // 选了内置皮肤就撤掉自定义图片，否则图片一直盖着皮肤，看着像没生效
+    setAvatar('')
+    setAvatarErr('')
+    save({ skin: id, avatar: '' })
+  }
+  const changeAvatar = (url: string) => {
+    if (!url) {
+      setAvatar('')
+      setAvatarErr('')
+      save({ avatar: '' })
+      return
+    }
+    if (!save({ avatar: url })) {
+      setAvatarErr('本地存储写不下，换张小一点的图试试')
+      return
+    }
+    setAvatarErr('')
+    setAvatar(url)
+  }
+  /** 本地图片 → data URL。CSP 是 img-src 'self' data: blob:，外链图片会被拦。 */
+  const onPickAvatar = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = '' // 允许重复选同一个文件
+    if (!file) return
+    if (file.size > AVATAR_MAX_BYTES) {
+      setAvatarErr(`图片 ${Math.round(file.size / 1024)}KB，超过 400KB 上限，请先压缩`)
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => changeAvatar(typeof reader.result === 'string' ? reader.result : '')
+    reader.onerror = () => setAvatarErr('图片读取失败，换一张试试')
+    reader.readAsDataURL(file)
+  }
   const resetAll = () => {
     const a = cornerAnchor('br')
     anchorRef.current = a
     setPersonaId('general'); setCorner('br'); setAccent(''); setEffects(true); setSize('md'); setAnchor(a); setAutoOpen(false)
-    save({ personaId: 'general', corner: 'br', accent: '', effects: true, size: 'md', autoOpen: false, x: a.x, y: a.y })
+    setSkin('astro'); setAvatar(''); setAvatarErr('')
+    save({ personaId: 'general', corner: 'br', accent: '', effects: true, size: 'md', autoOpen: false, skin: 'astro', avatar: '', x: a.x, y: a.y })
   }
 
   /* ---------------- 面板定位（相对气泡，自动选朝向，避免出屏） ---------------- */
@@ -403,7 +432,7 @@ export function RobotCompanion() {
           aria-label="打开小助手"
           title={persona.name}
         >
-          <RobotMascot size={32} />
+          <RobotMascot size={50} skin={skin} avatar={avatar} />
           <span className="robot-corner-badge">{persona.badge}</span>
         </button>
       )}
@@ -423,7 +452,7 @@ export function RobotCompanion() {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
           >
-            <div className="robot-mascot-wrap"><RobotMascot size={30} /></div>
+            <div className="robot-mascot-wrap"><RobotMascot size={30} skin={skin} avatar={avatar} /></div>
             <div className="robot-head-meta">
               <div className="robot-title">{persona.name}</div>
               <div className="robot-sub">{busy ? '正在思考…' : modelLabel || '随时为你解答'}</div>
@@ -457,6 +486,38 @@ export function RobotCompanion() {
           {settingsOpen && (
             <div className="robot-settings">
               <h4>小助手设置</h4>
+              <div className="robot-field">
+                <label>助手形象</label>
+                <div className="robot-skins">
+                  {MASCOT_SKINS.map((s) => (
+                    <button
+                      key={s.id}
+                      className={`robot-skin${skin === s.id && !avatar ? ' active' : ''}`}
+                      onClick={() => changeSkin(s.id)}
+                      title={s.desc}
+                    >
+                      <span className="robot-skin-art"><RobotMascot size={40} skin={s.id} /></span>
+                      <span className="robot-skin-name">{s.name}</span>
+                    </button>
+                  ))}
+                  <label
+                    className={`robot-skin${avatar ? ' active' : ''}`}
+                    title="上传本地图片作为形象（PNG / JPG / SVG，≤400KB）"
+                  >
+                    <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={onPickAvatar} />
+                    <span className="robot-skin-art">
+                      {avatar ? <img src={avatar} alt="" /> : <span className="robot-skin-plus">+</span>}
+                    </span>
+                    <span className="robot-skin-name">自定义</span>
+                  </label>
+                </div>
+                {avatar && (
+                  <button className="robot-link" onClick={() => changeAvatar('')}>清除自定义图片</button>
+                )}
+                <div className={`robot-skin-hint${avatarErr ? ' err' : ''}`}>
+                  {avatarErr || '自定义图片只存在本机配置里，不会上传。'}
+                </div>
+              </div>
               <div className="robot-field">
                 <label>默认角色</label>
                 <select className="robot-select" value={personaId} onChange={(e) => changePersona(e.target.value)}>
@@ -519,14 +580,14 @@ export function RobotCompanion() {
           <div className="robot-msgs" ref={listRef}>
             {messages.length === 0 ? (
               <div className="robot-welcome">
-                <div className="robot-big"><RobotMascot size={40} /></div>
+                <div className="robot-big"><RobotMascot size={56} skin={skin} avatar={avatar} /></div>
                 我是风候小助手，随时可以问我问题。<br />当前角色：{persona.name}
               </div>
             ) : (
               messages.map((m) => (
                 <div key={m.id} className={`robot-msg ${m.role}`}>
                   <div className="robot-avatar">
-                    {m.role === 'user' ? <IconCpu size={15} /> : <RobotMascot size={18} />}
+                    {m.role === 'user' ? <IconCpu size={15} /> : <RobotMascot size={18} skin={skin} avatar={avatar} />}
                   </div>
                   <div className={`robot-bubble${m.error ? ' error' : ''}`}>
                     {m.role === 'user' ? (

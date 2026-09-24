@@ -63,19 +63,51 @@
   border: 1px solid var(--border);
 }
 
-/* ---------------- 机器人头像（SVG 动画） ---------------- */
+/* ---------------- 机器人形象（SVG 皮肤动画） ---------------- */
 .robot-mascot { display: block; overflow: visible; }
-.robot-mascot .rm-antenna-light {
-  transform-origin: center;
-  animation: fh-glow-pulse 1.6s ease-in-out infinite;
+/* 自定义形象（data URL 图片） */
+.robot-mascot-img {
+  object-fit: contain;
+  object-position: center;
+  border-radius: 50%;
+  background: var(--panel-2);
 }
-.robot-mascot .rm-eye { transform-origin: center; animation: rm-blink 4.2s infinite; }
-.robot-mascot .rm-head { animation: fh-float-y 3.4s ease-in-out infinite; transform-origin: center; }
-.robot-root.thinking .robot-mascot .rm-head { animation: fh-float-y 0.9s ease-in-out infinite; }
-.robot-root.thinking .robot-mascot .rm-antenna-light { animation: fh-glow-pulse 0.7s ease-in-out infinite; }
+
+/* 角色色着落点：用类而不是 fill="var(--x)" ——
+   呈现属性里做不了 var() 替换，只有真 CSS 才行。 */
+.robot-mascot .rm-eye-core { fill: var(--robot-accent); }
+.robot-mascot .rm-led { fill: var(--robot-accent); }
+
+/* 悬浮：用 user unit 而不是 px —— 画布是 128 视框，
+   CSS 的 translateY(-3px) 换算过来几乎看不见。 */
+.robot-mascot .rm-head { animation: rm-float 3.6s ease-in-out infinite; }
+.robot-mascot .rm-shadow { transform-box: fill-box; transform-origin: center; animation: rm-shadow 3.6s ease-in-out infinite; }
+/* 眨眼必须用 fill-box：SVG 默认 transform-box 是 view-box，
+   transform-origin: center 会指向画布中心，眨起来整只眼会飞出去。 */
+.robot-mascot .rm-eyes { transform-box: fill-box; transform-origin: center; animation: rm-blink 4.6s infinite; }
+.robot-mascot .rm-led { transform-box: fill-box; transform-origin: center; animation: rm-pulse 2s ease-in-out infinite; }
+
+/* 思考中：呼吸加快 */
+.robot-root.thinking .robot-mascot .rm-head { animation: rm-float 1s ease-in-out infinite; }
+.robot-root.thinking .robot-mascot .rm-eyes { animation: rm-pulse 0.7s ease-in-out infinite; }
+.robot-root.thinking .robot-mascot .rm-led { animation: rm-pulse 0.5s ease-in-out infinite; }
+
+@keyframes rm-float {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+}
 @keyframes rm-blink {
-  0%, 92%, 100% { transform: scaleY(1); }
-  95%           { transform: scaleY(0.1); }
+  0%, 91%, 100% { transform: scaleY(1); }
+  94%           { transform: scaleY(0.08); }
+}
+@keyframes rm-shadow {
+  0%, 100% { transform: scaleX(1); opacity: 1; }
+  50%      { transform: scaleX(0.88); opacity: 0.7; }
+}
+/* 辉光用 opacity —— 旧的 fh-glow-pulse 动的是 box-shadow，对 SVG 元素无效 */
+@keyframes rm-pulse {
+  0%, 100% { opacity: 0.55; }
+  50%      { opacity: 1; }
 }
 
 /* ---------------- 聊天面板 ---------------- */
@@ -145,7 +177,10 @@
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   background: var(--panel-2);
+  /* 只留横滑能力，不把滚动条画出来 —— 360px 面板里露一条轨道很扎眼 */
+  scrollbar-width: none;
 }
+.robot-roles::-webkit-scrollbar { display: none; }
 .robot-role-chip {
   display: inline-flex;
   align-items: center;
@@ -184,7 +219,17 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  scrollbar-width: thin;
 }
+.robot-msgs::-webkit-scrollbar { width: 9px; }
+.robot-msgs::-webkit-scrollbar-track { background: transparent; }
+.robot-msgs::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+.robot-msgs::-webkit-scrollbar-thumb:hover { background: var(--text-3); background-clip: content-box; }
 .robot-msg { display: flex; gap: 8px; max-width: 100%; animation: fh-msg-in 0.24s ease both; }
 .robot-msg.user { flex-direction: row-reverse; }
 .robot-avatar {
@@ -319,8 +364,22 @@
   background: var(--panel);
   box-shadow: var(--shadow-lg);
   z-index: 5;
+  /* 面板本身是 overflow:hidden，设置层若不自己滚，超出底部的选项会被裁掉、点不到 */
+  max-height: calc(100% - 62px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   animation: fh-panel-in 0.14s ease both;
 }
+/* 细滚动条，与 styles.css 里各面板的约定一致 */
+.robot-settings::-webkit-scrollbar { width: 9px; }
+.robot-settings::-webkit-scrollbar-track { background: transparent; }
+.robot-settings::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+.robot-settings::-webkit-scrollbar-thumb:hover { background: var(--text-3); background-clip: content-box; }
 .robot-settings h4 {
   margin: 0 0 10px;
   font-size: var(--fs-sm);
@@ -356,6 +415,57 @@
   padding: 0;
 }
 .robot-swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--panel); }
+
+/* 形象选择：内置皮肤 + 自定义图片上传 */
+.robot-skins { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.robot-skin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.robot-skin:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.robot-skin.active {
+  border-color: var(--robot-accent);
+  background: var(--robot-accent-soft);
+  color: var(--robot-accent);
+}
+.robot-skin-art {
+  width: 40px; height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--panel);
+  overflow: hidden;
+}
+.robot-skin-art img { width: 100%; height: 100%; object-fit: contain; }
+.robot-skin-name { font-size: var(--fs-2xs); line-height: 1; }
+.robot-skin input[type="file"] { display: none; }
+.robot-skin-plus { font-size: 20px; color: var(--text-3); }
+.robot-skin-hint { margin-top: 6px; font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.5; }
+.robot-skin-hint.err { color: var(--danger); }
+.robot-link {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: var(--fs-2xs);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.robot-link:hover { color: var(--text); }
+
 .robot-seg {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -429,6 +539,9 @@
 
 /* 减少动态偏好时收住机器人相关动画 */
 @media (prefers-reduced-motion: reduce) {
-  .robot-launcher, .robot-mascot .rm-head, .robot-mascot .rm-eye, .robot-mascot .rm-antenna-light,
-  .robot-launcher::after, .robot-welcome .robot-big, .robot-typing span { animation: none !important; }
+  .robot-launcher, .robot-mascot .rm-head, .robot-mascot .rm-eyes, .robot-mascot .rm-led,
+  .robot-mascot .rm-shadow, .robot-launcher::after, .robot-welcome .robot-big,
+  .robot-typing span { animation: none !important; }
+  /* 静态时把辉光亮度固定在中值，避免要么全灭要么全亮 */
+  .robot-mascot .rm-led { opacity: 0.9; }
 }
