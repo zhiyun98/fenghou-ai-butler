@@ -10,6 +10,12 @@ type LocalTask = {
   weekdays?: number[]
   prompt: string
   systemPrompt?: string
+  /**
+   * 是否允许这个任务调用工具。
+   * 开了之后作业遇到需要审批的工具会**停下等你批准**（不是直接执行），
+   * 批准后才从断点接着跑 —— 详见收件箱的「待批动作」。
+   */
+  allowTools?: boolean
   enabled: boolean
   lastRunAt?: number | null
   nextRunAt?: number | null
@@ -46,6 +52,7 @@ const blank = (): Partial<LocalTask> => ({
   weekdays: [],
   prompt: '',
   systemPrompt: '',
+  allowTools: false,
 })
 
 export function LocalTaskScheduler({ onClose }: { onClose: () => void }) {
@@ -97,6 +104,7 @@ export function LocalTaskScheduler({ onClose }: { onClose: () => void }) {
       weekdays: t.weekdays ? t.weekdays.slice() : [],
       prompt: t.prompt,
       systemPrompt: t.systemPrompt || '',
+      allowTools: t.allowTools === true,
     })
     setFormOpen(true)
     setError('')
@@ -265,6 +273,20 @@ export function LocalTaskScheduler({ onClose }: { onClose: () => void }) {
               />
             </div>
 
+            {/* 开工具 = 允许作业真的动手。必须讲清楚不是「放开随便用」：
+                它会停在需要审批的动作前等老板点头，一次只批「这一次、这些参数」。 */}
+            <label className="task-allow-tools">
+              <input
+                type="checkbox"
+                checked={form.allowTools === true}
+                onChange={(e) => setForm({ ...form, allowTools: e.target.checked })}
+              />
+              <span>
+                <strong>允许调用工具</strong>
+                <em>关着时只产出文字；开着时遇到写文件等动作会停下，到收件箱等你批准后才继续。</em>
+              </span>
+            </label>
+
             <div className="local-task-form-actions">
               <button className="send-btn sm" disabled={loading} onClick={() => void save()}>{loading ? '保存中…' : '保存'}</button>
               <button className="ghost-btn sm" disabled={loading} onClick={() => setFormOpen(false)}>取消</button>
@@ -285,6 +307,7 @@ export function LocalTaskScheduler({ onClose }: { onClose: () => void }) {
                 </div>
                 <div className="task-meta">
                   <span className="task-schedule">{scheduleSummary(t)} · 下次 {nextRunLabel(t)}</span>
+                  {t.allowTools && <span className="task-badge tools">可调工具（需批准）</span>}
                 </div>
                 <div className="task-row-actions">
                   <button className="link-btn" disabled={loading} onClick={() => void runNow(t)}>立即执行</button>
