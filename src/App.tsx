@@ -13,6 +13,7 @@ import type { PlatformAgent, AgentChoice } from './AgentPanel'
 import { TaskCenterPanel } from './TaskCenterPanel'
 import { LocalTaskScheduler } from './LocalTaskScheduler'
 import { InboxPanel } from './InboxPanel'
+import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
 import { fmtRelTime, fmtFullTime, fmtMsgTime, groupByDay } from './time'
@@ -2872,6 +2873,9 @@ export default function App() {
         />
       )}
       {taskCenterOpen && !auth.localOnly && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}
+
+      {/* 右下角浮动小助手：独立于主会话，拖动 / 角色切换 / 设置持久化均自包含 */}
+      <RobotCompanion />
     </div>
   )
 }
