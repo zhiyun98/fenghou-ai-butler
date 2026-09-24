@@ -16,43 +16,57 @@
   font-family: var(--font);
 }
 
-/* ---------------- 悬浮气泡（启动器） ---------------- */
+/* ---------------- 悬浮形象（启动器） ----------------
+   刻意不做成圆形按钮：形象是「全身站姿 + 脚下全息光环」的 3D 机器人，
+   容器保持透明、无边框、无阴影块 —— 否则等于又把 3D 形象塞回一个圈里。
+   尺寸必须跟 RobotCompanion.tsx 里的 LAUNCHER_W / LAUNCHER_H 一致。 */
 .robot-launcher {
   position: fixed;
   display: grid;
   place-items: center;
-  width: 60px;
-  height: 60px;
+  width: 116px;
+  height: 116px;
+  padding: 0;
   border: 0;
-  border-radius: 50%;
-  background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--robot-accent) 88%, #fff 12%), var(--robot-accent));
+  border-radius: 0;
+  background: none;
   color: #fff;
   cursor: grab;
   touch-action: none;
   user-select: none;
-  box-shadow: 0 10px 26px color-mix(in srgb, var(--robot-accent) 40%, transparent),
-    0 2px 6px rgba(0, 0, 0, 0.18);
   animation: fh-float-y 4s ease-in-out infinite;
-  transition: transform 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.16s ease, filter 0.16s ease;
+  /* 双层投影：白色机身落在浅色背景上，靠它才有「立起来」的体积感 */
+  filter: drop-shadow(0 10px 16px rgba(15, 23, 42, 0.22))
+          drop-shadow(0 2px 4px rgba(15, 23, 42, 0.12));
 }
-.robot-launcher:hover { transform: scale(1.06); }
+.robot-launcher:hover { transform: scale(1.04) translateY(-2px); }
 .robot-launcher:active { cursor: grabbing; }
-.robot-launcher.dragging { animation: none; transform: scale(1.08); transition: none; }
-/* 未读 / 待办呼吸光环 */
+.robot-launcher.dragging { animation: none; transform: scale(1.06); transition: none; }
+/* 待办光晕：一团模糊的径向光，不是硬边圆圈。
+   ⚠️ 必须用 inset:0 贴着容器，不能用负 inset / 130% 外扩 ——
+   绝对定位装饰层的溢出会被算进按钮的 scrollWidth，
+   会触发冒烟里的 no_button_overflow 断言（2026-09-24 实测踩到）。 */
 .robot-launcher::after {
   content: "";
   position: absolute;
-  inset: -4px;
+  inset: 0;
   border-radius: 50%;
-  border: 2px solid var(--robot-accent);
+  background: radial-gradient(circle,
+    color-mix(in srgb, var(--robot-accent) 42%, transparent) 0%,
+    transparent 68%);
   opacity: 0;
-  animation: fh-ring 2.6s ease-out infinite;
+  pointer-events: none;
+  z-index: -1;
 }
-.robot-root.has-alert .robot-launcher::after { opacity: 1; }
+.robot-root.has-alert .robot-launcher::after {
+  opacity: 1;
+  animation: rm-pulse 2.2s ease-in-out infinite;
+}
 /* 角色色小角标 */
 .robot-launcher .robot-corner-badge {
   position: absolute;
-  right: -2px; bottom: -2px;
+  right: 4px; bottom: 6px;
   width: 20px; height: 20px;
   display: grid; place-items: center;
   border-radius: 50%;
@@ -65,6 +79,9 @@
 
 /* ---------------- 机器人形象（SVG 皮肤动画） ---------------- */
 .robot-mascot { display: block; overflow: visible; }
+/* 3D 形象（three.js 渲染）：容器只负责占位，canvas 自身铺满 */
+.robot-avatar3d { display: block; flex: none; line-height: 0; }
+.robot-avatar3d canvas { display: block; }
 /* 自定义形象（data URL 图片） */
 .robot-mascot-img {
   object-fit: contain;
@@ -144,12 +161,12 @@
   border-bottom: 1px solid var(--border);
 }
 .robot-head:active { cursor: grabbing; }
+/* 头像是 3D 胸像本身，不再垫一个圆角色块 —— 那会让形象看起来又被框住了 */
 .robot-head .robot-mascot-wrap {
-  width: 34px; height: 34px;
-  flex: 0 0 34px;
+  width: 42px; height: 42px;
+  flex: 0 0 42px;
   display: grid; place-items: center;
-  border-radius: 10px;
-  background: var(--robot-accent-soft);
+  background: none;
 }
 .robot-head-meta { min-width: 0; flex: 1; }
 .robot-title {
@@ -233,12 +250,14 @@
 .robot-msg { display: flex; gap: 8px; max-width: 100%; animation: fh-msg-in 0.24s ease both; }
 .robot-msg.user { flex-direction: row-reverse; }
 .robot-avatar {
-  width: 26px; height: 26px; flex: 0 0 26px;
+  width: 30px; height: 30px; flex: 0 0 30px;
   border-radius: 8px;
   display: grid; place-items: center;
   background: var(--robot-accent-soft);
   color: var(--robot-accent);
 }
+/* 助手侧放的是 3D 胸像本身，不再垫一块色底 —— 垫了等于又给它套了个框 */
+.robot-msg.assistant .robot-avatar { background: none; border-radius: 0; }
 .robot-msg.user .robot-avatar { background: var(--accent-soft); color: var(--accent); }
 .robot-bubble {
   max-width: 80%;
@@ -294,12 +313,10 @@
   padding: 10px;
 }
 .robot-welcome .robot-big {
-  width: 64px; height: 64px;
-  margin: 0 auto 10px;
+  width: 168px; height: 168px;
+  margin: -6px auto 8px;
   display: grid; place-items: center;
-  border-radius: 18px;
-  background: var(--robot-accent-soft);
-  animation: fh-breathe 5s ease-in-out infinite;
+  /* 3D 形象自带全息光环与悬浮动画，这里只留占位，别再加底色方块与呼吸缩放 */
 }
 
 /* 输入区 */
@@ -452,6 +469,66 @@
 .robot-skin-plus { font-size: 20px; color: var(--text-3); }
 .robot-skin-hint { margin-top: 6px; font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.5; }
 .robot-skin-hint.err { color: var(--danger); }
+
+/* 行业形象：同一只形象换职业点缀色。
+   与上面的「内置皮肤」并列为两套正交体系 —— 皮肤换造型，职业换配色。 */
+.robot-prof-badge {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text-3);
+  font-weight: 400;
+}
+.robot-prof-group { margin-top: 7px; }
+.robot-prof-group:first-of-type { margin-top: 2px; }
+.robot-prof-group-name {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  letter-spacing: 0.04em;
+}
+.robot-prof-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+.robot-prof {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* 44px 触摸目标：面板在触屏上也要点得准 */
+  min-height: 32px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--fs-2xs);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.robot-prof:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.robot-prof.active {
+  border-color: var(--robot-accent);
+  background: var(--robot-accent-soft);
+  color: var(--robot-accent);
+}
+.robot-prof-dot {
+  flex: none;
+  width: 20px; height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
+}
+.robot-prof-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .robot-link {
   align-self: flex-start;
   margin-top: 6px;

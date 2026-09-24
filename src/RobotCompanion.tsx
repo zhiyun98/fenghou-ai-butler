@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import './robot.css'
 import { IconX, IconSliders, IconArrowUp, IconStop, IconCpu } from './icons'
 import { MarkdownMessage } from './MarkdownMessage'
-import { MASCOT_SKINS, RobotMascot, type MascotSkinId } from './RobotMascot'
+import { MASCOT_SKINS, type MascotSkinId } from './RobotMascot'
+import { RobotFigure, type FigureEngine } from './RobotFigure'
+import { PROFESSIONS, professionsByGroup, findProfession, type Profession } from './robot-professions'
 
 /* ============================================================
  * 小机器人（桌面端浮动助手）
@@ -85,10 +87,17 @@ interface RobotConfig {
   autoOpen: boolean
   effects: boolean
   size: SizeKey
-  /** 内置形象皮肤 */
+  /** 形象引擎：3d = three.js 渲染的开源 3D 机器人；vector = 原自研 SVG 皮肤 */
+  engine: FigureEngine
+  /** 内置形象皮肤（仅 vector 引擎用） */
   skin: MascotSkinId
   /** 自定义形象（data URL）。非空时优先于皮肤。 */
   avatar: string
+  /**
+   * 行业形象 id（见 robot-professions.ts）。空字符串 = 不用行业形象。
+   * 只影响配色与文案建议，不改变形象几何 —— 换职业不需要重建模型。
+   */
+  professionId: string
   x: number
   y: number
 }
@@ -105,8 +114,10 @@ const DEFAULT_CONFIG: RobotConfig = {
   autoOpen: false,
   effects: true,
   size: 'md',
+  engine: '3d',
   skin: 'astro',
   avatar: '',
+  professionId: '',
   x: 0,
   y: 0,
 }
@@ -121,12 +132,20 @@ interface RBubble {
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v))
 
+/* 悬浮形象的外框尺寸（CSS 里 .robot-launcher 必须跟它一致）。
+   刻意不再是一个圆形按钮：形象是全身站姿 + 脚下全息光环，
+   容器保持透明无边框，免得又把 3D 机器人塞回一个「圈」里。
+   ⚠️ 外框必须 ≥ 渲染画布尺寸：画布是正方形，比容器宽会触发
+   生产冒烟里的 no_button_overflow 断言（button.scrollWidth > clientWidth）。 */
+const LAUNCHER_W = 116
+const LAUNCHER_H = 116
+
 function cornerAnchor(corner: Corner): { x: number; y: number } {
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const right = vw - 76
+  const right = vw - LAUNCHER_W - 16
   const left = 16
-  const bottom = vh - 92
+  const bottom = vh - LAUNCHER_H - 20
   const top = 16
   switch (corner) {
     case 'bl':
@@ -146,8 +165,8 @@ function loadConfig(): RobotConfig {
     if (raw) {
       const parsed = { ...DEFAULT_CONFIG, ...JSON.parse(raw) } as RobotConfig
       // 视口可能变了，先把落点夹进可见范围
-      parsed.x = clamp(parsed.x, 0, window.innerWidth - 60)
-      parsed.y = clamp(parsed.y, 0, window.innerHeight - 60)
+      parsed.x = clamp(parsed.x, 0, window.innerWidth - LAUNCHER_W)
+      parsed.y = clamp(parsed.y, 0, window.innerHeight - LAUNCHER_H)
       return parsed
     }
   } catch {
@@ -181,7 +200,10 @@ export function RobotCompanion() {
   const [size, setSize] = useState<SizeKey>(initial.size)
   const [autoOpen, setAutoOpen] = useState(initial.autoOpen)
   const [skin, setSkin] = useState<MascotSkinId>(initial.skin)
+  const [engine, setEngine] = useState<FigureEngine>(initial.engine)
   const [avatar, setAvatar] = useState(initial.avatar)
+  /** 当前套用的行业形象 id（空 = 未用行业形象，走原配色逻辑） */
+  const [professionId, setProfessionId] = useState(initial.professionId)
   const [avatarErr, setAvatarErr] = useState('')
   const [anchor, setAnchor] = useState({ x: initial.x, y: initial.y })
   const anchorRef = useRef({ x: initial.x, y: initial.y })
@@ -204,7 +226,10 @@ export function RobotCompanion() {
   }, [messages])
 
   const persona = PERSONAS.find((p) => p.id === personaId) || PERSONAS[0]
-  const activeAccent = accent || persona.color || 'var(--accent)'
+  /* 配色优先级：手选主题色 > 行业形象点缀色 > 角色色。
+     这样「先套行业形象、再手动盖色」的直觉顺序成立，用户不会觉得选色被吃掉。 */
+  const profession = findProfession(professionId)
+  const activeAccent = accent || profession?.accent || persona.color || 'var(--accent)'
   const hasAlert = busy
 
   /* ---------------- 持久化 ---------------- */
@@ -233,7 +258,7 @@ export function RobotCompanion() {
   /* ---------------- 视口变化：把气泡夹回可见区 ---------------- */
   useEffect(() => {
     const onResize = () => {
-      setAnchor((a) => { const n = { x: clamp(a.x, 0, window.innerWidth - 60), y: clamp(a.y, 0, window.innerHeight - 60) }; anchorRef.current = n; return n })
+      setAnchor((a) => { const n = { x: clamp(a.x, 0, window.innerWidth - LAUNCHER_W), y: clamp(a.y, 0, window.innerHeight - LAUNCHER_H) }; anchorRef.current = n; return n })
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -322,7 +347,7 @@ export function RobotCompanion() {
     const dx = e.clientX - d.sx
     const dy = e.clientY - d.sy
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) d.moved = true
-    const n = { x: clamp(d.ox + dx, 0, window.innerWidth - 60), y: clamp(d.oy + dy, 0, window.innerHeight - 60) }
+    const n = { x: clamp(d.ox + dx, 0, window.innerWidth - LAUNCHER_W), y: clamp(d.oy + dy, 0, window.innerHeight - LAUNCHER_H) }
     anchorRef.current = n
     setAnchor(n)
   }
@@ -350,7 +375,10 @@ export function RobotCompanion() {
   }
   const changePersona = (id: string) => {
     setPersonaId(id)
-    save({ personaId: id })
+    // 换角色 = 换配色来源，此时行业形象的点缀色该让位，否则用户会看到
+    // 「换了角色但颜色没变」（因为职业色优先级更高）
+    setProfessionId('')
+    save({ personaId: id, professionId: '' })
   }
   const changeAccent = (c: string) => {
     setAccent(c)
@@ -361,7 +389,36 @@ export function RobotCompanion() {
     // 选了内置皮肤就撤掉自定义图片，否则图片一直盖着皮肤，看着像没生效
     setAvatar('')
     setAvatarErr('')
-    save({ skin: id, avatar: '' })
+    setProfessionId('')
+    save({ skin: id, avatar: '', professionId: '' })
+  }
+  /**
+   * 套用 / 取消行业形象。
+   * 套用时清掉手选主题色 —— 否则旧的 accent 会一直压住职业色，
+   * 用户点了职业却看不到颜色变化，会以为没生效（changeSkin 同理）。
+   * 传空 id = 取消行业形象，回到按角色取色。
+   */
+  const changeProfession = (id: string) => {
+    const next = professionId === id ? '' : id
+    setProfessionId(next)
+    if (next) {
+      setAccent('')
+      setAvatar('')
+      setAvatarErr('')
+      save({ professionId: next, accent: '', avatar: '' })
+    } else {
+      save({ professionId: '' })
+    }
+  }
+  const changeEngine = (e: FigureEngine) => {
+    // 切到 3D 引擎时也撤掉自定义图片：图片会盖住 3D 形象，看着像切换没生效
+    if (e === '3d' && avatar) {
+      setAvatar('')
+      save({ engine: e, avatar: '' })
+    } else {
+      save({ engine: e })
+    }
+    setEngine(e)
   }
   const changeAvatar = (url: string) => {
     if (!url) {
@@ -395,8 +452,8 @@ export function RobotCompanion() {
     const a = cornerAnchor('br')
     anchorRef.current = a
     setPersonaId('general'); setCorner('br'); setAccent(''); setEffects(true); setSize('md'); setAnchor(a); setAutoOpen(false)
-    setSkin('astro'); setAvatar(''); setAvatarErr('')
-    save({ personaId: 'general', corner: 'br', accent: '', effects: true, size: 'md', autoOpen: false, skin: 'astro', avatar: '', x: a.x, y: a.y })
+    setSkin('astro'); setAvatar(''); setAvatarErr(''); setEngine('3d'); setProfessionId('')
+    save({ personaId: 'general', corner: 'br', accent: '', effects: true, size: 'md', autoOpen: false, engine: '3d', skin: 'astro', avatar: '', professionId: '', x: a.x, y: a.y })
   }
 
   /* ---------------- 面板定位（相对气泡，自动选朝向，避免出屏） ---------------- */
@@ -404,10 +461,10 @@ export function RobotCompanion() {
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
   const panelW = size === 'sm' ? 320 : size === 'lg' ? 420 : 360
   const panelH = size === 'md' ? 520 : size === 'sm' ? 440 : 600
-  const cx = anchor.x + 30
-  const cy = anchor.y + 30
-  let panelLeft = cx > vw / 2 ? anchor.x + 60 - panelW : anchor.x - 60
-  let panelTop = cy > vh / 2 ? anchor.y - panelH - 16 : anchor.y + 60
+  const cx = anchor.x + LAUNCHER_W / 2
+  const cy = anchor.y + LAUNCHER_H / 2
+  let panelLeft = cx > vw / 2 ? anchor.x + LAUNCHER_W - panelW : anchor.x - 60
+  let panelTop = cy > vh / 2 ? anchor.y - panelH - 16 : anchor.y + LAUNCHER_H
   panelLeft = clamp(panelLeft, 8, vw - panelW - 8)
   panelTop = clamp(panelTop, 8, vh - panelH - 8)
 
@@ -432,7 +489,18 @@ export function RobotCompanion() {
           aria-label="打开小助手"
           title={persona.name}
         >
-          <RobotMascot size={50} skin={skin} avatar={avatar} />
+          {/* 全身站姿 + 脚下全息光环：这是「形象」本身，不是头像缩略图 */}
+          <RobotFigure
+            size={LAUNCHER_W}
+            engine={engine}
+            skin={skin}
+            avatar={avatar}
+            accent={activeAccent}
+            pose={busy ? 'thinking' : 'greeting'}
+            focus="full"
+            yawDeg={-16}
+            animated
+          />
           <span className="robot-corner-badge">{persona.badge}</span>
         </button>
       )}
@@ -452,7 +520,18 @@ export function RobotCompanion() {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
           >
-            <div className="robot-mascot-wrap"><RobotMascot size={30} skin={skin} avatar={avatar} /></div>
+            <div className="robot-mascot-wrap">
+              <RobotFigure
+                size={40}
+                engine={engine}
+                skin={skin}
+                avatar={avatar}
+                accent={activeAccent}
+                pose={busy ? 'thinking' : 'idle'}
+                focus="bust"
+                animated
+              />
+            </div>
             <div className="robot-head-meta">
               <div className="robot-title">{persona.name}</div>
               <div className="robot-sub">{busy ? '正在思考…' : modelLabel || '随时为你解答'}</div>
@@ -487,19 +566,65 @@ export function RobotCompanion() {
             <div className="robot-settings">
               <h4>小助手设置</h4>
               <div className="robot-field">
-                <label>助手形象</label>
+                <label>形象引擎</label>
+                <div className="robot-seg">
+                  <button className={engine === '3d' ? 'active' : ''} onClick={() => changeEngine('3d')}>3D 机器人</button>
+                  <button className={engine === 'vector' ? 'active' : ''} onClick={() => changeEngine('vector')}>经典矢量</button>
+                </div>
+              </div>
+              {engine === 'vector' && (
+                <div className="robot-field">
+                  <label>助手形象</label>
+                  <div className="robot-skins">
+                    {MASCOT_SKINS.map((s) => (
+                      <button
+                        key={s.id}
+                        className={`robot-skin${skin === s.id && !avatar ? ' active' : ''}`}
+                        onClick={() => changeSkin(s.id)}
+                        title={s.desc}
+                      >
+                        <span className="robot-skin-art"><RobotFigure size={40} engine="vector" skin={s.id} /></span>
+                        <span className="robot-skin-name">{s.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 行业形象：同一只形象换职业点缀色与道具语义。
+                  与「形象引擎」正交 —— 3D / 矢量两种引擎都吃这层配色。 */}
+              <div className="robot-field">
+                <label>
+                  行业形象
+                  {profession && <span className="robot-prof-badge">{profession.desc}</span>}
+                </label>
+                {professionsByGroup().map(({ group, label, items }) => (
+                  <div className="robot-prof-group" key={group}>
+                    <span className="robot-prof-group-name">{label}</span>
+                    <div className="robot-prof-row">
+                      {items.map((p: Profession) => (
+                        <button
+                          key={p.id}
+                          className={`robot-prof${professionId === p.id ? ' active' : ''}`}
+                          onClick={() => changeProfession(p.id)}
+                          title={`${p.name} · ${p.desc}\n道具：${p.props.map((x) => `${x.where}${x.name}`).join('、')}`}
+                        >
+                          <span className="robot-prof-dot" style={{ background: p.accent }}>{p.badge}</span>
+                          <span className="robot-prof-name">{p.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                <div className="robot-skin-hint">
+                  {profession
+                    ? `已套用「${profession.name}」：金属件与眼睛辉光改用该职业点缀色，形象本体不变。再点一次取消。`
+                    : '点选即套用职业点缀色。形象本体（比例 / 面屏 / 发光眼）保持不变，只换色。'}
+                </div>
+              </div>
+              <div className="robot-field">
+                <label>自定义形象</label>
                 <div className="robot-skins">
-                  {MASCOT_SKINS.map((s) => (
-                    <button
-                      key={s.id}
-                      className={`robot-skin${skin === s.id && !avatar ? ' active' : ''}`}
-                      onClick={() => changeSkin(s.id)}
-                      title={s.desc}
-                    >
-                      <span className="robot-skin-art"><RobotMascot size={40} skin={s.id} /></span>
-                      <span className="robot-skin-name">{s.name}</span>
-                    </button>
-                  ))}
                   <label
                     className={`robot-skin${avatar ? ' active' : ''}`}
                     title="上传本地图片作为形象（PNG / JPG / SVG，≤400KB）"
@@ -515,7 +640,7 @@ export function RobotCompanion() {
                   <button className="robot-link" onClick={() => changeAvatar('')}>清除自定义图片</button>
                 )}
                 <div className={`robot-skin-hint${avatarErr ? ' err' : ''}`}>
-                  {avatarErr || '自定义图片只存在本机配置里，不会上传。'}
+                  {avatarErr || '上传的图片优先于上面两种形象；只存在本机配置里，不会上传。'}
                 </div>
               </div>
               <div className="robot-field">
@@ -580,14 +705,30 @@ export function RobotCompanion() {
           <div className="robot-msgs" ref={listRef}>
             {messages.length === 0 ? (
               <div className="robot-welcome">
-                <div className="robot-big"><RobotMascot size={56} skin={skin} avatar={avatar} /></div>
+                <div className="robot-big">
+                  <RobotFigure
+                    size={168}
+                    engine={engine}
+                    skin={skin}
+                    avatar={avatar}
+                    accent={activeAccent}
+                    pose={busy ? 'thinking' : 'idle'}
+                    focus="full"
+                    yawDeg={-14}
+                    animated
+                  />
+                </div>
                 我是风候小助手，随时可以问我问题。<br />当前角色：{persona.name}
               </div>
             ) : (
               messages.map((m) => (
                 <div key={m.id} className={`robot-msg ${m.role}`}>
                   <div className="robot-avatar">
-                    {m.role === 'user' ? <IconCpu size={15} /> : <RobotMascot size={18} skin={skin} avatar={avatar} />}
+                    {/* 助手侧统一用 3D 胸像（静态渲染一帧，不进每帧循环）——
+                        和悬浮形象同一套形象，不再混用矢量骨架 */}
+                    {m.role === 'user'
+                      ? <IconCpu size={15} />
+                      : <RobotFigure size={30} engine={engine} skin={skin} avatar={avatar} accent={activeAccent} pose="idle" focus="bust" />}
                   </div>
                   <div className={`robot-bubble${m.error ? ' error' : ''}`}>
                     {m.role === 'user' ? (
