@@ -4497,12 +4497,28 @@ app.whenReady().then(async () => {
     // 渲染进程的错误默认是看不见的：一旦 React 没挂上，#root 就是空的，
     // 报出来只有一堆「元素找不到」，得逐个反推。这里把渲染侧的报错转出来，
     // 让失败原因一眼可见。（用 once 之外的方式会刷屏，只收 error 级）
+    let rendererErrors = 0
     w.webContents.on('console-message', (_e, level, message, line, sourceId) => {
-      if (level >= 2) console.error('[renderer] ' + message + ' @' + sourceId + ':' + line)
+      if (level >= 2) {
+        /* 三类是**可降级**的预期噪音，不算致命错误：
+           - WebGL 拿不到上下文：无独显 / GPU 被禁时必然出现，
+             已由 RobotAvatar 兜住（这正是本次修的那个白屏）。
+           - CSP 的 frame-ancestors 走 <meta> 会被忽略：Electron 的固定提示，
+             与代码无关，改不掉。
+           - GLSL 编译器的精度提示（warning X4122 之类）：显卡驱动吐的，
+             不是我们的着色器写错了。 */
+        const benign =
+          /WebGL context/i.test(message) ||
+          /frame-ancestors/i.test(message) ||
+          /Program Info Log|warning X\d+/i.test(message)
+        if (!benign) rendererErrors += 1
+        console.error('[renderer] ' + message + ' @' + sourceId + ':' + line)
+      }
     })
-    w.webContents.on('render-process-gone', (_e, details) =>
-      console.error('[renderer-gone] ' + JSON.stringify(details)),
-    )
+    w.webContents.on('render-process-gone', (_e, details) => {
+      rendererErrors += 1
+      console.error('[renderer-gone] ' + JSON.stringify(details))
+    })
     // 先把「应用实际在读哪里」打出来 —— 登录态类断言失败时，
     // 第一个要排除的就是数据目录与预期不一致。
     const accFile = path.join(USER_ROOT(), 'accounts.json')
@@ -5466,7 +5482,15 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['dock_role_entry', info.dockHasRole === true],
           ['composer_hint', info.composerHint === '内容由 AI 生成，请核实核心信息'],
           ['topbar_clean', info.topbarLegacyBtns === 0],
+          /* 🔴 React 整棵树必须挂上。
+             这条不只是「渲染了没」—— 曾经因为 3D 形象在 WebGL 不可用时抛异常，
+             整棵树被卸载，#root 为空，结果 40+ 条断言一起变红，
+             看着像所有功能同时坏掉。留一条独立断言把「树在不在」钉住，
+             下次再出这种事就能一眼定位到根因，而不是逐个反推。 */
           ['dom_rendered', info.nodes > 0],
+          /* 页面级致命错误：渲染进程只要抛过未捕获异常（WebGL 降级告警除外），
+             就说明有东西会白屏。计数器在主进程里，不在 info 里。 */
+          ['no_uncaught_renderer_error', rendererErrors === 0],
           ['preload_api', info.api === 'object'],
           ['chat_channel', info.chat === 'function'],
           ['settings_channel', info.settings === 'function'],
