@@ -1,5 +1,13 @@
 // 开发态截图：直接加载 Vite 开发服务器，渲染后截一张图用于肉眼核对
 // 机器人 + 动态特效（不依赖 production 构建 / 自检流程）。
+//
+// 运行（必须先清掉 ELECTRON_RUN_AS_NODE，否则 electron 退化成 node，
+// require('electron').app 为 undefined）：
+//   env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS \
+//     node_modules/electron/dist/electron.exe scripts/shot-dev.cjs shots/out.png
+//
+// 气泡的开关挂在 pointerdown/pointerup 上，合成事件必须派发 PointerEvent，
+// 单纯的 .click() 打不开面板（会被误读成"面板渲染失败"）。
 const { app, BrowserWindow } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -28,7 +36,14 @@ app.whenReady().then(async () => {
       `(async () => {
          const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
          const launcher = document.querySelector('.robot-launcher')
-         if (launcher) { launcher.click(); await sleep(900) }
+         if (launcher) {
+           const r = launcher.getBoundingClientRect()
+           const cx = r.left + r.width / 2, cy = r.top + r.height / 2
+           const opts = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: cx, clientY: cy }
+           launcher.dispatchEvent(new PointerEvent('pointerdown', opts))
+           launcher.dispatchEvent(new PointerEvent('pointerup', opts))
+           await sleep(1000)
+         }
          return {
            launcher: !!launcher,
            panel: !!document.querySelector('.robot-panel'),

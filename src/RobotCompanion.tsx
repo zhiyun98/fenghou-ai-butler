@@ -317,7 +317,11 @@ export function RobotCompanion() {
     if (e.button !== 0) return
     e.preventDefault()
     dragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: anchor.x, oy: anchor.y, moved: false, source }
-    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+    try {
+      ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+    } catch {
+      /* 指针已失效时忽略（例如合成事件），不影响拖动降级 */
+    }
   }
   const onPointerMove = (e: React.PointerEvent) => {
     const d = dragRef.current
@@ -332,7 +336,11 @@ export function RobotCompanion() {
   const onPointerUp = (e: React.PointerEvent) => {
     const d = dragRef.current
     if (!d) return
-    ;(e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId)
+    try {
+      ;(e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId)
+    } catch {
+      /* 未真正捕获指针时忽略，避免阻断后续开关逻辑 */
+    }
     const wasClick = !d.moved
     dragRef.current = null
     save({})
