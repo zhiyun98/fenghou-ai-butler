@@ -14,6 +14,8 @@ const path = require('node:path')
 
 const DEV_URL = process.env.FENGHOU_DEV_URL || 'http://127.0.0.1:5180'
 const OUT = process.argv[2] || 'shots/dev.png'
+// OPEN_PANEL=0 时只截页面本身、不展开机器人面板（便于看滚动条等页面级问题）
+const OPEN_PANEL = process.env.OPEN_PANEL !== '0'
 
 app.commandLine.appendSwitch('no-sandbox')
 app.commandLine.appendSwitch('disable-gpu')
@@ -36,13 +38,25 @@ app.whenReady().then(async () => {
       `(async () => {
          const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
          const launcher = document.querySelector('.robot-launcher')
-         if (launcher) {
+         if (${OPEN_PANEL} && launcher) {
            const r = launcher.getBoundingClientRect()
            const cx = r.left + r.width / 2, cy = r.top + r.height / 2
            const opts = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: cx, clientY: cy }
            launcher.dispatchEvent(new PointerEvent('pointerdown', opts))
            launcher.dispatchEvent(new PointerEvent('pointerup', opts))
            await sleep(1000)
+         }
+         // 顺带报告滚动条：找出真正会出滚动条的容器（overflow auto/scroll 且内容溢出）
+         const scrollers = []
+         for (const el of [document.documentElement, document.body, ...document.querySelectorAll('*')]) {
+           const cs = getComputedStyle(el)
+           const vy = cs.overflowY === 'auto' || cs.overflowY === 'scroll'
+           const vx = cs.overflowX === 'auto' || cs.overflowX === 'scroll'
+           if ((vy && el.scrollHeight > el.clientHeight + 1) || (vx && el.scrollWidth > el.clientWidth + 1)) {
+             scrollers.push((el.tagName + '.' + (el.className || '')).slice(0, 48) +
+               ' [H ' + el.scrollHeight + '/' + el.clientHeight +
+               ' W ' + el.scrollWidth + '/' + el.clientWidth + ']')
+           }
          }
          return {
            launcher: !!launcher,
@@ -52,6 +66,7 @@ app.whenReady().then(async () => {
            mascot: !!document.querySelector('.robot-mascot'),
            aurora: !!document.querySelector('.newchat'),
            effects: !!document.querySelector('link[href*="effects.css"]') || !!document.styleSheets.length,
+           scrollers,
          }
        })()`,
     )

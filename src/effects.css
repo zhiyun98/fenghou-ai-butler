@@ -70,7 +70,11 @@
 .newchat::before {
   content: "";
   position: absolute;
-  inset: -10% -10% -10% -10%;
+  /* 必须是 0，不能外扩（inset: -10%）：.newchat 是 overflow-y:auto 的可滚动容器，
+     装饰层向外扩展会被计入 scrollWidth/scrollHeight，内容明明装得下也会凭空
+     多出横向滚动条，横向滚动条再吃掉高度又连带触发纵向滚动条。
+     柔和感靠 background-size:180% + 动画平移实现，不需要真的溢出。 */
+  inset: 0;
   z-index: -1;
   pointer-events: none;
   background:
