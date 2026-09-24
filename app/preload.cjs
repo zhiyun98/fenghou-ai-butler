@@ -145,6 +145,15 @@ const api = {
   inboxDecide: (ids, decision) => ipcRenderer.invoke('inbox:decide', ids, decision),
   inboxRemove: (ids) => ipcRenderer.invoke('inbox:remove', ids),
 
+  /* ---------------- 行业角色 → 机器人助手 ----------------
+     注册成功后先选行业角色，助手按角色换形象与人格。
+     ⚠️ 这里只取数据（形象标识 / 配色 / 人格），**样式归界面**。 */
+  industryRoleList: () => ipcRenderer.invoke('industryRole:list'),
+  industryRoleCurrent: () => ipcRenderer.invoke('industryRole:current'),
+  industryRoleHasSelection: () => ipcRenderer.invoke('industryRole:hasSelection'),
+  industryRoleSelect: (roleId) => ipcRenderer.invoke('industryRole:select', roleId),
+  industryRoleClear: () => ipcRenderer.invoke('industryRole:clear'),
+
   /* ---------------- 待批动作（延期审批） ----------------
      后台作业跑到工具调用处会停下，把「想做什么」摆在这里等批准。
      ⚠️ 批准 ≠ 当场执行：真正的动作由主进程在下一步发起，

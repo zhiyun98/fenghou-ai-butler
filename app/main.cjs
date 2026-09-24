@@ -41,6 +41,7 @@ const { ControlledWriter } = require('./writer.cjs')
 const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
 const { createTray } = require('./tray.cjs')
 const { InboxStore } = require('./inbox.cjs')
+const { IndustryRoleStore } = require('./industry-roles.cjs')
 const { DeferredApprovalStore } = require('./deferred-approval.cjs')
 const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
@@ -506,6 +507,14 @@ async function activateUser(user) {
   } catch (e) {
     console.warn('[作业断点] 加载失败：', e && e.message)
   }
+  // 切换账户即换一个行业角色：上一位用户选的行业对新用户不成立，
+  // 新用户没选过时 hasSelection() 为 false，界面据此引导他先选角色。
+  industryRoleStore.clear()
+  try {
+    industryRoleStore.load()
+  } catch (e) {
+    console.warn('[行业角色] 加载失败：', e && e.message)
+  }
 
   workspaceRoot = null
   kbIndex = null
@@ -691,6 +700,17 @@ const runningTaskIds = new Set()
 const inboxStore = new InboxStore({
   getPath: () => path.join(requireUserDir(), 'inbox.json'),
   log: (m) => console.log('[收件箱]', m),
+})
+
+/**
+ * 行业角色 → 机器人助手（注册后先选行业角色，再按角色换助手形象）。
+ * 同样按当前登录用户隔离（industry-role.json）。
+ *
+ * 这里只做**数据与取舍**，助手长什么样归界面（app/industry-roles.cjs 顶部有边界说明）。
+ */
+const industryRoleStore = new IndustryRoleStore({
+  getPath: () => path.join(requireUserDir(), 'industry-role.json'),
+  log: (m) => console.log('[行业角色]', m),
 })
 
 /**
@@ -4091,6 +4111,38 @@ ipcMain.handle('inbox:remove', (_e, ids) => {
   return { ok: true, removed }
 })
 
+/* ---------------- 行业角色 → 机器人助手 ----------------
+   注册成功后先选行业角色，之后机器人助手按角色换形象与人格。
+   ⚠️ 这里只给数据（形象标识 figure / 配色 / 人格 prompt），**样式归界面**。 */
+
+/** 可选行业角色清单。目录是静态的，未登录也能取（注册流程要用） */
+ipcMain.handle('industryRole:list', () => {
+  return industryRoleStore.list()
+})
+
+/** 当前助手。没选过会返回默认角色并带 fallback=true，界面据此再引导一次选择 */
+ipcMain.handle('industryRole:current', () => {
+  return industryRoleStore.current()
+})
+
+/** 是否已选过 —— 决定注册后要不要先弹「选行业角色」 */
+ipcMain.handle('industryRole:hasSelection', () => {
+  return Boolean(currentUser) && industryRoleStore.hasSelection()
+})
+
+/** 选择行业角色。未知 id 会被模块拒绝，这里原样把提示报回去 */
+ipcMain.handle('industryRole:select', (_e, roleId) => {
+  requireUser()
+  return industryRoleStore.select(roleId)
+})
+
+/** 清除选择并记住已清（换行业 / 重新引导时用） */
+ipcMain.handle('industryRole:clear', () => {
+  requireUser()
+  industryRoleStore.clear()
+  return { ok: industryRoleStore.persist() }
+})
+
 /* ============================================================
  * 账户与登录
  * ============================================================ */
@@ -5241,6 +5293,19 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] tool_approval_cases=' + (toolApprovalFails.length === 0 ? 'pass' : 'FAIL(' + toolApprovalFails.length + ')'))
         for (const f of toolApprovalFails) console.error('[smoke]   ' + f)
 
+        // 行业角色冒烟：目录可用 + current() 永远返回可用助手
+        // （注册后「先选行业角色」就靠这两条地基；深一点的边界在单测里守）
+        const industryRoleFails = []
+        const roleList = industryRoleStore.list()
+        if (!Array.isArray(roleList) || roleList.length < 3) industryRoleFails.push('行业角色目录应至少 3 项')
+        for (const r of roleList) {
+          if (!r.assistant || !r.assistant.figure) { industryRoleFails.push('角色 ' + r.id + ' 缺形象标识 figure'); break }
+        }
+        const roleNow = industryRoleStore.current()
+        if (!roleNow || !roleNow.assistant || !roleNow.assistant.name) industryRoleFails.push('current() 必须永远返回可用助手')
+        console.log('[smoke] industry_role_cases=' + (industryRoleFails.length === 0 ? 'pass' : 'FAIL(' + industryRoleFails.length + ')'))
+        for (const f of industryRoleFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -5258,6 +5323,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['conv_cases', convFails.length === 0],
           ['account_cases', accountFails.length === 0],
           ['tool_approval_cases', toolApprovalFails.length === 0],
+          ['industry_role_cases', industryRoleFails.length === 0],
           ['workspace_channel', info.workspace === 'function'],
           ['retrieval_channel', info.retrieval === 'function'],
           ['sources_channel', info.sourcesChannel === 'function'],
