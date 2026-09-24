@@ -193,6 +193,7 @@ export function RobotCompanion() {
   const [size, setSize] = useState<SizeKey>(initial.size)
   const [autoOpen, setAutoOpen] = useState(initial.autoOpen)
   const [anchor, setAnchor] = useState({ x: initial.x, y: initial.y })
+  const anchorRef = useRef({ x: initial.x, y: initial.y })
 
   const [messages, setMessages] = useState<RBubble[]>([])
   const [input, setInput] = useState('')
@@ -219,13 +220,13 @@ export function RobotCompanion() {
   const save = useCallback((patch: Partial<RobotConfig>) => {
     try {
       const next = { ...loadConfig(), ...patch }
-      next.x = anchor.x
-      next.y = anchor.y
+      next.x = anchorRef.current.x
+      next.y = anchorRef.current.y
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
     } catch {
       /* 忽略 */
     }
-  }, [anchor])
+  }, [])
 
   /* ---------------- 读取模型名（仅用于副标题展示） ---------------- */
   useEffect(() => {
@@ -239,7 +240,7 @@ export function RobotCompanion() {
   /* ---------------- 视口变化：把气泡夹回可见区 ---------------- */
   useEffect(() => {
     const onResize = () => {
-      setAnchor((a) => ({ x: clamp(a.x, 0, window.innerWidth - 60), y: clamp(a.y, 0, window.innerHeight - 60) }))
+      setAnchor((a) => { const n = { x: clamp(a.x, 0, window.innerWidth - 60), y: clamp(a.y, 0, window.innerHeight - 60) }; anchorRef.current = n; return n })
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -324,7 +325,9 @@ export function RobotCompanion() {
     const dx = e.clientX - d.sx
     const dy = e.clientY - d.sy
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) d.moved = true
-    setAnchor({ x: clamp(d.ox + dx, 0, window.innerWidth - 60), y: clamp(d.oy + dy, 0, window.innerHeight - 60) })
+    const n = { x: clamp(d.ox + dx, 0, window.innerWidth - 60), y: clamp(d.oy + dy, 0, window.innerHeight - 60) }
+    anchorRef.current = n
+    setAnchor(n)
   }
   const onPointerUp = (e: React.PointerEvent) => {
     const d = dragRef.current
@@ -340,6 +343,7 @@ export function RobotCompanion() {
   const changeCorner = (c: Corner) => {
     setCorner(c)
     const a = cornerAnchor(c)
+    anchorRef.current = a
     setAnchor(a)
     save({ corner: c, x: a.x, y: a.y })
   }
@@ -353,6 +357,7 @@ export function RobotCompanion() {
   }
   const resetAll = () => {
     const a = cornerAnchor('br')
+    anchorRef.current = a
     setPersonaId('general'); setCorner('br'); setAccent(''); setEffects(true); setSize('md'); setAnchor(a); setAutoOpen(false)
     save({ personaId: 'general', corner: 'br', accent: '', effects: true, size: 'md', autoOpen: false, x: a.x, y: a.y })
   }
