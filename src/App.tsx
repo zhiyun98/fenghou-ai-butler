@@ -17,6 +17,7 @@ import { InboxPanel } from './InboxPanel'
 import { RoleProfilePanel } from './RoleProfilePanel'
 import { RoleToolsPanel } from './RoleToolsPanel'
 import { SkillPanel } from './SkillPanel'
+import { TeamPanel } from './TeamPanel'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -497,6 +498,29 @@ interface FenghouApi {
   }>
   skillsSummary: () => Promise<{ ok: boolean; summary: unknown }>
   skillsAll: () => Promise<{ ok: boolean; skills: unknown[]; categories: string[] }>
+
+  /* 联合会话（多智能体并行）：团队定义 + 成本预估 + 运行。
+     🔴 两件事必须成立：
+       ① 成本是「乘数级」—— N 个成员 ≈ N 倍 token，所以 teamEstimate 是**开跑前的闸**；
+       ② 成员调工具照样走审批门，TOOL_SUSPENDED 原样回给界面，不吞不绕。 */
+  teamList: () => Promise<{ ok: boolean; teams: unknown[] }>
+  teamSave: (team: Record<string, unknown>) => Promise<{ ok: boolean; team?: unknown; message?: string }>
+  teamRemove: (id: string) => Promise<{ ok: boolean; message?: string }>
+  /* 预估消耗 —— 直接传草稿参数（members/input/tokenBudget/strategy）而不是 teamId，
+     这样用户勾成员的那一刻就能看到成本变化，不必先保存团队。
+     这里返回的是**开跑前的闸**：超预算时界面会拦住「运行」。 */
+  teamEstimate: (input: {
+    members: Array<{ id: string; prompt?: string }>
+    input?: string
+    tokenBudget?: number
+    strategy?: 'chair' | 'none'
+  }) => Promise<{ ok: boolean; estimate?: unknown; message?: string }>
+  teamRun: (input: {
+    teamId: string
+    input: string
+    availableAgents?: Array<{ id: string; name?: string; prompt?: string }>
+  }) => Promise<unknown>
+  teamCancel: (requestId: string) => Promise<{ ok: boolean }>
 
   /* 行业信息分包：选完角色后该行业「该知道的事 / 常踩的坑 / 模板 / 术语」
      ⚠️ 纯展示数据，不含任何可执行能力，与工具授权、审批门无关 */
@@ -980,7 +1004,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills' | 'teams'>('chat')
 
   /**
    * 收件箱待处置数 + 待批动作数（侧边栏角标）。
@@ -1335,6 +1359,7 @@ export default function App() {
     profile: '行业速览',
     'role-tools': '角色工具集',
     skills: '角色技能包',
+    teams: '联合会话',
   }
 
   /* ---------------- 发送 ---------------- */
@@ -2098,6 +2123,15 @@ export default function App() {
             active={workspaceView === 'skills'}
             onClick={() => setWorkspaceView('skills')}
           />
+          {/* 联合会话：让几个不同人格的智能体并行看同一个问题。
+              🔴 这是「一人公司」从「一个助手」跨到「一支队伍」的入口，
+              但代价是**乘数级 token** —— 所以这一页第一屏就是成本预估。 */}
+          <MenuItem
+            icon={<IconCpu size={16} />}
+            label="联合会话"
+            active={workspaceView === 'teams'}
+            onClick={() => setWorkspaceView('teams')}
+          />
         </div>
 
         <div className="legacy-sidebar-module">
@@ -2641,6 +2675,12 @@ export default function App() {
               onClose={() => setWorkspaceView('chat')}
               onOpenAbilities={() => setWorkspaceView('capabilities')}
             />
+          )}
+          {/* 联合会话：把 AGENTS 当成员池传下去。
+              内置智能体的定义**只有渲染层知道**（主进程不认识），所以名单必须从这里传入，
+              不能在主进程硬编一份 —— 那会出现「两份名单各自演化」。 */}
+          {workspaceView === 'teams' && (
+            <TeamPanel onClose={() => setWorkspaceView('chat')} agents={AGENTS} />
           )}
         </div>}
 
@@ -3256,7 +3296,7 @@ function CapabilityCenterPanel({ settings, onSaved, onClose }: {
           <p>S0 已在 OpenClaw 2.1.1 上实测：它会把风候声明的 tools 转发给上游，但<strong>不把 <code>tool_calls</code> 回传给风候</strong>，而是在自己的进程里执行完再返回文本。Hermes Agent 的文档同样写明只回服务端已执行完的结果，且其内置工具（含终端命令）无法关闭。因此接入外部引擎后，工具授权、一次性审批与审计都不会生效 —— 这些动作由引擎自己完成，风候既看不到也拦不住。</p>
         </div>
       )}
-      <div className="team-preview"><div><IconSparkles size={17} /><strong>联合会话</strong><em>基础编排已就绪</em></div><p>后续可将多个不同运行时的智能体组成团队，并行分析后由主智能体汇总。当前阶段尚未开放正式会话入口。</p></div>
+      <div className="team-preview"><div><IconSparkles size={17} /><strong>联合会话</strong><em>已开放（侧边栏「联合会话」）</em></div><p>可以把几个不同人格的智能体组成团队，并行分析同一个问题，再由主持者汇总。⚠️ 成本是乘数级的 —— N 个成员约花 N 倍 token，所以运行前会先给你预估并设硬上限。成员若要调用工具，仍然逐次走审批门。</p></div>
       <div className="field-note">外部引擎运行在独立进程中；文件访问仍由风候代理。S0 实测已确认：OpenClaw / Hermes 这类自治基座不会把 tool_calls 回传，工具在引擎侧执行，因此不在风候审批门内（依据见 docs/architecture/0003-s0-runbook.md §13、§14）。</div>
     </div>
     <div className="panel-foot"><button className="ghost-btn" onClick={onClose}>取消</button><button className="send-btn" onClick={() => void save()}>保存能力配置</button></div>

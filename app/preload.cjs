@@ -168,6 +168,23 @@ const api = {
   /** 全部技能（不受角色过滤） */
   skillsAll: () => ipcRenderer.invoke('skills:all'),
 
+  /* ---------------- 团队定义与联合会话 ----------------
+     ⚠️ teamList/teamSave/teamRemove/teamEstimate 只读写**配置**，不跑模型。
+     teamRun 才会真正执行，而成员调工具走的仍是同一条审批链路。 */
+  teamList: () => ipcRenderer.invoke('team:list'),
+  teamSave: (payload) => ipcRenderer.invoke('team:save', payload),
+  teamRemove: (id) => ipcRenderer.invoke('team:remove', id),
+  /** 跑之前的成本预估：N 个成员并行 = N 倍 token，得让人先看见 */
+  teamEstimate: (payload) => ipcRenderer.invoke('team:estimate', payload),
+  teamRun: (payload) => ipcRenderer.invoke('team:run', payload),
+  teamCancel: (requestId) => ipcRenderer.invoke('team:cancel', requestId),
+  /** 成员开始/结束的进度推送（订阅用） */
+  onTeamMember: (handler) => {
+    const listener = (_e, payload) => handler(payload)
+    ipcRenderer.on('team:member', listener)
+    return () => ipcRenderer.removeListener('team:member', listener)
+  },
+
   /* ---------------- 行业信息分包 ----------------
      选完角色后主界面展示什么（该知道的事 / 常踩的坑 / 模板 / 术语）。
      纯展示数据，不涉及工具授权 —— 看了不等于能用。 */
