@@ -55,6 +55,13 @@ const {
 const { DeferredApprovalStore } = require('./deferred-approval.cjs')
 const { TeamStore, normalizeTeam: normalizeTeamConfig, MIN_BUDGET: TEAM_MIN_BUDGET, MAX_BUDGET: TEAM_MAX_BUDGET } = require('./teams.cjs')
 const {
+  listPresets: listTeamPresets,
+  presetToTeam: presetToTeamDef,
+  validatePresets,
+  validatePresetMembers,
+  summary: teamPresetSummary,
+} = require('./team-presets.cjs')
+const {
   runTeam: runAgentTeam,
   estimateCost: estimateTeamCost,
   MIN_MEMBERS: TEAM_MIN_MEMBERS,
@@ -775,6 +782,18 @@ setSkillToolCatalogProvider(() => getTaskToolRegistry().catalog())
   const checked = validateSkillPacks()
   if (!checked.ok) {
     console.error('[技能包] 校验未通过：\n  - ' + checked.errors.join('\n  - '))
+  }
+}
+
+/* 预设团队模板：只做**结构**校验（字段齐全、id 唯一、成员 ≥2、预算合法）。
+   ⚠️ 「成员是否真实存在」这里**校验不了** —— 内置智能体的定义在渲染层
+   （src/App.tsx 的 AGENTS），主进程拿不到。所以留了 team:presets 接口，
+   由界面把名单传进来再调 validatePresetMembers。这里只打印不抛错：
+   模板写坏了应该不至于让应用起不来。 */
+{
+  const problems = validatePresets()
+  if (problems.length > 0) {
+    console.error('[团队模板] 校验未通过：\n  - ' + problems.join('\n  - '))
   }
 }
 
@@ -4196,6 +4215,37 @@ ipcMain.handle('team:remove', (_e, id) => {
 })
 
 /**
+ * 预设团队模板 —— 让「面对空白页不知道该选谁」变成「拿来就用」。
+ *
+ * 🔴 这里**只返回模板，不写任何东西**。采用模板是 `team:save` 的事，
+ * 而且必须由用户点一下才发生。绝不能在打开界面时就把模板落成他的团队 ——
+ * 那是替他做决定，还会污染他的团队列表。
+ *
+ * 成员名单由**界面**传进来（`availableAgents`）：内置智能体的定义在
+ * src/App.tsx，主进程不认识它们。顺手可用这份名单校验模板引用的成员
+ * 是否真的存在 —— 拿不到名单（空数组）时 validatePresetMembers 不校验，
+ * 免得变成假警报。
+ */
+ipcMain.handle('team:presets', (_e, payload) => {
+  const src = payload && typeof payload === 'object' ? payload : {}
+  const pool = Array.isArray(src.availableAgents) ? src.availableAgents : []
+  return {
+    ok: true,
+    presets: listTeamPresets(),
+    summary: teamPresetSummary(),
+    /** 引用了不存在成员的模板会被点名 —— 界面据此提示，而不是让人点了才发现 */
+    problems: validatePresetMembers(pool),
+  }
+})
+
+/** 把一个预设模板转成**待保存的团队定义**（不写盘）。界面拿到后填进草稿。 */
+ipcMain.handle('team:fromPreset', (_e, id) => {
+  const team = presetToTeamDef(id)
+  if (!team) return { ok: false, message: '没有这个模板：' + String(id) }
+  return { ok: true, team }
+})
+
+/**
  * 预估一次联合会话的成本 —— 给界面在**开跑之前**显示。
  *
  * 为什么要单独开一个接口：N 个成员并行 = N 倍 token，
@@ -5735,6 +5785,37 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] team_cases=' + (teamFails.length === 0 ? 'pass' : 'FAIL(' + teamFails.length + ')'))
         for (const f of teamFails) console.error('[smoke]   ' + f)
 
+        /* 预设团队模板冒烟。只钉两条最关键的地基：
+             ① 🔴 模板转出的定义**必须没有 id** —— 带上 preset id 的话，
+                用户改一次就会覆盖模板本体（模板是常量，不该有「被改过」的状态）；
+             ② 模板的 when/desc 都在，成员数与预算合法 —— 缺了它就不是「拿来就用」。
+           成员是否真实存在依赖渲染层名单，这里校验不到（由界面探针 + 单测覆盖）。 */
+        const presetFails = []
+        {
+          const problems = validatePresets()
+          if (problems.length > 0) presetFails.push(...problems)
+          const list = listTeamPresets()
+          if (list.length < 3) presetFails.push('预设模板少于 3 个（只有 ' + list.length + ' 个）')
+          for (const preset of list) {
+            const team = presetToTeamDef(preset.id)
+            if (!team) {
+              presetFails.push('模板 ' + preset.id + ' 转不成团队定义')
+              continue
+            }
+            if (team.id !== '') {
+              presetFails.push('🔴 模板 ' + preset.id + ' 把 preset id 带出来了（会覆盖模板本体）')
+            }
+            if (!normalizeTeamConfig(team)) {
+              presetFails.push('🔴 模板 ' + preset.id + ' 转出的定义过不了 TeamStore 校验')
+            }
+            if (!preset.when || !preset.desc) {
+              presetFails.push('模板 ' + preset.id + ' 缺少 when 或 desc')
+            }
+          }
+        }
+        console.log('[smoke] team_preset_cases=' + (presetFails.length === 0 ? 'pass' : 'FAIL(' + presetFails.length + ')'))
+        for (const f of presetFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -5755,6 +5836,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['industry_role_cases', industryRoleFails.length === 0],
           ['skill_pack_cases', skillFails.length === 0],
           ['team_cases', teamFails.length === 0],
+          ['team_preset_cases', presetFails.length === 0],
           ['workspace_channel', info.workspace === 'function'],
           ['retrieval_channel', info.retrieval === 'function'],
           ['sources_channel', info.sourcesChannel === 'function'],
@@ -6411,6 +6493,86 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               )
             } else {
               console.log('[shot] teams 成本增长检查=pass（' + growthProbe.two + ' → ' + growthProbe.four + '）')
+
+            /* 预设模板：解决的是「不知道该选谁」。必须验两件事：
+                 ① 模板区真的渲染出来、每张卡都写清了「什么时候用」；
+                 ② 🔴 点一下**真的把成员填进草稿** —— 否则模板就只是装饰。
+               ⚠️ 这条路径默认没人会顺路点到（新用户才点，自检界面上不去点），
+               所以必须显式点一次。 */
+            const presetProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const before = document.querySelectorAll('.tm-agent.on').length
+                 const cards = [...document.querySelectorAll('.tm-preset')]
+                 if (cards.length === 0) return { cards: 0, before }
+                 const firstName = (cards[0].querySelector('.tm-preset-name')?.textContent || '').trim()
+                 const firstWhen = (cards[0].querySelector('.tm-preset-when')?.textContent || '').trim()
+                 const firstMembers = (cards[0].querySelector('.tm-preset-members')?.textContent || '').trim()
+                 cards[0].click()
+                 await sleep(900)
+                 return {
+                   cards: cards.length,
+                   before,
+                   firstName,
+                   firstWhen,
+                   firstMembers,
+                   after: document.querySelectorAll('.tm-agent.on').length,
+                   draftName: (document.querySelector('.tm-input')?.value || '').trim(),
+                   budgetOn: (document.querySelector('.tm-budget.on')?.textContent || '').trim(),
+                   estimateText: (document.querySelector('.tm-estimate-num')?.textContent || '').trim(),
+                 }
+               })()`,
+            )
+            console.log('[shot] teams preset probe=' + JSON.stringify(presetProbe))
+            {
+              const problems = []
+              if (!presetProbe || presetProbe.cards < 3) {
+                problems.push('预设模板少于 3 个（拿到 ' + ((presetProbe && presetProbe.cards) || 0) + ' 个）')
+              }
+              if (presetProbe && !presetProbe.firstWhen) {
+                problems.push('模板卡没有「什么时候用」那一行（.tm-preset-when 为空）')
+              }
+              if (presetProbe && !presetProbe.firstMembers) {
+                problems.push('模板卡没有列出阵容（.tm-preset-members 为空）')
+              }
+              if (presetProbe && presetProbe.cards > 0 && !(presetProbe.after >= 2)) {
+                problems.push(
+                  '🔴 点模板后草稿里只填了 ' + presetProbe.after + ' 个成员 —— 模板没真正生效（只是装饰）',
+                )
+              }
+              if (presetProbe && presetProbe.cards > 0 && !presetProbe.draftName) {
+                problems.push('点模板后团队名没被填进草稿')
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] teams 视觉问题: ' + p)
+              } else {
+                console.log('[shot] teams 模板检查=pass（' + presetProbe.cards + ' 个模板，采用后 ' + presetProbe.after + ' 个成员）')
+              }
+            }
+            await capture('13-teams-presets')
+
+            /* 🔴 采用模板后**必须没有 id** —— 也就是说它是「待保存的新团队」，
+               不是已经存下来的团队。若 id 被带上，用户改一次就会盖掉模板本体。
+               这条在界面上验：采用后左侧「我的团队」计数不该增加。 */
+            const adoptProbe = await w.webContents.executeJavaScript(
+              `(() => {
+                 const head = [...document.querySelectorAll('.tm-side-head span')]
+                   .map((s) => (s.textContent || '').trim())
+                   .find((t) => t.startsWith('我的团队'))
+                 const saveBtn = [...document.querySelectorAll('.tm-foot .ghost-btn')]
+                   .map((b) => (b.textContent || '').trim())[0] || ''
+                 return { teamCountLabel: head || '', saveLabel: saveBtn }
+               })()`,
+            )
+            console.log('[shot] teams adopt probe=' + JSON.stringify(adoptProbe))
+            if (adoptProbe && !adoptProbe.saveLabel.includes('保存为新团队')) {
+              console.error(
+                '[shot] teams 视觉问题: 采用模板后按钮不是「保存为新团队」而是「' +
+                  adoptProbe.saveLabel + '」—— 说明模板被当成已存在的团队了',
+              )
+            } else {
+              console.log('[shot] teams 采用检查=pass（仍未保存，需用户点确认）')
+            }
             }
 
             await w.webContents.executeJavaScript(

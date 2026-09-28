@@ -174,6 +174,10 @@ const api = {
   teamList: () => ipcRenderer.invoke('team:list'),
   teamSave: (payload) => ipcRenderer.invoke('team:save', payload),
   teamRemove: (id) => ipcRenderer.invoke('team:remove', id),
+  /** 预设团队模板：🔴 **只读**，不会替用户创建任何团队。
+      采用模板要用户自己点，走 team:save。 */
+  teamPresets: (payload) => ipcRenderer.invoke('team:presets', payload),
+  teamFromPreset: (id) => ipcRenderer.invoke('team:fromPreset', id),
   /** 跑之前的成本预估：N 个成员并行 = N 倍 token，得让人先看见 */
   teamEstimate: (payload) => ipcRenderer.invoke('team:estimate', payload),
   teamRun: (payload) => ipcRenderer.invoke('team:run', payload),

@@ -3259,3 +3259,24 @@ button.runtime-card { cursor: pointer; }
   .tm-side { flex: none; width: 100%; }
   .tm-agent-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- 预设团队模板 ----------
+   放在左栏**最上面**：新用户的第一困难不是「不会用」，是「不知道该选谁」。
+   每张卡三行：名字 / 什么时候用 / 由哪几个人组成 —— 第三行让人不用点开就知道阵容。 */
+.tm-side-hint { font-size: var(--fs-2xs); color: var(--text-3); font-weight: 400; }
+.tm-presets { display: flex; flex-direction: column; gap: 8px; }
+.tm-preset-list { display: flex; flex-direction: column; gap: 6px; }
+.tm-preset {
+  display: flex; flex-direction: column; gap: 3px; text-align: left; cursor: pointer;
+  padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-2); color: inherit; font: inherit;
+  transition: border-color .15s, background .15s;
+}
+.tm-preset:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+.tm-preset-name { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.tm-preset-when {
+  font-size: var(--fs-2xs); color: var(--text-2); line-height: 1.5;
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
+  -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
+}
+.tm-preset-members { font-size: var(--fs-2xs); color: var(--accent); }

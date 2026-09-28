@@ -77,6 +77,25 @@ type RunReport = {
 
 export type AgentChoice = { id: string; name: string; desc: string; prompt?: string; ready: boolean }
 
+/**
+ * 预设团队模板。
+ *
+ * 它的价值在于把「哪种问题该配哪几个人」沉淀成一句话 ——
+ * 新用户最大的困难不是不会用，而是**不知道该选谁**，
+ * 于是随便勾两个，跑出来的东西自然没价值，他会以为「多智能体没用」。
+ */
+export type TeamPreset = {
+  id: string
+  name: string
+  /** 什么时候该用它（给人看的一句话） */
+  when: string
+  /** 为什么是这几个人的组合 */
+  desc: string
+  members: { id: string; name: string }[]
+  tokenBudget: number
+  strategy: 'chair' | 'none'
+}
+
 const MIN_MEMBERS = 2
 const MAX_MEMBERS = 8
 const BUDGET_PRESETS = [
@@ -114,6 +133,8 @@ export function TeamPanel({
   const [running, setRunning] = useState(false)
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  /** 预设模板 —— 解决「面对空白页不知道该选哪几个人」 */
+  const [presets, setPresets] = useState<TeamPreset[]>([])
 
   const usableAgents = useMemo(() => agents.filter((a) => a.ready), [agents])
 
@@ -138,6 +159,32 @@ export function TeamPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /* 模板清单：把可用智能体名单一起传过去，让主进程能顺手校验
+     「模板引用的成员是不是真的存在」。拿到问题时只提示、不拦 ——
+     模板本身仍然可读可看，但用户点「采用」前就该知道它缺人。 */
+  useEffect(() => {
+    if (!api?.teamPresets) return
+    let alive = true
+    void (async () => {
+      try {
+        const res = (await api.teamPresets({
+          availableAgents: usableAgents.map((a) => ({ id: a.id, name: a.name, ready: a.ready })),
+        })) as { ok?: boolean; presets?: TeamPreset[]; problems?: string[] }
+        if (!alive) return
+        setPresets(Array.isArray(res?.presets) ? res.presets : [])
+        if (res?.problems && res.problems.length > 0) {
+          setNotice('有模板引用了当前不可用的智能体：' + res.problems.join('；'))
+        }
+      } catch {
+        // 模板取不到不影响主流程 —— 用户仍可自己拼一个团队
+        if (alive) setPresets([])
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [api, usableAgents])
+
   const selectTeam = (team: Team) => {
     setActiveId(team.id)
     setDraftName(team.name)
@@ -158,6 +205,49 @@ export function TeamPanel({
     setReport(null)
     setEstimate(null)
     setNotice('')
+  }
+
+  /**
+   * 采用一个模板：**只把内容填进草稿**，不保存。
+   *
+   * 🔴 刻意不直接存盘 —— 与「丢给助手只填输入框不自动发送」同一条原则。
+   * 直接落盘等于替用户往他的团队列表里塞东西，而他可能只是想看看。
+   * 填进草稿后他可以改成员、改预算，再决定要不要保存。
+   */
+  const usePreset = async (id: string) => {
+    if (!api?.teamFromPreset) {
+      // 拿不到转换结果就退回本地填（模板内容界面已经有一份）
+      const hit = presets.find((p) => p.id === id)
+      if (!hit) return
+      setActiveId('')
+      setDraftName(hit.name)
+      setDraftMembers(hit.members.map((m) => m.id))
+      setDraftBudget(hit.tokenBudget)
+      setDraftStrategy(hit.strategy)
+      setReport(null)
+      setEstimate(null)
+      setNotice('已填入模板内容，确认后点「保存为新团队」。')
+      return
+    }
+    try {
+      const res = (await api.teamFromPreset(id)) as { ok?: boolean; team?: Team; message?: string }
+      if (!res?.ok || !res.team) {
+        setNotice(res?.message || '无法采用这个模板')
+        return
+      }
+      const t = res.team
+      // 模板自带 id 已被主进程清空 —— 采用产生的是**用户自己的**团队
+      setActiveId('')
+      setDraftName(t.name)
+      setDraftMembers(t.members.map((m) => m.id))
+      setDraftBudget(t.tokenBudget)
+      setDraftStrategy(t.strategy)
+      setReport(null)
+      setEstimate(null)
+      setNotice('已按模板填好成员与预算，确认后点「保存为新团队」。')
+    } catch (e) {
+      setNotice('采用模板失败：' + String((e as Error)?.message || e))
+    }
   }
 
   const toggleMember = (id: string) => {
@@ -314,9 +404,35 @@ export function TeamPanel({
 
       {notice && <div className="tm-notice">{notice}</div>}
 
-      {/* ---------- 左：团队列表 ---------- */}
+      {/* ---------- 左：模板 + 我的团队 ---------- */}
       <div className="tm-body">
         <aside className="tm-side">
+          {/* 模板放在**最上面**：新用户的第一困难不是「不会用」，是「不知道该选谁」 */}
+          {presets.length > 0 && (
+            <div className="tm-presets">
+              <div className="tm-side-head">
+                <span>常用阵容</span>
+                <span className="tm-side-hint">点一下填入</span>
+              </div>
+              <div className="tm-preset-list">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    className="tm-preset"
+                    onClick={() => void usePreset(preset.id)}
+                    title={preset.desc}
+                  >
+                    <span className="tm-preset-name">{preset.name}</span>
+                    <span className="tm-preset-when">{preset.when}</span>
+                    <span className="tm-preset-members">
+                      {preset.members.map((m) => m.name || m.id).join(' + ')}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="tm-side-head">
             <span>我的团队（{teams.length}）</span>
             <button className="link-btn" onClick={startNew}>新建</button>

@@ -506,6 +506,12 @@ interface FenghouApi {
   teamList: () => Promise<{ ok: boolean; teams: unknown[] }>
   teamSave: (team: Record<string, unknown>) => Promise<{ ok: boolean; team?: unknown; message?: string }>
   teamRemove: (id: string) => Promise<{ ok: boolean; message?: string }>
+  /* 预设团队模板：🔴 **只读**，不会替用户创建任何团队 ——
+     采用模板必须由用户点一下，再走 teamSave。 */
+  teamPresets: (input?: {
+    availableAgents?: Array<{ id: string; name?: string; ready?: boolean }>
+  }) => Promise<{ ok: boolean; presets?: unknown[]; summary?: unknown; problems?: string[] }>
+  teamFromPreset: (id: string) => Promise<{ ok: boolean; team?: unknown; message?: string }>
   /* 预估消耗 —— 直接传草稿参数（members/input/tokenBudget/strategy）而不是 teamId，
      这样用户勾成员的那一刻就能看到成本变化，不必先保存团队。
      这里返回的是**开跑前的闸**：超预算时界面会拦住「运行」。 */
