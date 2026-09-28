@@ -42,7 +42,7 @@ const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
 const { createTray } = require('./tray.cjs')
 const { InboxStore } = require('./inbox.cjs')
 const { profileFor, summary: roleProfileSummary } = require('./role-profile.cjs')
-const { IndustryRoleStore } = require('./industry-roles.cjs')
+const { IndustryRoleStore, toolsFor, validateRoleTools, setToolCatalogProvider } = require('./industry-roles.cjs')
 const { DeferredApprovalStore } = require('./deferred-approval.cjs')
 const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
@@ -713,6 +713,21 @@ const industryRoleStore = new IndustryRoleStore({
   getPath: () => path.join(requireUserDir(), 'industry-role.json'),
   log: (m) => console.log('[行业角色]', m),
 })
+
+/**
+ * 把工具注册表喂给角色模块，做**加载期**的默认工具集校验。
+ *
+ * 放在这里而不是文件顶部：注册表（getTaskToolRegistry）要先就绪。
+ * 校验失败**只打印不抛错** —— 一个配错的角色工具集是一条要修的错误，
+ * 但不该让整个应用起不来（那比它要防的问题严重得多）。
+ */
+setToolCatalogProvider(() => getTaskToolRegistry().catalog())
+{
+  const checked = validateRoleTools()
+  if (!checked.ok) {
+    console.error('[行业角色] 默认工具集校验未通过：\n  - ' + checked.errors.join('\n  - '))
+  }
+}
 
 /**
  * 延期审批队列与作业断点（一起服务于「异步作业也要过审批门」）。
@@ -4137,6 +4152,31 @@ ipcMain.handle('industryRole:select', (_e, roleId) => {
   return industryRoleStore.select(roleId)
 })
 
+/** 当前角色的**默认工具集**（建议值）。界面据此提示「这个角色建议开哪几个」 */
+ipcMain.handle('industryRole:tools', (_e, roleId) => {
+  const key = roleId == null || roleId === '' ? industryRoleStore.current().id : roleId
+  return toolsFor(key)
+})
+
+/**
+ * 应用当前角色的默认工具集到授权里。
+ *
+ * 🔴 **这是重算白名单的唯一入口**：`allowed` 严格等于该角色的默认集，
+ * 旧角色的授权一项都不继承（见 industry-roles.cjs 的 recomputeToolGrants 注释）。
+ * `enabled` 是用户的全局开关，保持不变。
+ *
+ * 做成**显式调用**而不是「选角色时自动执行」是刻意的：
+ * 分包只预选、不自动放行（治理规矩①）。用户没点这个动作，授权就不该变。
+ */
+ipcMain.handle('industryRole:applyTools', () => {
+  requireUser()
+  const current = readSettings().tools || DEFAULT_TOOL_SETTINGS
+  const next = industryRoleStore.recomputeToolGrants(current)
+  const sanitized = sanitizeToolSettings({ enabled: next.enabled, allowed: next.allowed })
+  writeSettings({ tools: sanitized })
+  return { ok: true, roleId: next.roleId, tools: sanitized }
+})
+
 /** 清除选择并记住已清（换行业 / 重新引导时用） */
 ipcMain.handle('industryRole:clear', () => {
   requireUser()
@@ -5364,6 +5404,23 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         }
         const roleNow = industryRoleStore.current()
         if (!roleNow || !roleNow.assistant || !roleNow.assistant.name) industryRoleFails.push('current() 必须永远返回可用助手')
+
+        // 角色 → 默认工具集（能力分包第 ② 步）。这里只钉两条地基：
+        //   ① 每个角色的默认集都真实存在、且不含高风险工具（治理红线）；
+        //   ② 切角色重算白名单时「不继承」旧授权。
+        // 注意：这不改用户的授权 —— 重算是纯计算，没调 applyTools 就不会落盘。
+        const toolRisk = new Map(getTaskToolRegistry().catalog().map((t) => [t.name, t.risk]))
+        for (const r of roleList) {
+          if (!Array.isArray(r.tools) || r.tools.length === 0) { industryRoleFails.push('角色 ' + r.id + ' 缺默认工具集'); break }
+          const bad = r.tools.find((n) => !toolRisk.has(n))
+          if (bad) { industryRoleFails.push('角色 ' + r.id + ' 引用了不存在的工具：' + bad); break }
+          const risky = r.tools.find((n) => toolRisk.get(n) !== 'READ')
+          if (risky) { industryRoleFails.push('🔴 角色 ' + r.id + ' 的默认集含高风险工具：' + risky); break }
+        }
+        const beforeGrants = industryRoleStore.recomputeToolGrants({ enabled: true, allowed: ['workspace.write'] })
+        if (beforeGrants.allowed.includes('workspace.write')) {
+          industryRoleFails.push('🔴 切角色重算白名单时继承了高风险授权（workspace.write 被带过来了）')
+        }
         console.log('[smoke] industry_role_cases=' + (industryRoleFails.length === 0 ? 'pass' : 'FAIL(' + industryRoleFails.length + ')'))
         for (const f of industryRoleFails) console.error('[smoke]   ' + f)
 
@@ -5722,6 +5779,110 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             )
             console.log('[shot] profile dark computed=' + JSON.stringify(profileDark))
             await capture('05-profile-dark')
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
+
+            /* 角色工具集：这一页的价值在「建议 ≠ 权限」这条说明是否看得见、
+               「应用后会清除手动授权」的警告是否醒目 —— 都是必须用眼睛看的。
+               顺带把关键文案与溢出一起探针出来。 */
+            const openRoleTools = async () =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const btn = [...document.querySelectorAll('.section-menu button')]
+                     .find((b) => (b.textContent || '').includes('角色工具集'))
+                   if (btn) { btn.click(); await sleep(800) }
+                   const panel = document.querySelector('.rt-panel')
+                   return {
+                     panel: !!panel,
+                     heading: (document.querySelector('.rt-head-text h2')?.textContent || '').trim(),
+                     rows: document.querySelectorAll('.rt-row').length,
+                     badged: [...document.querySelectorAll('.rt-badge')].map((b) => b.textContent.trim()),
+                     hasDisclaimer: !!document.querySelector('.rt-disclaimer'),
+                     disclaimer: (document.querySelector('.rt-disclaimer')?.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
+                     applyBtn: (document.querySelector('.rt-foot .send-btn')?.textContent || '').trim(),
+                     hasSync: !!document.querySelector('.rt-sync'),
+                     sync: (document.querySelector('.rt-sync')?.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 90),
+                     applyBtnColor: (() => {
+                       const b = document.querySelector('.rt-foot .send-btn')
+                       if (!b) return '(none)'
+                       const s = getComputedStyle(b)
+                       return {
+                         color: s.color, background: s.backgroundColor,
+                         opacity: s.opacity, disabled: b.disabled,
+                       }
+                     })(),
+                     overflow: panel
+                       ? { x: panel.scrollWidth - panel.clientWidth, y: panel.scrollHeight - panel.clientHeight }
+                       : null,
+                     scrollable: panel
+                       ? panel.scrollHeight > panel.clientHeight &&
+                         getComputedStyle(panel).overflowY !== 'visible'
+                       : null,
+                   }
+                 })()`,
+              )
+            const roleToolsProbe = await openRoleTools()
+            console.log('[shot] role_tools probe=' + JSON.stringify(roleToolsProbe))
+            /* 「已与建议一致」是最常见的首屏状态（默认角色 general 的建议集恰好等于初始授权）。
+               必须保证：① 有正向说明而不是只有一个灰按钮；② 禁用态文字仍然读得出来。 */
+            {
+              const problems = []
+              if (roleToolsProbe && roleToolsProbe.hasSync !== true) {
+                problems.push('缺少「已与建议一致」的正向说明（.rt-sync）')
+              }
+              const c = roleToolsProbe && roleToolsProbe.applyBtnColor
+              if (c && c.disabled) {
+                /* 禁用态的按钮要让文字**读得出来**。
+                   ⚠️ 这里**不能**用「前景/背景亮度差」来判断 —— 我第一版就是这么写的，
+                   结果它抓不到真正的 bug：原缺陷是 .send-btn:disabled 的 `opacity:0.42`，
+                   而 getComputedStyle 返回的是**未叠加 opacity 的** color/background，
+                   两者算出来 Δ38 反而"通过"。真正的失效机制是那层 opacity 把
+                   accent 底 + 白字整体压暗 —— 所以直接断言 opacity 被显式置回 1。 */
+                const op = Number(c.opacity)
+                if (!(op >= 0.99)) {
+                  problems.push(
+                    '禁用态按钮仍带整体透明度 opacity=' + c.opacity +
+                      '（会把文字和底色一起压暗、读不出来）',
+                  )
+                } else {
+                  console.log('[shot] role_tools 禁用态 opacity=' + c.opacity + '（要求 1）=ok')
+                }
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] role_tools 视觉问题: ' + p)
+              } else {
+                console.log('[shot] role_tools 视觉检查=pass')
+              }
+            }
+            await new Promise((r) => setTimeout(r, 300))
+            await capture('06-role-tools-light')
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await new Promise((r) => setTimeout(r, 500))
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            const roleToolsDark = await w.webContents.executeJavaScript(
+              `(() => {
+                 const panel = document.querySelector('.rt-panel')
+                 const row = document.querySelector('.rt-row')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   rowBg: row ? getComputedStyle(row).backgroundColor : '(none)',
+                   rowBorder: row ? getComputedStyle(row).borderTopColor : '(none)',
+                   badgeFg: (() => { const b = document.querySelector('.rt-badge'); return b ? getComputedStyle(b).color : '(none)' })(),
+                   badgeBg: (() => { const b = document.querySelector('.rt-badge'); return b ? getComputedStyle(b).backgroundColor : '(none)' })(),
+                   syncFg: (() => { const s = document.querySelector('.rt-sync'); return s ? getComputedStyle(s).color : '(none)' })(),
+                   syncBg: (() => { const s = document.querySelector('.rt-sync'); return s ? getComputedStyle(s).backgroundColor : '(none)' })(),
+                   body: getComputedStyle(document.body).backgroundColor,
+                 }
+               })()`,
+            )
+            console.log('[shot] role_tools dark computed=' + JSON.stringify(roleToolsDark))
+            await capture('07-role-tools-dark')
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )

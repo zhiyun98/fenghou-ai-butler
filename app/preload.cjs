@@ -153,6 +153,10 @@ const api = {
   industryRoleHasSelection: () => ipcRenderer.invoke('industryRole:hasSelection'),
   industryRoleSelect: (roleId) => ipcRenderer.invoke('industryRole:select', roleId),
   industryRoleClear: () => ipcRenderer.invoke('industryRole:clear'),
+  /** 该角色的默认工具集（建议值，非授权） */
+  industryRoleTools: (roleId) => ipcRenderer.invoke('industryRole:tools', roleId),
+  /** 把当前角色的默认工具集应用到授权（重算白名单，唯一的落地入口） */
+  industryRoleApplyTools: () => ipcRenderer.invoke('industryRole:applyTools'),
 
   /* ---------------- 行业信息分包 ----------------
      选完角色后主界面展示什么（该知道的事 / 常踩的坑 / 模板 / 术语）。

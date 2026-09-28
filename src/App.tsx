@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChannelPanel } from './ChannelPanel'
 import type { ChannelStatus } from './ChannelPanel'
@@ -15,6 +15,7 @@ import { TaskCenterPanel } from './TaskCenterPanel'
 import { LocalTaskScheduler } from './LocalTaskScheduler'
 import { InboxPanel } from './InboxPanel'
 import { RoleProfilePanel } from './RoleProfilePanel'
+import { RoleToolsPanel } from './RoleToolsPanel'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -473,6 +474,10 @@ interface FenghouApi {
   industryRoleHasSelection: () => Promise<boolean>
   industryRoleSelect: (roleId: string) => Promise<{ ok: boolean; message?: string; role?: unknown }>
   industryRoleClear: () => Promise<{ ok: boolean }>
+  /* 角色的默认工具集：**建议值，不是权限**。分包只预选、不自动放行 */
+  industryRoleTools: (roleId?: string) => Promise<{ roleId: string; tools: string[]; fallback: boolean }>
+  /* 把当前角色的默认工具集应用到授权 —— **重算**白名单，不继承旧角色的授权 */
+  industryRoleApplyTools: () => Promise<{ ok: boolean; roleId?: string; tools?: { enabled: boolean; allowed: string[] }; message?: string }>
 
   /* 行业信息分包：选完角色后该行业「该知道的事 / 常踩的坑 / 模板 / 术语」
      ⚠️ 纯展示数据，不含任何可执行能力，与工具授权、审批门无关 */
@@ -849,6 +854,17 @@ export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [settings, setSettings] = useState<SettingsState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+
+  /** 重新拉一次设置。改完工具授权（角色工具集「应用」）后必须调用，
+   *  否则界面上显示的授权还是旧的 —— 看起来像没生效。 */
+  const refreshSettings = useCallback(async () => {
+    try {
+      const fresh = await window.fenghou?.getSettings()
+      if (fresh) setSettings(fresh)
+    } catch {
+      /* 读失败保持原值，不把界面清空 */
+    }
+  }, [])
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [input, setInput] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
@@ -945,7 +961,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools'>('chat')
 
   /**
    * 收件箱待处置数 + 待批动作数（侧边栏角标）。
@@ -1298,6 +1314,7 @@ export default function App() {
     knowledge: '知识中心',
     inbox: '收件箱',
     profile: '行业速览',
+    'role-tools': '角色工具集',
   }
 
   /* ---------------- 发送 ---------------- */
@@ -2043,6 +2060,14 @@ export default function App() {
             active={workspaceView === 'profile'}
             onClick={() => setWorkspaceView('profile')}
           />
+          {/* 角色工具集：把「这个角色建议开哪几个工具」摆出来，供一键应用。
+              分包只预选、不自动放行 —— 用户不点「应用」，授权就不变。 */}
+          <MenuItem
+            icon={<IconPlug size={16} />}
+            label="角色工具集"
+            active={workspaceView === 'role-tools'}
+            onClick={() => setWorkspaceView('role-tools')}
+          />
         </div>
 
         <div className="legacy-sidebar-module">
@@ -2571,6 +2596,14 @@ export default function App() {
             />
           )}
           {auth.localOnly && ['agents', 'workspace'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
+          {/* 角色工具集：应用后会改 settings.tools.allowed，
+              所以要回头刷新 settings，否则界面上显示的授权还是旧的。 */}
+          {workspaceView === 'role-tools' && (
+            <RoleToolsPanel
+              onClose={() => setWorkspaceView('chat')}
+              onApplied={() => void refreshSettings()}
+            />
+          )}
         </div>}
 
         {workspaceView === 'chat' && (empty ? (
