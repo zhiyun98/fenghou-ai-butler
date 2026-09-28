@@ -3624,3 +3624,69 @@ button.runtime-card { cursor: pointer; }
 .tr-result-error { margin: 0; font-size: var(--fs-2xs); color: var(--danger); line-height: 1.7; }
 
 .tr-detail-foot { display: flex; align-items: center; gap: 8px; }
+
+/* ============================================================
+ * 软件更新（设置面板内）· up-* 前缀
+ *
+ * ⚠️ 独立前缀是硬要求：`.tool-row` / `.ability-*` 被自检的行数断言统计
+ *    （「工具授权区恰好 6 行」），复用会把这一区算进去，断言必然失败。
+ *
+ * ⚠️ 这里描述的是「只检查不安装」的界面 —— 整块**没有**「一键更新」按钮，
+ *    下载页按钮只是把 URL 交给系统浏览器，安装发生在应用之外。
+ * ============================================================ */
+.up-block { display: flex; flex-direction: column; gap: 10px; }
+.up-body { display: flex; flex-direction: column; gap: 10px; }
+
+/* 多子项容器用 flex 不用 grid：grid 的默认 stretch 会把矮行拉高 */
+.up-row { display: flex; flex-direction: column; gap: 4px; }
+.up-toggle-row {
+  display: flex; flex-direction: row; align-items: flex-start; gap: 8px;
+  flex-wrap: wrap;
+}
+.up-toggle-row > input { flex: none; margin-top: 2px; }
+.up-toggle-row > .up-name { flex: 1 1 auto; }
+.up-toggle-row > .up-hint { flex: 1 1 100%; margin-left: 22px; }
+
+.up-name { font-size: var(--fs-sm); color: var(--text); }
+/* 🔴 必须带 .field 前缀（或用 :not([type]) 同款）：
+    的优先级是 0,2,1，高于  的 0,1,0 ——
+   而这里的 input 恰好没有 type 属性，于是底色/文字色/字体**全部被那一条盖掉**，
+   看起来像样式没生效。实测踩过：改了 color 却量到的还是旧值。 */
+.field .up-input {
+  width: 100%; padding: 7px 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--panel);
+  color: var(--text); font-size: var(--fs-sm); font-family: var(--font-mono, ui-monospace, monospace);
+}
+.field .up-input:focus { outline: none; border-color: var(--accent); box-shadow: none; }
+.up-hint { font-size: var(--fs-xs); color: var(--text-3); line-height: 1.6; }
+.up-hint code {
+  padding: 1px 4px; border-radius: 4px; background: var(--panel-3);
+  border: 1px solid var(--border); font-size: var(--fs-2xs);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.up-actions { flex-direction: row; align-items: center; gap: 8px; }
+
+.up-result {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius);
+  background: var(--panel-2); border: 1px solid var(--border);
+}
+.up-result-line { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+/* 有新版才用强调色；其余（latest / unknown / error / skipped）保持中性 ——
+   「比不了」和「没查到」都不该被渲染成「一切正常」的绿色。 */
+.up-result.has { border-color: var(--accent-border); background: var(--accent-soft); }
+.up-result.has .up-result-line { color: var(--accent); font-weight: 600; }
+.up-result.error { border-color: var(--danger-border); background: var(--danger-soft); }
+.up-result.error .up-result-line { color: var(--danger); }
+.up-result.unknown { border-color: var(--warn-border); background: var(--warn-soft); }
+.up-result.unknown .up-result-line { color: var(--warn); }
+
+.up-notes {
+  margin: 0; max-height: 160px; overflow-y: auto;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--panel); border: 1px solid var(--border);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-2xs); line-height: 1.75; color: var(--text-2);
+  white-space: pre-wrap; word-break: break-word;
+}
+.up-download { align-self: flex-start; }

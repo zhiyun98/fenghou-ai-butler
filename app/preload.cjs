@@ -10,6 +10,14 @@ const { contextBridge, ipcRenderer } = require('electron')
 const api = {
   /** 应用与运行时信息 */
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  /* 更新检查（只检查，不安装）—— 🔴 没有「下载并安装」的通道，
+     安装动作永远由用户自己到浏览器里完成。 */
+  updateCheck: (opts) => ipcRenderer.invoke('update:check', opts),
+  updateState: () => ipcRenderer.invoke('update:state'),
+  updateIgnore: (version) => ipcRenderer.invoke('update:ignore', version),
+  updateUnignore: () => ipcRenderer.invoke('update:unignore'),
+  /** 用系统浏览器打开外链。🔴 只放行 http/https，由主进程校验 */
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   /** 平台服务状态；网络访问只发生在主进程，渲染层不持有服务端凭据 */
   platformHealth: () => ipcRenderer.invoke('platform:health'),
   getPlatformConfig: () => ipcRenderer.invoke('platform:config:get'),

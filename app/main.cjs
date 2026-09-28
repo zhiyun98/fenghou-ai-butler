@@ -88,6 +88,7 @@ const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
 const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
+const { checkForUpdate, shouldCheck } = require('./update-check.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
@@ -285,6 +286,58 @@ function sanitizeRuntimeId(input) {
   return id
 }
 
+/** 读当前已落盘的 update 配置（给 sanitize 当基线用）。读不到就给默认值。 */
+function currentUpdateSettings() {
+  try {
+    const stored = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'))
+    const u = stored && stored.update
+    if (u && typeof u === 'object') {
+      return { feedUrl: String(u.feedUrl || ''), checkOnStartup: u.checkOnStartup !== false }
+    }
+  } catch {
+    /* 首次运行 / 文件坏了：给默认值 */
+  }
+  return { feedUrl: '', checkOnStartup: true }
+}
+
+/**
+ * 清洗更新检查配置。
+ *
+ * 🔴 只允许 http/https、不允许内嵌账号密码 —— 这个地址会被主进程**实际发起请求**，
+ *   放行 file: 或带凭据的 URL 就等于把「更新检查」变成任意本地读取 / 凭据外泄通道。
+ *   空字符串是合法值，表示「不检查」。
+ *
+ * ⚠️ 必须**逐字段合并**（不是整体替换）：writeSettings 做的是浅合并，
+ *   只传 { feedUrl } 会把整个 update 对象换掉，checkOnStartup 会被静默丢掉。
+ *   实测踩过：界面保存地址后，「启动时检查」开关被重置回默认。
+ */
+function sanitizeUpdateSettings(input, base) {
+  const src = input && typeof input === 'object' ? input : {}
+  const prev = base && typeof base === 'object' ? base : {}
+  const out = {
+    feedUrl: String(prev.feedUrl == null ? '' : prev.feedUrl),
+    checkOnStartup: prev.checkOnStartup !== false,
+  }
+  if ('feedUrl' in src) {
+    const raw = String(src.feedUrl == null ? '' : src.feedUrl).trim()
+    if (raw) {
+      if (raw.length > 500) throw new Error('更新地址过长')
+      let parsed
+      try {
+        parsed = new URL(raw)
+      } catch {
+        throw new Error('更新地址必须是完整的 HTTP 或 HTTPS URL')
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+        throw new Error('更新地址只允许 HTTP/HTTPS，且不能包含账号密码')
+      }
+    }
+    out.feedUrl = raw
+  }
+  if ('checkOnStartup' in src) out.checkOnStartup = Boolean(src.checkOnStartup)
+  return out
+}
+
 function sanitizeSettingsPatch(input) {
   const src = input && typeof input === 'object' ? input : {}
   const out = {}
@@ -340,6 +393,9 @@ function sanitizeSettingsPatch(input) {
   if ('tools' in src) out.tools = sanitizeToolSettings(src.tools)
   if ('runtime' in src) out.runtime = sanitizeRuntimeId(src.runtime)
   if ('minimizeToTray' in src) out.minimizeToTray = Boolean(src.minimizeToTray)
+  /* ⚠️ 传入当前已落盘的值作基线：update 是嵌套对象，浅合并会整个替换掉，
+     只改地址就会把「启动时检查」开关一起丢了。 */
+  if ('update' in src) out.update = sanitizeUpdateSettings(src.update, currentUpdateSettings())
   if ('runtimeEndpoints' in src) {
     const endpoints = src.runtimeEndpoints && typeof src.runtimeEndpoints === 'object' ? src.runtimeEndpoints : {}
     out.runtimeEndpoints = {}
@@ -373,6 +429,10 @@ const DEFAULT_SETTINGS = {
   runtimeEndpoints: { openclaw: { endpoint: '', model: 'default' }, hermes: { endpoint: '', model: 'default' } },
   /** 关闭窗口时最小化到托盘而非退出：让本地定时任务在关窗后仍能到点执行。 */
   minimizeToTray: true,
+  /** 更新检查。⚠️ 只检查不安装 —— 见 app/update-check.cjs 顶部的取舍说明。
+   *  默认地址留空：内网部署不该出现「悄悄去连一个外网域名」的行为。
+   *  checkOnStartup 为 true 时，应用启动后会（隔 24h）做一次静默检查。 */
+  update: { feedUrl: '', checkOnStartup: true },
 }
 
 /* ============================================================
@@ -2933,6 +2993,172 @@ ipcMain.handle('app:info', () => ({
   chrome: process.versions.chrome,
 }))
 
+/* ---------------- 更新检查（只检查，不安装） ----------------
+ *
+ * 🔴 这里**没有**「下载并安装」的通道，是有意为之：
+ *   安装动作永远发生在应用之外（用户自己点下载链接）。
+ *   electron-builder 的 autoUpdater 在 Windows 上是静默替换程序 ——
+ *   对一个持有 API Key、正在执行受控写入的桌面应用，那不可接受。
+ *
+ * 🔴 一律返回结构完整的对象，绝不抛错：界面直接依赖它的返回值渲染，
+ *   抛错会把「检查更新」这个小功能变成整页白屏。
+ *
+ * ⚠️ `--smoke` 下禁网（allowNetwork:false），否则冒烟会去连外网、
+ *   结果随网络状况漂移，变成假红假绿。
+ */
+
+/** 上次检查时间的落盘位置 —— 放**账户目录之外**：检查更新与登录状态无关 */
+const updateStateFile = () => path.join(USER_ROOT(), 'update-check.json')
+
+function readUpdateState() {
+  try {
+    const o = JSON.parse(fs.readFileSync(updateStateFile(), 'utf8'))
+    return o && typeof o === 'object' ? o : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeUpdateState(patch) {
+  try {
+    fs.mkdirSync(path.dirname(updateStateFile()), { recursive: true })
+    const next = Object.assign(readUpdateState(), patch || {})
+    fs.writeFileSync(updateStateFile(), JSON.stringify(next, null, 2), 'utf8')
+  } catch (e) {
+    // 记不上就算了：节流失效最多是多查一次，不该因此打扰用户
+    console.warn('[更新] 状态保存失败：', e && e.message)
+  }
+}
+
+/** 用户是否已忽略某个版本 —— 忽略后同版本不再打扰，出了更高版本照常提示 */
+function isIgnored(version) {
+  const st = readUpdateState()
+  return Boolean(version) && String(st.ignoredVersion || '') === String(version)
+}
+
+let lastUpdateResult = null
+
+ipcMain.handle('update:check', async (_e, opts) => {
+  const o = opts && typeof opts === 'object' ? opts : {}
+  let feedUrl = ''
+  let checkOnStartup = true
+  try {
+    const s = readSettings()
+    if (s && s.update) {
+      feedUrl = String(s.update.feedUrl || '')
+      checkOnStartup = s.update.checkOnStartup !== false
+    }
+  } catch {
+    /* 没登录 / settings 读不到时按「未配置」处理，不炸 */
+  }
+  if (typeof o.feedUrl === 'string') feedUrl = o.feedUrl
+
+  const result = await checkForUpdate({
+    currentVersion: app.getVersion(),
+    feedUrl,
+    // ⚠️ 冒烟测试禁网；界面手动点「检查」时 o.allowNetwork 为 undefined，走联网
+    allowNetwork: isSmokeTest ? false : o.allowNetwork !== false,
+    timeoutMs: o.timeoutMs,
+  })
+  /* 忽略标记也一并回传：界面要能把「检查结果」和「用户是否已忽略」分开显示 */
+  result.ignored = isIgnored(result.latest && result.latest.version)
+  if (result.ok) {
+    writeUpdateState({ lastCheckedAt: result.checkedAt, lastStatus: result.status })
+    lastUpdateResult = result
+  }
+  return result
+})
+
+/** 忽略某个版本（下次不再提示这一版）。⚠️ 只影响提示，不影响检查本身 */
+ipcMain.handle('update:ignore', (_e, version) => {
+  const v = String(version || '').trim().slice(0, 60)
+  if (!v) return { ok: false, message: '缺少版本号' }
+  writeUpdateState({ ignoredVersion: v })
+  return { ok: true, ignoredVersion: v, message: '已忽略 ' + v + '，出现更高版本时会再提示' }
+})
+
+/** 撤销忽略 */
+ipcMain.handle('update:unignore', () => {
+  writeUpdateState({ ignoredVersion: '' })
+  return { ok: true }
+})
+
+/**
+ * 用系统默认浏览器打开一个 http/https 链接。
+ *
+ * 🔴 这是**唯一**一条从渲染层通往「外部程序」的通道，所以校验必须在这里做死：
+ *   只放行 http/https。file: / javascript: / 各种自定义协议一律拒绝 ——
+ *   否则「点一下下载页」就能变成任意本地程序启动。
+ *   （应用内的 window.open 也已由 setWindowOpenHandler 拦成同一策略，两条一致。）
+ */
+ipcMain.handle('shell:openExternal', (_e, url) => {
+  const raw = String(url == null ? '' : url).trim()
+  if (!raw) return { ok: false, message: '没有链接' }
+  let parsed
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return { ok: false, message: '链接格式不对' }
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, message: '只允许打开 http/https 链接' }
+  }
+  try {
+    void shell.openExternal(raw)
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, message: (e && e.message) || '打开失败' }
+  }
+})
+
+/** 当前更新配置 + 上次检查状态（只读，供界面首屏渲染） */ipcMain.handle('update:state', () => {
+  const st = readUpdateState()
+  let feedUrl = ''
+  let checkOnStartup = true
+  try {
+    const s = readSettings()
+    if (s && s.update) {
+      feedUrl = String(s.update.feedUrl || '')
+      checkOnStartup = s.update.checkOnStartup !== false
+    }
+  } catch {
+    /* 未登录：给默认值 */
+  }
+  return {
+    ok: true,
+    currentVersion: app.getVersion(),
+    feedUrl,
+    checkOnStartup,
+    lastCheckedAt: Number(st.lastCheckedAt) || 0,
+    lastStatus: String(st.lastStatus || ''),
+    ignoredVersion: String(st.ignoredVersion || ''),
+    lastResult: lastUpdateResult,
+  }
+})
+
+async function runStartupUpdateCheck() {
+  try {
+    const s = readSettings()
+    const cfg = (s && s.update) || {}
+    if (cfg.checkOnStartup === false) return
+    const feedUrl = String(cfg.feedUrl || '').trim()
+    if (!feedUrl) return
+    const st = readUpdateState()
+    if (!shouldCheck(st.lastCheckedAt, Date.now())) return
+    const r = await checkForUpdate({ currentVersion: app.getVersion(), feedUrl })
+    writeUpdateState({ lastCheckedAt: r.checkedAt, lastStatus: r.status })
+    if (r.available) {
+      lastUpdateResult = r
+      if (!isIgnored(r.latest && r.latest.version)) {
+        notify({ title: '发现新版本', body: r.reason, level: 'info' })
+      }
+    }
+  } catch (e) {
+    // 启动检查绝不打扰用户
+    console.warn('[更新] 启动检查跳过：', e && e.message)
+  }
+}
+
 ipcMain.handle('platform:health', async () => {
   try {
     const response = await platformClient.health()
@@ -4920,6 +5146,10 @@ ipcMain.handle('settings:get', () => {
     runtimes: agentRuntimes.list(),
     runtimeEndpoints: s.runtimeEndpoints || DEFAULT_SETTINGS.runtimeEndpoints,
     minimizeToTray: s.minimizeToTray !== false,
+    /* ⚠️ update 必须回传，否则「保存了地址但界面读回来是空的」——
+       用户看到输入框被清空，会以为是保存失败，而磁盘上其实已经写进去了。
+       冒烟里 `update_accepts_http` 就是钉这条（第一版漏了，被它抓出来）。 */
+    update: s.update || DEFAULT_SETTINGS.update,
   }
 })
 
@@ -5056,6 +5286,14 @@ app.whenReady().then(async () => {
   const w = createWindow()
   // 定时任务调度循环随应用存活；未登录时 tickTasks 直接跳过，不会误触发
   startTaskScheduler()
+
+  /* 启动时的更新检查：**不 await**。
+     ⚠️ 一旦 await，网络慢的时候整个启动流程都卡在这里 ——
+       用户看到的是「应用打不开」，而真实原因是「更新服务器慢」。
+     而且它只是个提示，晚几秒出现完全无妨。
+     ⚠️ 未配置地址 / 关闭了检查 / 24h 内查过，都会在里面直接返回。
+     自检模式不跑：冒烟要结果确定，不能受网络状况影响。 */
+  if (!isSmokeTest) void runStartupUpdateCheck()
 
   // 系统托盘必须与「关窗最小化」成对出现：只拦截关闭却不给托盘图标，
   // 窗口会消失且再也唤不回来（应用还在后台跑，用户却找不到入口）。
@@ -5631,6 +5869,62 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                toolProbe.error = String(e).slice(0, 120)
              }
 
+             // ---- 软件更新区块（只检查不安装）----
+             /* 钉三件事：
+                  ① 区块在，且**没有**「一键更新 / 立即安装」这类按钮 ——
+                     那等于把静默换程序的能力放进界面；
+                  ② 地址输入框认得出 http/https，file: 之类会被拒；
+                  ③ 检查空地址时给的是「没配置」而不是「已是最新」。
+                ⚠️ 全程不联网：走主进程的 updateCheck，而冒烟下它强制 allowNetwork=false。 */
+             const updateProbe = {
+               present: false,
+               hasFeedInput: false,
+               hasCheckBtn: false,
+               hasInstallBtn: false,
+               skippedReasonGood: false,
+               badUrlRejected: false,
+               httpOk: false,
+             }
+             try {
+               const block = document.querySelector('.up-block')
+               updateProbe.present = Boolean(block)
+               updateProbe.hasFeedInput = Boolean(block?.querySelector('.up-input'))
+               updateProbe.hasCheckBtn = [...(block?.querySelectorAll('button') || [])].some((b) =>
+                 /立即检查/.test((b.textContent || '').trim()),
+               )
+               // 🔴 界面上不许出现「一键更新」类按钮（静默替换程序的入口）
+               updateProbe.hasInstallBtn = [...document.querySelectorAll('button')].some((b) =>
+                 /^(立即更新|一键更新|下载并安装|立即安装|马上更新)$/.test((b.textContent || '').trim()),
+               )
+
+               // 空地址 → skipped，且绝不能说「已是最新」
+               await window.fenghou.saveSettings({ update: { feedUrl: '' } })
+               const empty = await window.fenghou.updateCheck()
+               updateProbe.skippedReasonGood =
+                 empty && empty.status === 'skipped' && !/已是最新/.test(String(empty.reason || ''))
+
+               // 非法协议的地址必须被拒（主进程白名单）
+               try {
+                 await window.fenghou.saveSettings({ update: { feedUrl: 'file:///C:/x.json' } })
+               } catch {
+                 updateProbe.badUrlRejected = true
+               }
+
+               // http 地址应被接受（只是存下来，不真的去请求）
+               try {
+                 await window.fenghou.saveSettings({ update: { feedUrl: 'http://127.0.0.1:9/never.json' } })
+                 const back = await window.fenghou.getSettings()
+                 updateProbe.httpOk = String(back?.update?.feedUrl || '').startsWith('http://127.0.0.1')
+               } catch {
+                 updateProbe.httpOk = false
+               }
+
+               // 还原：别把测试用的地址留在用户配置里
+               await window.fenghou.saveSettings({ update: { feedUrl: '' } })
+             } catch (e) {
+               updateProbe.error = String(e).slice(0, 120)
+             }
+
              // ---- abilities 持久化链路 ----
              // 保存 → 读回 → 比对。写入带未知字段的脏数据，后端白名单清洗后
              // 应只剩已知字段，且值如实落盘；未知能力（evilKey）应被丢弃。
@@ -5719,6 +6013,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                cardPick,
                abilityProbe,
                toolProbe,
+               updateProbe,
                abilityPersist,
                runtimeProbe,
                authShownFirst,
@@ -5771,6 +6066,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] chat_channel=' + info.chat)
         console.log('[smoke] settings_channel=' + info.settings)
         console.log('[smoke] settings_panel=' + info.panel + ' (providers=' + info.providerChips + ')')
+        console.log('[smoke] update_probe=' + JSON.stringify(info.updateProbe))
         console.log('[smoke] workspace_channel=' + info.workspace)
         console.log('[smoke] pick_button=' + info.pickBtn)
         console.log('[smoke] retrieval_channel=' + info.retrieval)
@@ -6181,6 +6477,81 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] model_catalog_cases=' + (modelFails.length === 0 ? 'pass' : 'FAIL(' + modelFails.length + ')'))
         for (const f of modelFails) console.error('[smoke]   ' + f)
 
+        /* 更新检查冒烟。钉的是三条「会给出确定但错误的结论」的路径：
+             ① 认不出远端版本号时**绝不能**说「已是最新」；
+             ② 网络失败时**绝不能**说「已是最新」；
+             ③ 发布清单里的 url 只放行 http/https。
+           ⚠️ 全程**不联网** —— 注入桩函数，结果与网络状况无关。 */
+        const updateFails = []
+        {
+          const stub = (body) => async () => body
+          const base = { currentVersion: '0.3.0' }
+          const cases = await Promise.all([
+            // ① 远端版本号读不懂
+            checkForUpdate(Object.assign({}, base, {
+              feedUrl: 'https://example.com/u.json',
+              fetchText: stub(JSON.stringify({ version: 'stable' })),
+            })),
+            // ② 网络失败
+            checkForUpdate(Object.assign({}, base, {
+              feedUrl: 'https://example.com/u.json',
+              fetchText: async () => { throw new Error('ENOTFOUND') },
+            })),
+            // ③ 正常有新版
+            checkForUpdate(Object.assign({}, base, {
+              feedUrl: 'https://example.com/u.json',
+              fetchText: stub(JSON.stringify({ version: '0.4.0', url: 'https://example.com/a.exe' })),
+            })),
+            // ④ 危险协议
+            checkForUpdate(Object.assign({}, base, {
+              feedUrl: 'https://example.com/u.json',
+              fetchText: stub(JSON.stringify({ version: '0.4.0', url: 'javascript:alert(1)' })),
+            })),
+            // ⑤ 没配地址
+            checkForUpdate(Object.assign({}, base, { feedUrl: '' })),
+          ])
+          const [unknown, netFail, newer, evil, skipped] = cases
+
+          if (/已是最新/.test(unknown.reason)) {
+            updateFails.push('🔴 远端版本号读不懂时说了「已是最新」（确定但错误）')
+          }
+          if (unknown.status !== 'unknown') updateFails.push('远端版本号读不懂时 status 应为 unknown，实际 ' + unknown.status)
+
+          if (/已是最新/.test(netFail.reason)) {
+            updateFails.push('🔴 网络失败时说了「已是最新」（确定但错误）')
+          }
+          if (netFail.status !== 'error') updateFails.push('网络失败时 status 应为 error，实际 ' + netFail.status)
+
+          if (!newer.available || newer.status !== 'available') updateFails.push('有新版时没有识别出来')
+          if (newer.latest.url !== 'https://example.com/a.exe') updateFails.push('正常下载地址被误删')
+
+          if (evil.latest.url !== '') updateFails.push('🔴 javascript: 协议被放进了下载地址')
+          if (/javascript/i.test(JSON.stringify(evil))) updateFails.push('🔴 危险协议残留在返回结果里')
+
+          if (skipped.status !== 'skipped') updateFails.push('未配置地址时 status 应为 skipped，实际 ' + skipped.status)
+
+          // 全部结果必须结构完整（界面直接依赖它渲染，缺字段会白屏）
+          for (const r of cases) {
+            if (!r || typeof r !== 'object' || typeof r.status !== 'string' || typeof r.reason !== 'string' || typeof r.available !== 'boolean') {
+              updateFails.push('🔴 更新检查返回了结构不完整的对象（界面会崩）')
+              break
+            }
+          }
+          // 🔴 只检查不安装：模块上不该有 install / download 这类口子
+          const mod = require('./update-check.cjs')
+          for (const forbidden of ['install', 'download', 'applyUpdate', 'exec']) {
+            if (typeof mod[forbidden] === 'function') {
+              updateFails.push('🔴 update-check 上出现了 ' + forbidden + ' —— 只许检查不许安装')
+            }
+          }
+          // 节流：未来时间戳不该触发检查
+          if (shouldCheck(Date.now() + 86_400_000, Date.now()) !== false) {
+            updateFails.push('🔴 未来时间戳被判定为「该检查」（改系统时钟会导致每次启动都联网）')
+          }
+        }
+        console.log('[smoke] update_check_cases=' + (updateFails.length === 0 ? 'pass' : 'FAIL(' + updateFails.length + ')'))
+        for (const f of updateFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -6205,6 +6576,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['team_run_cases', runFails.length === 0],
           ['session_context_cases', sessionFails.length === 0],
           ['model_catalog_cases', modelFails.length === 0],
+          ['update_check_cases', updateFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
           ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
@@ -6276,6 +6648,18 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             ),
           ],
           ['tools_master_toggle', info.toolProbe.toggleHides === 1],
+          /* 软件更新区块：只检查不安装。
+             🔴 `update_no_install_btn` 是这一区的红线 —— 界面上一旦出现
+                「一键更新」，就等于把静默替换程序的能力交给了远端清单。 */
+          ['update_block_present', info.updateProbe.present === true],
+          ['update_feed_input', info.updateProbe.hasFeedInput === true],
+          ['update_check_btn', info.updateProbe.hasCheckBtn === true],
+          ['update_no_install_btn', info.updateProbe.hasInstallBtn === false],
+          // 空地址必须是 skipped，且说不出「已是最新」（那是没有依据的结论）
+          ['update_skipped_honest', info.updateProbe.skippedReasonGood === true],
+          // 非法协议被主进程拒掉；http/https 才放行
+          ['update_rejects_file_url', info.updateProbe.badUrlRejected === true],
+          ['update_accepts_http', info.updateProbe.httpOk === true],
           // 持久化：保存 → 读回一致；未知能力与未知字段被白名单丢弃
           ['abilities_persist', info.abilityPersist.roundTrip === true],
           ['abilities_sanitized', info.abilityPersist.dirtyDropped === true],
@@ -6471,6 +6855,68 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                    if (cb && cb.checked) cb.click()
                  }
                })()`,
+            )
+
+            // 软件更新区块：滚到底截一张。
+            // 这一区是新增的，且「只检查不安装」的产品决策要在**界面上看得见**
+            // （没有一键更新按钮、地址留空的说明），所以必须用眼睛看过。
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 if (!document.querySelector('.panel')) {
+                   const dock = document.querySelector('.dock-user')
+                   if (dock) {
+                     dock.click()
+                     await sleep(260)
+                     const setBtn = [...document.querySelectorAll('.dock-menu button')].find((b) =>
+                       /^设置$/.test((b.textContent || '').trim()),
+                     )
+                     if (setBtn) { setBtn.click(); await sleep(420) }
+                   }
+                 }
+                 const block = document.querySelector('.up-block')
+                 if (block) { block.scrollIntoView({ block: 'center' }); await sleep(320) }
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            await capture('01c-update')
+
+            /* 同一区在深色下的对比度：只截浅色等于没验 ——
+               深色是独立调过的一套，输入框/说明文字的对比度必须实测。
+               ⚠️ 这一步跑完要**恢复浅色并关掉面板**，否则污染后面的截图。 */
+            const upDark = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await sleep(420)
+                 const block = document.querySelector('.up-block')
+                 if (block) block.scrollIntoView({ block: 'center' })
+                 await sleep(300)
+                 const input = document.querySelector('.up-input')
+                 const hint = document.querySelector('.up-hint')
+                 const name = document.querySelector('.up-name')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   body: getComputedStyle(document.body).backgroundColor,
+                   inputBg: input ? getComputedStyle(input).backgroundColor : '',
+                   inputFg: input ? getComputedStyle(input).color : '',
+                   inputBorder: input ? getComputedStyle(input).borderTopColor : '',
+                   nameFg: name ? getComputedStyle(name).color : '',
+                   hintFg: hint ? getComputedStyle(hint).color : '',
+                 }
+               })()`,
+            )
+            console.log('[shot] update dark=' + JSON.stringify(upDark))
+            await capture('01d-update-dark')
+            /* 🔴 输入框的底色与文字色在深色下必须不同 —— 相同就是「看不见自己填了什么」，
+               这类问题在浅色下完全正常，只有实测深色才抓得到。 */
+            if (upDark && upDark.inputBg && upDark.inputBg === upDark.inputFg) {
+              shotProblems.push('深色下更新地址输入框底色与文字色相同（' + upDark.inputBg + '）—— 看不清填了什么')
+            } else {
+              console.log('[shot] update dark 对比度检查=pass（bg=' + (upDark && upDark.inputBg) + ' / fg=' + (upDark && upDark.inputFg) + '）')
+            }
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
             )
 
             // 会话「⋯」菜单：本次新增的交互，单独截一张

@@ -146,6 +146,24 @@ interface SettingsState {
   runtimeEndpoints: Record<string, { endpoint: string; model: string }>
   /** 关闭窗口时最小化到托盘而非退出：让本地定时任务在关窗后仍能到点执行 */
   minimizeToTray?: boolean
+  /** 更新检查。⚠️ 只有「检查」的配置，**没有**自动安装的开关 —— 见 update-check.cjs */
+  update?: { feedUrl: string; checkOnStartup: boolean }
+}
+
+/* 更新检查结果。🔴 与主进程 update-check.cjs 的返回结构一一对应 ——
+   界面**直接**用 reason 展示，不在前端重算版本比较（两处逻辑迟早分叉）。
+   status 的含义：
+     available — 有新版；latest — 确实是最新；unknown — 比不了（**不等于**最新）；
+     error     — 没查到（**不等于**最新）；skipped — 没配地址 / 离线校验 */
+interface UpdateCheckResult {
+  ok: boolean
+  status: 'available' | 'latest' | 'unknown' | 'error' | 'skipped'
+  available: boolean
+  reason: string
+  current: string
+  latest: { version: string; notes: string; url: string; publishedAt: string; mandatory: boolean } | null
+  checkedAt: number
+  feedUrl: string
 }
 
 interface RuntimeDescriptor {
@@ -475,6 +493,22 @@ function ToastStack({ toasts, onClose }: { toasts: AppNotification[]; onClose: (
 
 interface FenghouApi {
   getAppInfo: () => Promise<AppInfo>
+  /* 更新检查：🔴 只检查不安装 —— 没有「下载并安装」的方法，
+     安装动作永远由用户自己在浏览器里完成。 */
+  updateCheck: (opts?: { allowNetwork?: boolean }) => Promise<UpdateCheckResult>
+  updateState: () => Promise<{
+    ok: boolean
+    currentVersion: string
+    feedUrl: string
+    checkOnStartup: boolean
+    lastCheckedAt: number
+    lastStatus: string
+    ignoredVersion: string
+  }>
+  updateIgnore: (version: string) => Promise<{ ok: boolean; message?: string }>
+  updateUnignore: () => Promise<{ ok: boolean }>
+  /** 用系统浏览器打开外链（🔴 只放行 http/https，由主进程校验） */
+  openExternal: (url: string) => Promise<{ ok: boolean; message?: string }>
   platformHealth: () => Promise<{
     ok: boolean
     baseUrl: string
@@ -3694,6 +3728,12 @@ function SettingsPanel({
   const [toolGrant, setToolGrant] = useState<ToolGrantState>(settings.tools ?? DEFAULT_TOOL_GRANT)
   const [toolCatalog, setToolCatalog] = useState<ToolCatalogItem[]>([])
   const [minimizeToTray, setMinimizeToTray] = useState(settings.minimizeToTray !== false)
+  /* 更新检查：**只检查不安装**。这里没有「立即更新」按钮 ——
+     点「检查」只会把版本号与下载页摆出来，安装永远由用户自己到浏览器完成。 */
+  const [updateFeedUrl, setUpdateFeedUrl] = useState(settings.update?.feedUrl ?? '')
+  const [updateOnStartup, setUpdateOnStartup] = useState(settings.update?.checkOnStartup !== false)
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [models, setModels] = useState<string[]>([])
@@ -3730,6 +3770,7 @@ function SettingsPanel({
       abilities,
       tools: toolGrant,
       minimizeToTray,
+      update: { feedUrl: updateFeedUrl.trim(), checkOnStartup: updateOnStartup },
     }
     if (apiKey.trim()) patch.apiKey = apiKey.trim()
     await window.fenghou?.saveSettings(patch)
@@ -4024,6 +4065,99 @@ function SettingsPanel({
                   关掉：关窗即退出，定时任务在应用没运行时不会触发。
                 </span>
               </label>
+            </div>
+          </div>
+
+          {/* ---------- 更新检查 ----------
+              🔴 只检查、不安装。这里**刻意没有**「一键更新」按钮：
+                 electron-builder 的 autoUpdater 在 Windows 上是静默替换程序，
+                 对一个持有 API Key、可能正在执行受控写入的桌面应用，
+                 一次推送事故就能换掉用户的工作环境。所以只把
+                 「有没有新版 / 更新说明 / 去哪下载」摆出来，安装动作留给用户。
+              ⚠️ 类名一律 up-* 前缀：`.tool-row` / `.ability-*` 被自检的行数断言统计，
+                 复用会把这一区算进工具授权里。 */}
+          <div className="field up-block">
+            <span className="field-label">
+              软件更新
+              <em className="field-note-inline">只检查 · 不自动安装</em>
+            </span>
+            <div className="up-body">
+              <label className="up-row">
+                <span className="up-name">更新地址</span>
+                <input
+                  className="up-input"
+                  value={updateFeedUrl}
+                  onChange={(e) => setUpdateFeedUrl(e.target.value)}
+                  spellCheck={false}
+                  placeholder="留空则不检查（私有化部署可留空）"
+                />
+                <span className="up-hint">
+                  指向一份发布清单 JSON（形如 <code>{'{ "version": "0.4.0", "url": "https://…" }'}</code>）。
+                  留空表示不检查 —— 内网部署不该出现「悄悄去连一个外网域名」的行为。
+                </span>
+              </label>
+
+              <label className="up-row up-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={updateOnStartup}
+                  onChange={(e) => setUpdateOnStartup(e.target.checked)}
+                />
+                <span className="up-name">启动时自动检查（最多每 24 小时一次）</span>
+                <span className="up-hint">
+                  检查失败会静默跳过，不会因为连不上更新服务器就打扰你。
+                </span>
+              </label>
+
+              <div className="up-row up-actions">
+                <button
+                  className="ghost-btn text"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true)
+                    try {
+                      // 先落盘再检查：否则用的是上一次保存的地址
+                      await save(false)
+                      const r = await window.fenghou?.updateCheck()
+                      setUpdateResult((r as UpdateCheckResult) ?? null)
+                    } finally {
+                      setCheckingUpdate(false)
+                    }
+                  }}
+                >
+                  <IconRefresh size={12} />
+                  {checkingUpdate ? '检查中…' : '立即检查'}
+                </button>
+              </div>
+
+              {updateResult && (
+                <div className={`up-result ${updateResult.available ? 'has' : updateResult.status}`}>
+                  <span className="up-result-line">{updateResult.reason}</span>
+                  {updateResult.available && updateResult.latest?.notes && (
+                    <pre className="up-notes">{updateResult.latest.notes}</pre>
+                  )}
+                  {/* 🔴 下载链接只放行 http/https，由主进程过滤。
+                      这里再判一次是因为 renderer 不能假设主进程一定拦住了。 */}
+                  {updateResult.available &&
+                    updateResult.latest?.url &&
+                    /^https?:/i.test(updateResult.latest.url) && (
+                      <button
+                        className="send-btn up-download"
+                        onClick={() => {
+                          const target = updateResult.latest?.url
+                          if (target) void window.fenghou?.openExternal(target)
+                        }}
+                      >
+                        打开下载页（在浏览器里进行）
+                      </button>
+                    )}
+                  {updateResult.status === 'unknown' && (
+                    <span className="up-hint">
+                      读不懂对方的版本号，所以不能断言「已是最新」—— 这只是「比不了」，不是「没问题」。
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
