@@ -1687,7 +1687,9 @@ body,
   display: flex;
   align-items: center;
   gap: 5px;
-  max-width: 190px;
+  /* 徽标放在 select 外面，所以这里要宽一些 —— 但仍然设上限：
+     模型名可能很长，不限制会把发送按钮挤出输入框。 */
+  max-width: 290px;
   height: 30px;
   padding: 0 7px;
   border-radius: 8px;
@@ -1705,6 +1707,26 @@ body,
   font-size: var(--fs-xs);
   text-overflow: ellipsis;
 }
+/* 能力徽标放在 select 外面 —— 原生选项文字会被截断，
+ * 「[工具 6...」这种半截标记比不显示更让人困惑。 */
+.composer-model-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  overflow: hidden;
+}
+.cmb {
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: var(--fs-2xs);
+  line-height: 15px;
+  white-space: nowrap;
+  background: var(--panel-3);
+  color: var(--text-3);
+}
+.cmb-tools { background: var(--accent-soft); color: var(--accent); }
+.cmb-vision { background: var(--ok-soft); color: var(--ok); }
 .capability-panel { width: min(760px, calc(100vw - 32px)); }
 .runtime-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .runtime-card { position: relative; display: flex; flex-direction: column; gap: 7px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2); color: var(--text); text-align: left; }
@@ -3280,3 +3302,181 @@ button.runtime-card { cursor: pointer; }
   -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
 }
 .tm-preset-members { font-size: var(--fs-2xs); color: var(--accent); }
+
+/* ============================================================
+   sc-* 前缀 → 输入区的「角色与能力」勾选器（ComposerContext.tsx）
+   ------------------------------------------------------------
+   ⚠️ 前缀刻意用 `cc-`（composer context），不复用 `.tool-row` / `.ability-*` /
+      `.sk-*` / `.tm-*`：冒烟里有一批按行数/数量统计的断言，
+      复用类名会被顺手统计进去，让别人改别处时把这里算红。
+
+   三条 CSS 红线（见 docs/architecture/0004）：
+   1. 装饰层不许向可滚动容器外溢出 —— 这里没有负 inset。
+   2. 面板自己 overflow-y:auto + min-height:0 —— .cc-panel 已加。
+   3. 多子项容器用 flex 不用 grid —— 全部用 flex。
+   ============================================================ */
+
+.cc-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 780px;
+  margin: 7px auto 0;
+}
+
+.cc-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.cc-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.cc-trigger:hover { border-color: var(--accent-border); color: var(--text); }
+.cc-trigger.open { border-color: var(--accent); }
+/* 只有「开关开着 + 勾了东西」才点亮 —— 两者缺一都不会真的进上下文，
+   这时候点亮会让用户以为已经生效。 */
+.cc-trigger.on { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+.cc-trigger:disabled { opacity: .5; cursor: not-allowed; }
+.cc-trigger-role { font-weight: 600; }
+.cc-trigger-count { font-size: var(--fs-2xs); color: var(--text-3); }
+.cc-trigger-count.on { color: var(--accent); }
+.cc-caret { transition: transform .16s ease; }
+.cc-caret.up { transform: rotate(180deg); }
+
+.cc-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  user-select: none;
+}
+.cc-switch:hover { border-color: var(--accent-border); }
+.cc-switch input { margin: 0; accent-color: var(--accent); }
+.cc-switch.off { opacity: .55; cursor: not-allowed; }
+
+.cc-preview-btn {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* 面板：自己滚动 + min-height:0（红线 2） */
+.cc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(46vh, 380px);
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+.cc-panel-head { display: flex; align-items: center; gap: 8px; }
+.cc-panel-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.cc-panel-title > svg { color: var(--accent); flex: none; }
+.cc-fallback { font-style: normal; font-weight: 400; font-size: var(--fs-2xs); color: var(--text-3); }
+.cc-close {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-3); cursor: pointer;
+}
+.cc-close:hover { background: var(--hover); color: var(--text); }
+
+.cc-disclaimer {
+  display: flex; align-items: flex-start; gap: 6px; margin: 0;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--panel-3); color: var(--text-2);
+  font-size: var(--fs-2xs); line-height: 1.6;
+}
+.cc-disclaimer > svg { margin-top: 2px; flex: none; color: var(--accent); }
+.cc-disclaimer strong { color: var(--text-1); }
+
+.cc-empty { padding: 14px 4px; font-size: var(--fs-sm); color: var(--text-3); }
+
+/* 分组与列表：全部 flex，不用 grid（红线 3） */
+.cc-groups { display: flex; flex-direction: column; gap: 14px; }
+.cc-group { display: flex; flex-direction: column; gap: 6px; }
+.cc-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.cc-group-title { font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); }
+.cc-group-count { font-size: var(--fs-2xs); color: var(--text-3); }
+.cc-list { display: flex; flex-direction: column; gap: 5px; }
+
+.cc-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 10px; text-align: left; cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-2); color: inherit; font: inherit;
+  transition: border-color .14s, background .14s;
+}
+.cc-item:hover { border-color: var(--accent-border); }
+.cc-item.on { border-color: var(--accent); background: var(--accent-soft); }
+
+.cc-item-box {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; margin-top: 1px;
+  border: 1px solid var(--border-strong); border-radius: 4px;
+  background: var(--panel); color: var(--accent);
+}
+.cc-item.on .cc-item-box { border-color: var(--accent); background: var(--accent); color: #fff; }
+
+.cc-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cc-item-name { font-size: var(--fs-sm); color: var(--text-1); }
+.cc-item.on .cc-item-name { font-weight: 600; }
+.cc-item-desc { font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.5; }
+
+.cc-panel-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding-top: 8px; border-top: 1px solid var(--border);
+}
+.cc-opt { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-2); cursor: pointer; }
+.cc-opt input { margin: 0; accent-color: var(--accent); }
+.cc-opt em { font-style: normal; font-size: var(--fs-2xs); color: var(--text-3); }
+.cc-clear {
+  margin-left: auto; padding: 0; border: 0; background: transparent;
+  color: var(--text-3); font: inherit; font-size: var(--fs-2xs); cursor: pointer;
+}
+.cc-clear:hover { color: var(--danger); }
+
+/* 预览：让用户看得见「到底给模型灌了什么」——
+   看不见就是黑箱，这是这类功能最容易失控的地方 */
+.cc-preview {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; border: 1px dashed var(--border-strong);
+  border-radius: var(--radius); background: var(--panel-2);
+}
+.cc-preview-head { display: flex; align-items: center; gap: 6px; font-size: var(--fs-2xs); color: var(--text-3); }
+.cc-preview-head > svg { color: var(--accent); }
+.cc-preview-body {
+  margin: 0; max-height: 220px; min-height: 0; overflow-y: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-2xs); line-height: 1.7; color: var(--text-2);
+  white-space: pre-wrap; word-break: break-word;
+}
+
+/* 新建聊天页里的那一份：与输入框拉开一点距离 */
+.newchat-context { margin-top: 8px; }

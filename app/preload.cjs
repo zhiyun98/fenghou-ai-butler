@@ -69,6 +69,18 @@ const api = {
   testConnection: () => ipcRenderer.invoke('settings:test'),
   /** 拉取该 Key 实际可用的模型名（第三方网关的模型命名常与官方不同） */
   listModels: () => ipcRenderer.invoke('settings:listModels'),
+  /* 模型目录：把上面拉到的一串名字整理成「按用途分组 + 标能力 + 给推荐」。
+   * ⚠️ 纯整理，不发任何请求；认不出来的模型归「其它」档，不会丢。 */
+  modelCatalog: (payload) => ipcRenderer.invoke('models:catalog', payload),
+  describeModel: (model) => ipcRenderer.invoke('models:describe', model),
+  modelCatalogSummary: () => ipcRenderer.invoke('models:summary'),
+
+  /* ---------------- 会话上下文（角色 / 技能怎么进对话） ----------------
+   * 🔴 纯读：不落盘、不改工具授权、不发起对话。
+   *    预览与实际发送走**同一个装配函数**，不会出现两套内容。
+   * ------------------------------------------------------------------ */
+  sessionContext: (payload) => ipcRenderer.invoke('session:context', payload),
+  normalizeSkillSelection: (raw) => ipcRenderer.invoke('session:normalizeSelection', raw),
 
   /* ---------------- 本地资料（只读） ----------------
    * 目录必须先由用户通过系统对话框显式授权。

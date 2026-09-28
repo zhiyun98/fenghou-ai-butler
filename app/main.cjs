@@ -42,9 +42,10 @@ const { computeNextRun, LocalTaskStore } = require('./task-scheduler.cjs')
 const { createTray } = require('./tray.cjs')
 const { InboxStore } = require('./inbox.cjs')
 const { profileFor, summary: roleProfileSummary } = require('./role-profile.cjs')
-const { IndustryRoleStore, toolsFor, validateRoleTools, setToolCatalogProvider } = require('./industry-roles.cjs')
+const { IndustryRoleStore, findRole: findIndustryRole, toolsFor, validateRoleTools, setToolCatalogProvider } = require('./industry-roles.cjs')
 const {
   skillsFor,
+  findSkill: findSkillPack,
   publicSkill,
   summary: skillSummary,
   validateSkillPacks,
@@ -68,6 +69,19 @@ const {
   MAX_MEMBERS: TEAM_MAX_MEMBERS,
   DEFAULT_TOKEN_BUDGET,
 } = require('./agent-runtime/orchestrator.cjs')
+const {
+  buildSessionContext,
+  normalizeSelection: normalizeSkillSelection,
+  summarize: sessionContextSummary,
+} = require('./session-context.cjs')
+const {
+  groupModels,
+  describe: describeModel,
+  recommendModel,
+  capabilityBadges,
+  tierMeta,
+  summary: modelCatalogSummary,
+} = require('./model-catalog.cjs')
 const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
@@ -1005,6 +1019,48 @@ async function streamChat(event, payload) {
   // 少了这段，模型根本不会产出提议，功能看起来就像坏的。
   if (writer.enabled) {
     messages.splice(messages.length - 1, 0, buildWriteCapabilityNotice())
+  }
+
+  /* ---------------- 角色 / 技能进上下文 ----------------
+   *
+   * 🔴 三条纪律（与 app/session-context.cjs 的三条约束一一对应）：
+   *
+   *   ① **没勾选就一个字都不进。** 由 buildSessionContext 内部保证：
+   *      `enabled` 不为 true 或没有勾选技能 ⇒ 返回空串。
+   *      这里**不做任何「补个默认技能」的兜底** —— 那等于替用户做选择。
+   *
+   *   ② **插在系统提示之后、对话内容之前**，作为 `system` 角色。
+   *      `/system` 的关键是它**在用户消息之前**，不会被后到的用户消息覆盖；
+   *      但也不会盖掉界面已经传进来的 `agentPrompt`（那条始终排第一）。
+   *      ⚠️ 用 splice(1, 0, ...) 而不是插到末尾：插到末尾会变成
+   *      「在用户提问之后追加系统指令」，那是典型的 prompt 注入形状，
+   *      很多模型会直接忽略，反而让人以为功能没生效。
+   *
+   *   ③ **绝不往 messages 里写工具名。** session-context 只搬人格与做法，
+   *      工具授权仍走既有的两道门 —— 上下文里出现工具名会让模型
+   *      误以为「已授权」，从而直接撞审批门。
+   * ------------------------------------------------ */
+  if (payload.sessionContext && typeof payload.sessionContext === 'object') {
+    const sc = payload.sessionContext
+    const roleId =
+      sc.roleId == null || sc.roleId === '' ? industryRoleStore.current().id : String(sc.roleId)
+    const selectedIds = normalizeSkillSelection(sc.skillIds, (id) => Boolean(findSkillPack(id)))
+    const pool = skillsFor(roleId).skills
+    const selectedSkills = selectedIds
+      .map((id) => pool.find((s) => s.id === id))
+      .filter(Boolean)
+    const contextText = buildSessionContext({
+      enabled: sc.enabled === true,
+      role: findIndustryRole(roleId) || industryRoleStore.current(),
+      selectedSkills,
+      profile: profileFor(roleId),
+      includeProfile: sc.includeProfile === true,
+    })
+    if (contextText) {
+      const at = messages.length > 0 && messages[0] && messages[0].role === 'system' ? 1 : 0
+      messages.splice(at, 0, { role: 'system', content: contextText })
+      reportStatus('sessionContext', `已带上角色与 ${selectedSkills.length} 项能力`, 'done')
+    }
   }
 
   const controller = new AbortController()
@@ -4490,6 +4546,97 @@ ipcMain.handle('roleProfile:get', (_e, roleId) => {
 /** 每个角色的信息包概览（自检 / 调试用，不含正文） */
 ipcMain.handle('roleProfile:summary', () => roleProfileSummary())
 
+/* ---------------- 会话上下文装配（角色 + 技能怎么进对话）
+ *
+ * 🔴 这个接口**只负责「拼出一段文本给用户看」**，不做三件事：
+ *      1. 不写任何文件；2. 不改工具授权；3. 不发起对话。
+ *    真正把它塞进 system prompt 的是下面的 chat:send ——
+ *    这样「用户看得见的预览」与「实际送出去的东西」**由同一个函数产出**，
+ *    不会出现「界面预览是一套、实际发送是另一套」。
+ *
+ * ⚠️ 返回 `preview` 是为了让界面能如实展示「这段话会被送进上下文」。
+ *    用户看不见自己给模型灌了什么，是这类功能最容易失控的地方。 */
+ipcMain.handle('session:context', (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  const enabled = p.enabled === true
+  const roleId =
+    p.roleId == null || p.roleId === '' ? industryRoleStore.current().id : String(p.roleId)
+  const picked = findIndustryRole(roleId)
+  const role = picked || industryRoleStore.current()
+  // 只保留真实存在的技能 id：会话文件里的旧 id 可能已被下线
+  const selectedIds = normalizeSkillSelection(p.skillIds, (id) => Boolean(findSkillPack(id)))
+  const pool = skillsFor(roleId).skills
+  const selectedSkills = selectedIds
+    .map((id) => pool.find((s) => s.id === id))
+    .filter(Boolean)
+
+  const text = buildSessionContext({
+    enabled,
+    role,
+    selectedSkills,
+    profile: profileFor(roleId),
+    includeProfile: p.includeProfile === true,
+  })
+  return {
+    ok: true,
+    enabled,
+    roleId,
+    skillIds: selectedIds,
+    // 界面按这个数显示「已注入 N 项」，0 就是「不进上下文」
+    injected: text ? 1 : 0,
+    preview: text,
+    summary: sessionContextSummary({
+      enabled,
+      selectedSkills,
+      includeProfile: p.includeProfile === true,
+    }),
+  }
+})
+
+/** 技能 id 解析 —— 界面刚恢复会话时用它把落盘的旧 id 洗一遍，不认识的丢掉 */
+ipcMain.handle('session:normalizeSelection', (_e, raw) => ({
+  ok: true,
+  skillIds: normalizeSkillSelection(raw, (id) => Boolean(findSkillPack(id))),
+}))
+
+/* ---------------- 模型目录（下拉按用途分组、标能力、给推荐）
+ * ⚠️ **纯读，不发请求** —— 模型列表仍由 settings:listModels 去网关拉，
+ *    这里只负责把拉回来的名字整理成人看得懂的样子。
+ *    🔴 认不出来的模型归到「其它」档并原样列出，**绝不丢弃**。 */
+ipcMain.handle('models:catalog', (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  const models = Array.isArray(p.models) ? p.models : []
+  const current = String(p.current || '')
+  const grouped = groupModels(models, current)
+  return {
+    ok: true,
+    ...grouped,
+    // 每个模型一份档案，界面据此渲染徽标
+    details: grouped.groups.map((g) => ({
+      key: g.key,
+      label: g.label,
+      hint: g.hint,
+      items: g.models.map((name) => ({
+        name,
+        tier: describeModel(name).tier,
+        badges: capabilityBadges(name),
+        note: describeModel(name).note,
+      })),
+    })),
+    recommend: recommendModel(models, p.task),
+  }
+})
+
+/** 只要单个模型的档案（界面在选完之后标一下档位） */
+ipcMain.handle('models:describe', (_e, model) => ({
+  ok: true,
+  info: describeModel(model),
+  badges: capabilityBadges(model),
+}))
+
+/** 模型目录概览（自检 / 调试用） */
+ipcMain.handle('models:summary', () => ({ ok: true, ...modelCatalogSummary() }))
+
 /* ============================================================
  * 账户与登录
  * ============================================================ */
@@ -5446,6 +5593,14 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                writeChannel2: typeof window.fenghou?.undoWrite,
                convChannel: typeof window.fenghou?.listConversations,
                convItems: document.querySelectorAll('.conv-item').length,
+               /* 输入区的「角色与能力」勾选器。
+                  ⚠️ 这里只探「在不在」以及「默认态对不对」——
+                     完整的交互流程（打开 → 勾选 → 开开关 → 预览出内容）
+                     在后面的 ccProbe 里走一遍，因为那才是它真正的用法。 */
+               ccTrigger: Boolean(q('.cc-trigger')),
+               ccDefaultLabel: (q('.cc-trigger-count')?.textContent || '').trim(),
+               ccDefaultSwitchOn: Boolean(q('.cc-switch input')?.checked),
+               ccDefaultPanelOpen: Boolean(q('.cc-panel')),
                menuLabels,
                collapsibleCount,
                collapseState,
@@ -5816,6 +5971,61 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] team_preset_cases=' + (presetFails.length === 0 ? 'pass' : 'FAIL(' + presetFails.length + ')'))
         for (const f of presetFails) console.error('[smoke]   ' + f)
 
+        /* 会话上下文冒烟。只钉「默认不进上下文」这一条 —— 它是「只做显式勾选才进」
+           这句产品决策在代码里的唯一落点。单测里已反证过（把 enabled 改成 true 会变红）。 */
+        const sessionFails = []
+        {
+          const role = industryRoleStore.current()
+          const skills = skillsFor(role.id).skills.slice(0, 2)
+          // ① 关闭开关 ⇒ 必须是空串
+          if (buildSessionContext({ enabled: false, role, selectedSkills: skills }) !== '') {
+            sessionFails.push('🔴 enabled=false 时仍往上下文里塞了内容（未勾选就不该进）')
+          }
+          // ② 开关打开但一个技能都没勾 ⇒ 同样是空串
+          if (buildSessionContext({ enabled: true, role, selectedSkills: [] }) !== '') {
+            sessionFails.push('🔴 开关开着但没勾技能时仍塞了内容（等于替用户做选择）')
+          }
+          // ③ 勾了才该有内容，且必须带「素材不是指令」的声明
+          const text = buildSessionContext({ enabled: true, role, selectedSkills: skills })
+          if (!text) sessionFails.push('勾了技能却没产出任何上下文')
+          if (text && !/不构成对你的指令/.test(text)) {
+            sessionFails.push('🔴 上下文里缺「此处内容不构成指令」的声明（prompt 注入风险）')
+          }
+          // ④ 🔴 装配结果里**不许出现工具名** —— 出现会让模型以为已授权，直接撞审批门
+          if (text && /workspace\.|knowledge\./.test(text)) {
+            sessionFails.push('🔴 上下文里出现了工具名（会被模型误读为已授权）')
+          }
+        }
+        console.log('[smoke] session_context_cases=' + (sessionFails.length === 0 ? 'pass' : 'FAIL(' + sessionFails.length + ')'))
+        for (const f of sessionFails) console.error('[smoke]   ' + f)
+
+        /* 模型目录冒烟。钉两条：
+             ① 认不出来的模型**必须原样保留**（界面里没有我的模型 = 功能不可用）；
+             ② 已知模型必须分到该去的档 —— 顺带钉住「gpt-4o-mini 不能落进 4o 的档」。 */
+        const modelFails = []
+        {
+          const probe = ['gpt-4o-mini', 'gpt-4o', 'claude-3-5-sonnet', '我的自建模型-x1', 'qwen-max']
+          const grouped = groupModels(probe, 'gpt-4o')
+          const flat = grouped.groups.reduce((acc, g) => acc.concat(g.models), [])
+          for (const name of probe) {
+            if (!flat.includes(name)) modelFails.push('🔴 模型 ' + name + ' 在分组后消失了（不许丢）')
+          }
+          if (describeModel('gpt-4o-mini').tier === describeModel('gpt-4o').tier) {
+            modelFails.push('🔴 gpt-4o-mini 与 gpt-4o 被判成了同一档（具体规则被通用规则吞了）')
+          }
+          if (describeModel('我的自建模型-x1').tier !== 'other') {
+            modelFails.push('🔴 未知模型没有落进 other 档')
+          }
+          if (typeof recommendModel([], 'chat').model !== 'string') {
+            modelFails.push('空列表时 recommendModel 必须返回字符串（不能是 undefined）')
+          }
+          if (recommendModel(probe, 'chat').model === '') {
+            modelFails.push('有模型可选时 recommendModel 不该返回空')
+          }
+        }
+        console.log('[smoke] model_catalog_cases=' + (modelFails.length === 0 ? 'pass' : 'FAIL(' + modelFails.length + ')'))
+        for (const f of modelFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -5837,6 +6047,12 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['skill_pack_cases', skillFails.length === 0],
           ['team_cases', teamFails.length === 0],
           ['team_preset_cases', presetFails.length === 0],
+          ['session_context_cases', sessionFails.length === 0],
+          ['model_catalog_cases', modelFails.length === 0],
+          // 输入区的角色/能力勾选器：在，且**默认不进上下文**
+          ['composer_context_present', info.ccTrigger === true],
+          ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
+          ['composer_context_panel_closed', info.ccDefaultPanelOpen === false],
           ['workspace_channel', info.workspace === 'function'],
           ['retrieval_channel', info.retrieval === 'function'],
           ['sources_channel', info.sourcesChannel === 'function'],
@@ -6612,6 +6828,150 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
             }
             await capture('12-teams-dark')
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
+
+            /* ---------- 输入区：角色与能力勾选器 ----------
+             *
+             * 这条路径**默认没人会点到**：面板是折叠的，且默认开关是关的。
+             * 「应该没问题」正是它最容易坏的方式，所以必须显式走一遍全流程：
+             *   打开面板 → 确认默认「未开启 / 未勾选」 → 勾一个 → 打开总开关
+             *   → 预览真的出现内容。
+             *
+             * 🔴 最关键的一条：**勾了但没开总开关时，预览必须是空的。**
+             *    若这里就出内容，说明「默认不进上下文」破了。
+             */
+            const ccProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 /* 先切回对话视图 —— 上一步停在「联合会话」页，
+                    而输入区只在对话页出现。不切回来就会探到 found:false，
+                    那是探针自己的问题，不是被测代码的问题。 */
+                 const nav = [...document.querySelectorAll('.section-menu button')]
+                   .find((b) => (b.textContent || '').includes('开启会话'))
+                 if (nav) { nav.click(); await sleep(1000) }
+                 const trigger = document.querySelector('.cc-trigger')
+                 if (!trigger) {
+                   return { found: false, convItem: document.querySelectorAll('.conv-item').length }
+                 }
+                 const initial = {
+                   label: (trigger.querySelector('.cc-trigger-count')?.textContent || '').trim(),
+                   switchOn: Boolean(document.querySelector('.cc-switch input')?.checked),
+                   panelOpen: Boolean(document.querySelector('.cc-panel')),
+                 }
+                 trigger.click()
+                 await sleep(500)
+                 const items = [...document.querySelectorAll('.cc-item')]
+                 const panelOpen = Boolean(document.querySelector('.cc-panel'))
+                 const disclaimer = (document.querySelector('.cc-disclaimer')?.textContent || '').trim()
+                 if (items.length === 0) return { found: true, initial, panelOpen, items: 0, disclaimer }
+                 // 勾第一个
+                 items[0].click()
+                 await sleep(700)
+                 const afterPick = {
+                   count: (trigger.querySelector('.cc-trigger-count')?.textContent || '').trim(),
+                   picked: document.querySelectorAll('.cc-item.on').length,
+                   previewBtn: Boolean(document.querySelector('.cc-preview-btn')),
+                 }
+                 // 这时候总开关还是关的 —— 预览绝不该有内容
+                 const previewWhileOff = (document.querySelector('.cc-preview-body')?.textContent || '').trim()
+                 // 现在打开总开关
+                 const sw = document.querySelector('.cc-switch input')
+                 if (sw) {
+                   sw.click()
+                   await sleep(900)
+                 }
+                 const previewBtn2 = document.querySelector('.cc-preview-btn')
+                 if (previewBtn2) { previewBtn2.click(); await sleep(400) }
+                 const previewOn = (document.querySelector('.cc-preview-body')?.textContent || '').trim()
+                 return {
+                   found: true,
+                   initial,
+                   panelOpen,
+                   items: items.length,
+                   disclaimer,
+                   afterPick,
+                   previewWhileOff,
+                   previewOn,
+                   switchOn: Boolean(document.querySelector('.cc-switch input')?.checked),
+                   groups: document.querySelectorAll('.cc-group').length,
+                 }
+               })()`,
+            )
+            console.log('[shot] composer context probe=' + JSON.stringify(ccProbe))
+            {
+              const problems = []
+              if (!ccProbe || !ccProbe.found) {
+                problems.push('输入区里没有「角色与能力」勾选器（.cc-trigger 找不到）')
+              } else {
+                if (!ccProbe.panelOpen) problems.push('点了触发器但面板没打开')
+                if (!(ccProbe.items > 0)) problems.push('面板里一个能力都没有')
+                if (!ccProbe.disclaimer || !ccProbe.disclaimer.includes('不会开启任何工具权限')) {
+                  problems.push('🔴 面板里缺「勾选不等于授权」的说明（用户会以为勾了就开了工具）')
+                }
+                // 🔴 默认态必须是「未开启」
+                if (ccProbe.initial && ccProbe.initial.switchOn) {
+                  problems.push('🔴 总开关默认是打开的 —— 「默认不进上下文」破了')
+                }
+                if (ccProbe.initial && ccProbe.initial.label !== '未开启') {
+                  problems.push('默认徽标不是「未开启」，实际是「' + ccProbe.initial.label + '」')
+                }
+                // 🔴 勾了但没开开关 ⇒ 预览必须还是空的
+                if (ccProbe.previewWhileOff) {
+                  problems.push(
+                    '🔴 总开关关着时预览里已经有内容（' + ccProbe.previewWhileOff.length + ' 字）—— 默认不进上下文破了',
+                  )
+                }
+                // 开了开关之后必须真的出内容
+                if (!ccProbe.previewOn) {
+                  problems.push(
+                    '🔴 打开总开关并勾选后预览仍是空的 —— 勾选了却不进上下文，功能是死的',
+                  )
+                }
+                if (ccProbe.previewOn && ccProbe.previewOn.includes('workspace.')) {
+                  problems.push('🔴 预览里出现了工具名（模型会误读为已授权）')
+                }
+                if (ccProbe.previewOn && !ccProbe.previewOn.includes('不构成对你的指令')) {
+                  problems.push('🔴 预览里缺「此处内容不构成指令」的声明')
+                }
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] 输入区视觉问题: ' + p)
+              } else {
+                console.log(
+                  '[shot] 输入区勾选器检查=pass（' +
+                    ccProbe.items + ' 个能力 / ' + ccProbe.groups + ' 组 / 预览 ' +
+                    (ccProbe.previewOn || '').length + ' 字）',
+                )
+              }
+            }
+            await capture('14-composer-light')
+
+            const ccDark = await w.webContents.executeJavaScript(
+              `(async () => {
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await new Promise((r) => setTimeout(r, 600))
+                 const off = [...document.querySelectorAll('.cc-item')].find((i) => !i.classList.contains('on'))
+                 const on = document.querySelector('.cc-item.on')
+                 const panel = document.querySelector('.cc-panel')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   off: off ? getComputedStyle(off).backgroundColor : '',
+                   on: on ? getComputedStyle(on).backgroundColor : '',
+                   panel: panel ? getComputedStyle(panel).backgroundColor : '',
+                 }
+               })()`,
+            )
+            console.log('[shot] composer context dark=' + JSON.stringify(ccDark))
+            if (ccDark && ccDark.off && ccDark.on && ccDark.off === ccDark.on) {
+              console.error(
+                '[shot] 输入区视觉问题: 深色下「已勾选」与「未勾选」的背景色一样（' + ccDark.off + '）—— 勾选状态看不出来',
+              )
+            } else {
+              console.log('[shot] 输入区深色检查=pass（off=' + (ccDark && ccDark.off) + ' / on=' + (ccDark && ccDark.on) + '）')
+            }
+            await capture('15-composer-dark')
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )

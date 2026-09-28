@@ -18,6 +18,7 @@ import { RoleProfilePanel } from './RoleProfilePanel'
 import { RoleToolsPanel } from './RoleToolsPanel'
 import { SkillPanel } from './SkillPanel'
 import { TeamPanel } from './TeamPanel'
+import { ComposerContext, ModelPicker } from './ComposerContext'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -375,6 +376,78 @@ interface WriteStatus {
  * 这里只引用，不再重复声明。
  * ------------------------------------------ */
 
+/* ---------------- 模型目录 ----------------
+ * 把网关返回的一串模型名整理成「按用途分组 + 标能力」的样子。
+ * ⚠️ 这些标记只是**提示**，不是开关 —— 别用它们去禁用任何功能，
+ *    真正的能力边界由每次调用自己报错来决定。
+ * ------------------------------------------ */
+export interface ModelBadge {
+  key: string
+  label: string
+}
+
+export interface ModelInfo {
+  name: string
+  /** fast / balanced / strong / long / other */
+  tier: string
+  tierLabel: string
+  vision: boolean
+  tools: boolean
+  contextK: number
+  note: string
+  /** 是否被目录收录。false 表示归到了「其它」档 —— **仍然会被列出** */
+  known: boolean
+}
+
+export interface ModelCatalogGroup {
+  key: string
+  label: string
+  hint: string
+  items: { name: string; tier: string; badges: ModelBadge[]; note: string }[]
+}
+
+export interface ModelCatalogResult {
+  ok: boolean
+  groups: ModelCatalogGroup[]
+  total: number
+  known: number
+  unknown: string[]
+  details: ModelCatalogGroup[]
+  recommend: { model: string; tier: string; reason: string; fallback: boolean }
+}
+
+/* ---------------- 会话上下文（角色 / 技能进对话） ----------------
+ * 🔴 `preview` 就是实际会被塞进 system prompt 的原文 ——
+ *    界面必须让用户看得见它，否则「我给模型灌了什么」就成了黑箱。
+ * ------------------------------------------ */
+export interface SessionContextResult {
+  ok: boolean
+  enabled: boolean
+  roleId: string
+  skillIds: string[]
+  /** 1 = 会被注入；0 = 不进上下文 */
+  injected: number
+  preview: string
+  summary: { enabled: boolean; skills: number; chars: number; sections: string[] }
+}
+
+/** 输入区里勾选的技能（就是 skill-packs 的 publicSkill 结果） */
+export interface ComposerSkill {
+  id: string
+  name: string
+  desc: string
+  category: string
+  steps: string[]
+}
+
+/** 角色信息（industry-roles 的 current() 结果，这里只取界面用得到的部分） */
+export interface ComposerRole {
+  id: string
+  industry: string
+  role: string
+  assistant: { name?: string; badge?: string; color?: string; figure?: string; prompt?: string }
+}
+
 /** 桌面通知（B2）：由主进程统一推送，渲染层只负责展示 */
 export type AppNotification = {
   id: string
@@ -533,6 +606,23 @@ interface FenghouApi {
   roleProfileGet: (roleId?: string) => Promise<unknown>
   roleProfileSummary: () => Promise<unknown>
 
+  /* 模型目录：把 listModels 拉到的一串名字整理成「按用途分组 + 标能力 + 给推荐」。
+     ⚠️ 纯整理，不发请求；认不出来的模型归「其它」档，不会丢。 */
+  modelCatalog: (p: { models?: string[]; current?: string; task?: string }) => Promise<ModelCatalogResult>
+  describeModel: (model: string) => Promise<{ ok: boolean; info: ModelInfo; badges: ModelBadge[] }>
+  modelCatalogSummary: () => Promise<unknown>
+
+  /* 会话上下文：角色 / 技能怎么进对话。
+     🔴 纯读：不落盘、不改工具授权、不发起对话。
+        预览与实际发送走同一个装配函数。 */
+  sessionContext: (p: {
+    enabled?: boolean
+    roleId?: string
+    skillIds?: string[]
+    includeProfile?: boolean
+  }) => Promise<SessionContextResult>
+  normalizeSkillSelection: (raw: unknown) => Promise<{ ok: boolean; skillIds: string[] }>
+
   /* 账户（本地账户，非联网账号） */
   authStatus: () => Promise<AuthStatus>
   register: (p: { name: string; password: string; remember?: boolean }) => Promise<AuthResult>
@@ -556,6 +646,8 @@ interface FenghouApi {
     query?: string
     /** 本次请求使用的模型；不改写全局设置 */
     model?: string
+    /** 角色 / 技能进上下文。**不带 = 一个字都不进**（默认不进是刻意的） */
+    sessionContext?: { enabled: boolean; roleId?: string; skillIds: string[]; includeProfile?: boolean }
   }) => Promise<void>
   abortChat: (requestId: string) => void
   onChatChunk: (cb: (d: ChatChunk) => void) => () => void
@@ -918,6 +1010,25 @@ export default function App() {
   const [input, setInput] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
   const [availableModels, setAvailableModels] = useState<string[]>([])
+  /** 模型目录（分组 + 能力标记 + 推荐）。拉不到就退化成平铺列表，不阻断聊天。 */
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalogResult | null>(null)
+
+  /* ---------------- 角色与能力进上下文（输入区上方那块） ----------------
+   *
+   * 🔴 `sessionEnabled` 初值是 **false**，这是刻意的：
+   *    默认不进上下文，用户必须显式打开 —— 这就是「只做显式勾选才进」
+   *    在界面上的落点。**别为了「看起来更好用」把它改成 true。**
+   *
+   * 勾选状态按会话隔离：不同会话说的事不一样，带上上次的勾选会让
+   * 模型莫名其妙地按上一件事的套路配合。 */
+  const [sessionEnabled, setSessionEnabled] = useState(false)
+  const [sessionSkillIds, setSessionSkillIds] = useState<string[]>([])
+  const [sessionIncludeProfile, setSessionIncludeProfile] = useState(false)
+  const [sessionPreview, setSessionPreview] = useState('')
+  const [composerSkills, setComposerSkills] = useState<ComposerSkill[]>([])
+  const [composerRole, setComposerRole] = useState<ComposerRole | null>(null)
+  const [composerRoleFallback, setComposerRoleFallback] = useState(false)
+  const [composerSkillsLoading, setComposerSkillsLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [toasts, setToasts] = useState<AppNotification[]>([])
@@ -1183,6 +1294,115 @@ export default function App() {
       // 拉取失败时仍保留当前配置模型，不阻断聊天。
     }
   }
+
+  /* 模型拿到之后顺手问一次目录：按用途分组、标能力、给推荐。
+   * ⚠️ 拉不到就保持 null —— ModelPicker 会退化成平铺列表。
+   *    分组只是为了好选，不是聊天能不能跑的前提，所以**失败不提示、不阻断**。 */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api || typeof api.modelCatalog !== 'function') return
+    const models = Array.from(new Set([selectedModel, settings?.model, ...availableModels].filter(Boolean) as string[]))
+    if (models.length === 0) {
+      setModelCatalog(null)
+      return
+    }
+    let alive = true
+    api
+      .modelCatalog({ models, current: selectedModel || settings?.model, task: 'chat' })
+      .then((r) => {
+        if (alive && r && r.ok) setModelCatalog(r)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [availableModels, selectedModel, settings?.model])
+
+  /* ---------------- 角色与能力清单（输入区上方那块） ----------------
+   *
+   * 技能从主进程按「当前角色」取，不在前端再写一份名单 ——
+   * 否则新增技能时界面会看不见，用户也就选不到。
+   * 换账户 / 换角色都要重取，因为技能包是跟着角色走的。 */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api || !auth?.loggedIn) return
+    if (typeof api.industryRoleCurrent !== 'function') return
+    let alive = true
+    setComposerSkillsLoading(true)
+    void (async () => {
+      try {
+        const role = (await api.industryRoleCurrent()) as ComposerRole | null
+        if (!alive) return
+        if (role && role.id) {
+          setComposerRole(role)
+          /* `general` 是默认身份，`current()` 会在「没选过角色」时也回退到它。
+           * 那种情况下 fallback 为真，但对用户来说「通用助理」就是他的角色，
+           * 标一个「（兜底角色）」只会让人困惑。
+           * ⇒ 只在**不是 general** 时才把 fallback 透给界面。 */
+          const isFallback = Boolean((role as unknown as { fallback?: boolean }).fallback)
+          setComposerRoleFallback(isFallback && role.id !== 'general')
+        }
+        const roleId = role?.id
+        const pack = (await api.skillsForRole(roleId)) as
+          | { roleId: string; skills: ComposerSkill[]; fallback: boolean }
+          | null
+        if (!alive) return
+        setComposerSkills(Array.isArray(pack?.skills) ? pack!.skills : [])
+        // 换角色后，上一角色勾的技能多半不存在了 —— 洗一遍，别留下点不动的勾选项
+        if (typeof api.normalizeSkillSelection === 'function') {
+          const cleaned = await api.normalizeSkillSelection(sessionSkillIds)
+          if (alive && cleaned?.ok) {
+            const next = cleaned.skillIds
+            // 只有真的变了才 setState，否则会触发无谓的重渲染循环
+            if (next.length !== sessionSkillIds.length || next.some((id, i) => id !== sessionSkillIds[i])) {
+              setSessionSkillIds(next)
+            }
+          }
+        }
+      } catch {
+        // 取不到就让面板显示空态；**不要让输入区消失** —— 聊天才是主功能
+        if (alive) setComposerSkills([])
+      } finally {
+        if (alive) setComposerSkillsLoading(false)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+    // sessionSkillIds 刻意不进依赖：这里只在「角色/账户变了」时洗一遍，
+    // 每次勾选都重洗会与 toggle 打架（勾上的立刻被洗掉）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth?.loggedIn, auth?.user?.id, composerRole?.id])
+
+  /* 预览必须来自主进程的装配函数 —— 与实际发送走同一条路。
+   * 🔴 这里**不自己拼一段好看的文本**：那样会出现「界面预览说会带 A，
+   *    实际发出去的是 B」，用户看到的就再也不是真相。 */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api || typeof api.sessionContext !== 'function') return
+    if (!sessionEnabled || sessionSkillIds.length === 0) {
+      // 关着 / 没勾 ⇒ 不注入。这里直接清空，不调用主进程（少一次往返）
+      setSessionPreview('')
+      return
+    }
+    let alive = true
+    api
+      .sessionContext({
+        enabled: sessionEnabled,
+        roleId: composerRole?.id,
+        skillIds: sessionSkillIds,
+        includeProfile: sessionIncludeProfile,
+      })
+      .then((r) => {
+        if (alive) setSessionPreview(r && r.ok ? r.preview : '')
+      })
+      .catch(() => {
+        if (alive) setSessionPreview('')
+      })
+    return () => {
+      alive = false
+    }
+  }, [sessionEnabled, sessionSkillIds, sessionIncludeProfile, composerRole?.id])
 
   /* 能力被关掉后，当前选中的模式如果变不可用，自动切回对话 ——
    * 避免卡片还亮着 active，实际点它却弹“未配置”。 */
@@ -1456,6 +1676,20 @@ export default function App() {
         // 传原始提问（不含拼接进去的文件正文），让检索聚焦在问题上
         query: text,
         model: selectedModel || settings?.model,
+        /* 角色 / 技能进上下文。
+         * 🔴 关着或没勾选时**整个字段都不带** —— 主进程那边
+         *    buildSessionContext 也会再判一次，两道都拦得住。
+         *    前端不判、只靠后端，会让「明明没勾却带了」变成难查的问题；
+         *    后端不判、只靠前端，则任何绕过界面的调用都能注入。两边都要。 */
+        sessionContext:
+          sessionEnabled && sessionSkillIds.length > 0
+            ? {
+                enabled: true,
+                roleId: composerRole?.id,
+                skillIds: sessionSkillIds,
+                includeProfile: sessionIncludeProfile,
+              }
+            : undefined,
       })
     } catch (e) {
       const msg = cleanErr(e)
@@ -2757,6 +2991,7 @@ export default function App() {
                 <ModelPicker
                   model={selectedModel || settings?.model || ''}
                   models={availableModels}
+                  catalog={modelCatalog}
                   onOpen={() => void loadAvailableModels()}
                   onChange={setSelectedModel}
                 />
@@ -2777,6 +3012,26 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {/* 新建聊天页也要能勾角色与能力 —— 用户在这里决定「这次带什么」，
+                与底部 composer 用的是同一份状态，两边不会各说各话。 */}
+            {composerRole && (
+              <div className="newchat-context">
+                <ComposerContext
+                  role={composerRole}
+                  skills={composerSkills}
+                  selectedIds={sessionSkillIds}
+                  onSelectedChange={setSessionSkillIds}
+                  enabled={sessionEnabled}
+                  onEnabledChange={setSessionEnabled}
+                  includeProfile={sessionIncludeProfile}
+                  onIncludeProfileChange={setSessionIncludeProfile}
+                  preview={sessionPreview}
+                  loading={composerSkillsLoading}
+                  roleFallback={composerRoleFallback}
+                />
+              </div>
+            )}
 
             <div className="newchat-tools">
               {/* 资料库检索开关：与底部 composer 保持一致行为，
@@ -3020,6 +3275,7 @@ export default function App() {
               <ModelPicker
                 model={selectedModel || settings?.model || ''}
                 models={availableModels}
+                catalog={modelCatalog}
                 onOpen={() => void loadAvailableModels()}
                 onChange={setSelectedModel}
               />
@@ -3036,6 +3292,24 @@ export default function App() {
               )}
             </div>
           </div>
+          {/* 角色与能力勾选：放在输入框**下面**（而不是上面）——
+              上面是「这次要发什么」，下面是「用什么发」，
+              勾选属于后者。放在上面会让人误以为它是消息内容的一部分。 */}
+          {composerRole && (
+            <ComposerContext
+              role={composerRole}
+              skills={composerSkills}
+              selectedIds={sessionSkillIds}
+              onSelectedChange={setSessionSkillIds}
+              enabled={sessionEnabled}
+              onEnabledChange={setSessionEnabled}
+              includeProfile={sessionIncludeProfile}
+              onIncludeProfileChange={setSessionIncludeProfile}
+              preview={sessionPreview}
+              loading={composerSkillsLoading}
+              roleFallback={composerRoleFallback}
+            />
+          )}
           <div className="composer-tools">
             {/* 原来的两行说明文字已去掉：功能说明挪到悬停提示里，
                 输入框下方只留一句必要的提示。 */}
@@ -3328,22 +3602,9 @@ function MiniappBindingPanel({ status, onStatus, onClose }: { status: ChannelSta
   return <div className="overlay" onClick={onClose}><div className="panel" onClick={(e) => e.stopPropagation()}><div className="panel-head"><h2>智能助手</h2><button className="icon-btn plain" onClick={onClose}>×</button></div><div className="panel-body"><h3>微信小程序连接</h3>{!status.enabled ? <div className="test-result err">请先开启远控通道</div> : status.miniappBound ? <><div className="test-result ok">当前设备已绑定微信小程序</div><p className="field-note">再次生成的码无法绑定其他人。必须先在客户端解绑，解绑后小程序会自动失效。</p><button className="ghost-btn" onClick={() => void unbind()}>解绑小程序</button></> : <>{!pair ? <button className="send-btn" onClick={() => void create()}>生成微信小程序二维码</button> : <><div style={{textAlign:'center',padding:16}}>{qrFailed ? <div className="test-result err">二维码显示失败，请使用下方地址或复制后生成二维码。</div> : <img alt="连接二维码" style={{width:240,height:240}} src={qrDataUrl} onError={() => setQrFailed(true)} />}</div><div className="pair-url" title={pairUrl}>{pairUrl}</div><button className="ghost-btn sm" onClick={() => void navigator.clipboard?.writeText(pairUrl)}>复制连接地址</button><p className="field-note">配对码 5 分钟内有效且只能使用一次。</p></>}{message && <div className="test-result err">{message}</div>}</>}</div></div></div>
 }
 
-function ModelPicker({ model, models, onOpen, onChange }: {
-  model: string
-  models: string[]
-  onOpen: () => void
-  onChange: (model: string) => void
-}) {
-  const options = Array.from(new Set([model, ...models].filter(Boolean)))
-  return (
-    <label className="composer-model" title="选择本次会话使用的模型">
-      <IconCpu size={14} />
-      <select value={model} onFocus={onOpen} onMouseDown={onOpen} onChange={(e) => onChange(e.target.value)} aria-label="选择模型">
-        {options.length ? options.map((item) => <option key={item} value={item}>{item}</option>) : <option value="">未配置模型</option>}
-      </select>
-    </label>
-  )
-}
+/* ModelPicker 与「角色与能力」勾选器都在 ./ComposerContext.tsx。
+ * 原先的 ModelPicker 是平铺一长串模型名，现在换成分组版 ——
+ * 所以**不在这里保留旧实现**，否则会出现两份长得不一样的模型选择器。 */
 
 /* ============================================================
  * 设置面板
