@@ -43,6 +43,15 @@ const { createTray } = require('./tray.cjs')
 const { InboxStore } = require('./inbox.cjs')
 const { profileFor, summary: roleProfileSummary } = require('./role-profile.cjs')
 const { IndustryRoleStore, toolsFor, validateRoleTools, setToolCatalogProvider } = require('./industry-roles.cjs')
+const {
+  skillsFor,
+  publicSkill,
+  summary: skillSummary,
+  validateSkillPacks,
+  setToolCatalogProvider: setSkillToolCatalogProvider,
+  SKILLS,
+  SKILL_CATEGORIES,
+} = require('./skill-packs.cjs')
 const { DeferredApprovalStore } = require('./deferred-approval.cjs')
 const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
@@ -726,6 +735,18 @@ setToolCatalogProvider(() => getTaskToolRegistry().catalog())
   const checked = validateRoleTools()
   if (!checked.ok) {
     console.error('[行业角色] 默认工具集校验未通过：\n  - ' + checked.errors.join('\n  - '))
+  }
+}
+
+/* 技能包同样要对着真实工具注册表校验：技能声明的工具名写错 =
+   界面显示「这类活要用到 X」，实际 X 不存在；更糟的是声明了高风险工具，
+   会让人以为「有这个技能就能写文件」。**只打印不抛错** ——
+   校验失败不该让应用起不来（那比它要防的问题严重）。 */
+setSkillToolCatalogProvider(() => getTaskToolRegistry().catalog())
+{
+  const checked = validateSkillPacks()
+  if (!checked.ok) {
+    console.error('[技能包] 校验未通过：\n  - ' + checked.errors.join('\n  - '))
   }
 }
 
@@ -4184,6 +4205,31 @@ ipcMain.handle('industryRole:clear', () => {
   return { ok: industryRoleStore.persist() }
 })
 
+/* ---------------- 角色技能包（这个角色能帮用户干哪些活）
+   ⚠️ **纯读**：不落盘、不改授权、不执行任何代码。
+
+   🔴 刻意**不提供**「一键开启技能所需工具」的 IPC ——
+   那等于让「点一下技能卡片」变成悄悄扩权，正是治理红线要防的。
+   缺工具时界面只提示，扩权必须用户自己走「能力中心」那条路。
+
+   与「角色工具集」的分工：那一个是工具视角（建议开哪几个工具），
+   本接口是能力视角（能干哪些活）。 */
+ipcMain.handle('skills:forRole', (_e, roleId) => {
+  const key =
+    roleId == null || roleId === '' ? industryRoleStore.current().id : String(roleId)
+  return skillsFor(key)
+})
+
+/** 技能目录概览（哪个角色配了几个技能、用到哪些工具）—— 自检与界面判断用 */
+ipcMain.handle('skills:summary', () => ({ ok: true, summary: skillSummary() }))
+
+/** 全部技能（不带角色过滤），供将来做「技能市场」式的浏览 */
+ipcMain.handle('skills:all', () => ({
+  ok: true,
+  skills: SKILLS.map(publicSkill),
+  categories: SKILL_CATEGORIES,
+}))
+
 /* ---------------- 行业信息分包（选完角色后主界面展示什么）
    纯静态数据，无副作用、不落盘、不涉及工具授权。
    ⚠️ 未登录也返回得出来（给的是通用包）—— 它只影响「显示什么」，
@@ -5424,6 +5470,41 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] industry_role_cases=' + (industryRoleFails.length === 0 ? 'pass' : 'FAIL(' + industryRoleFails.length + ')'))
         for (const f of industryRoleFails) console.error('[smoke]   ' + f)
 
+        /* 角色技能包冒烟（能力分包第 ③ 步）。只钉两条最要命的地基：
+             ① 技能里不许出现需要审批的工具 —— 那会让「技能名」变成授权的错觉，
+                用户以为有这个技能就能写文件，把审批门绕过去；
+             ② 技能用到的工具必须是该角色默认工具集的子集 ——
+                否则等于在说「这个角色能干这件事」，它却根本调不到那个工具。
+           数据自身的完整性（id 唯一、无死引用等）在单测里守。 */
+        const skillFails = []
+        const skillCat = getTaskToolRegistry().catalog()
+        const skillRisk = new Map(skillCat.map((t) => [t.name, t.risk]))
+        const skillNames = new Set(skillCat.map((t) => t.name))
+        for (const r of roleList) {
+          const pack = skillsFor(r.id)
+          if (!pack || !Array.isArray(pack.skills) || pack.skills.length === 0) {
+            skillFails.push('角色 ' + r.id + ' 没有技能包')
+            break
+          }
+          const allowed = new Set(toolsFor(r.id).tools)
+          for (const skill of pack.skills) {
+            for (const name of skill.requiresTools) {
+              if (!skillNames.has(name)) {
+                skillFails.push('技能 ' + skill.id + ' 引用了不存在的工具：' + name)
+                continue
+              }
+              if (skillRisk.get(name) !== 'READ') {
+                skillFails.push('🔴 技能 ' + skill.id + ' 声明了高风险工具：' + name)
+              }
+              if (!allowed.has(name)) {
+                skillFails.push('🔴 技能 ' + skill.id + ' 需要 ' + name + '，但它不在角色 ' + r.id + ' 的默认工具集里')
+              }
+            }
+          }
+        }
+        console.log('[smoke] skill_pack_cases=' + (skillFails.length === 0 ? 'pass' : 'FAIL(' + skillFails.length + ')'))
+        for (const f of skillFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -5442,6 +5523,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['account_cases', accountFails.length === 0],
           ['tool_approval_cases', toolApprovalFails.length === 0],
           ['industry_role_cases', industryRoleFails.length === 0],
+          ['skill_pack_cases', skillFails.length === 0],
           ['workspace_channel', info.workspace === 'function'],
           ['retrieval_channel', info.retrieval === 'function'],
           ['sources_channel', info.sourcesChannel === 'function'],
@@ -5883,6 +5965,117 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             )
             console.log('[shot] role_tools dark computed=' + JSON.stringify(roleToolsDark))
             await capture('07-role-tools-dark')
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
+
+            /* 角色技能包：这一页的价值在「技能 ≠ 权限」这条说明是否看得见、
+               缺工具的技能是否被明确标出、分组是否清楚 —— 都必须用眼睛看。
+               顺带探针溢出：面板必须自己滚，否则底部按钮够不到。 */
+            const openSkills = async () =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const btn = [...document.querySelectorAll('.section-menu button')]
+                     .find((b) => (b.textContent || '').includes('角色技能包'))
+                   if (btn) { btn.click(); await sleep(800) }
+                   const panel = document.querySelector('.sk-panel')
+                   const cards = [...document.querySelectorAll('.sk-card')]
+                   return {
+                     panel: !!panel,
+                     heading: (document.querySelector('.sk-head-text h2')?.textContent || '').trim(),
+                     hasDisclaimer: !!document.querySelector('.sk-disclaimer'),
+                     disclaimer: (document.querySelector('.sk-disclaimer')?.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 110),
+                     groups: [...document.querySelectorAll('.sk-group-title')].map((g) => g.textContent.trim()),
+                     cards: cards.length,
+                     oks: document.querySelectorAll('.sk-badge-ok').length,
+                     misses: document.querySelectorAll('.sk-badge-miss').length,
+                     firstSkill: (document.querySelector('.sk-card-name')?.textContent || '').trim(),
+                     toolsShown: document.querySelectorAll('.sk-tool').length,
+                     // 技能卡片必须是**按钮**（可展开看「怎么做」），不是可执行动作
+                     headIsButton: cards.length > 0 && cards[0].querySelector('.sk-card-head')?.tagName === 'BUTTON',
+                     overflow: panel
+                       ? { x: panel.scrollWidth - panel.clientWidth, y: panel.scrollHeight - panel.clientHeight }
+                       : null,
+                     scrollable: panel
+                       ? panel.scrollHeight > panel.clientHeight &&
+                         getComputedStyle(panel).overflowY !== 'visible'
+                       : null,
+                   }
+                 })()`,
+              )
+            const skillProbe = await openSkills()
+            console.log('[shot] skills probe=' + JSON.stringify(skillProbe))
+            {
+              const problems = []
+              if (!skillProbe || skillProbe.panel !== true) problems.push('技能面板没渲染出来（.sk-panel）')
+              if (skillProbe && skillProbe.cards < 1) problems.push('技能面板没有任何技能卡片')
+              if (skillProbe && skillProbe.groups.length < 1) problems.push('技能没有按分类分组（.sk-group-title 为空）')
+              if (skillProbe && skillProbe.hasDisclaimer !== true) {
+                problems.push('缺少「技能 ≠ 权限」的说明（.sk-disclaimer）')
+              }
+              if (skillProbe && skillProbe.headIsButton !== true) {
+                problems.push('技能卡片头不是按钮 —— 「怎么做」展开不了')
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] skills 视觉问题: ' + p)
+              } else {
+                console.log('[shot] skills 视觉检查=pass')
+              }
+            }
+            await new Promise((r) => setTimeout(r, 300))
+            await capture('08-skills-light')
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await new Promise((r) => setTimeout(r, 500))
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            const skillsDark = await w.webContents.executeJavaScript(
+              `(() => {
+                 const card = document.querySelector('.sk-card')
+                 const tool = document.querySelector('.sk-tool')
+                 const miss = document.querySelector('.sk-tool.missing')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   cardBg: card ? getComputedStyle(card).backgroundColor : '(none)',
+                   cardBorder: card ? getComputedStyle(card).borderTopColor : '(none)',
+                   toolFg: tool ? getComputedStyle(tool).color : '(none)',
+                   toolBg: tool ? getComputedStyle(tool).backgroundColor : '(none)',
+                   missingFg: miss ? getComputedStyle(miss).color : '(none)',
+                   body: getComputedStyle(document.body).backgroundColor,
+                 }
+               })()`,
+            )
+            console.log('[shot] skills dark computed=' + JSON.stringify(skillsDark))
+            await capture('09-skills-dark')
+
+            /* 「怎么做」展开是这一页唯一可交互的部分，必须真的能展开 ——
+               默认状态下所有技能都「可用」，展开路径没人会顺路点到，
+               所以在这里显式点一次，确认步骤真的出来了。 */
+            const stepsProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const head = document.querySelector('.sk-card-head')
+                 if (!head) return { opened: false, reason: '没有技能卡片' }
+                 head.click()
+                 await sleep(400)
+                 return {
+                   opened: !!document.querySelector('.sk-steps'),
+                   stepCount: document.querySelectorAll('.sk-steps-list li').length,
+                   firstStep: (document.querySelector('.sk-steps-list li')?.textContent || '').trim().slice(0, 50),
+                   cardOpenClass: !!document.querySelector('.sk-card.open'),
+                 }
+               })()`,
+            )
+            console.log('[shot] skills steps probe=' + JSON.stringify(stepsProbe))
+            if (!stepsProbe || stepsProbe.opened !== true || stepsProbe.stepCount < 1) {
+              console.error('[shot] skills 视觉问题: 「怎么做」展开无效 —— ' + JSON.stringify(stepsProbe))
+            } else {
+              console.log('[shot] skills 展开检查=pass（' + stepsProbe.stepCount + ' 步）')
+            }
+            await capture('10-skills-expanded')
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )

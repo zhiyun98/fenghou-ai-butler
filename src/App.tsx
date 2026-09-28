@@ -16,6 +16,7 @@ import { LocalTaskScheduler } from './LocalTaskScheduler'
 import { InboxPanel } from './InboxPanel'
 import { RoleProfilePanel } from './RoleProfilePanel'
 import { RoleToolsPanel } from './RoleToolsPanel'
+import { SkillPanel } from './SkillPanel'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -478,6 +479,24 @@ interface FenghouApi {
   industryRoleTools: (roleId?: string) => Promise<{ roleId: string; tools: string[]; fallback: boolean }>
   /* 把当前角色的默认工具集应用到授权 —— **重算**白名单，不继承旧角色的授权 */
   industryRoleApplyTools: () => Promise<{ ok: boolean; roleId?: string; tools?: { enabled: boolean; allowed: string[] }; message?: string }>
+
+  /* 角色技能包：这个角色「能帮你干哪些活」。
+     ⚠️ 全是只读接口 —— 界面上刻意**没有**「一键开启技能所需工具」，
+     那会让点一下技能卡片就等于扩权。授权必须用户自己去能力中心做。 */
+  skillsForRole: (roleId?: string) => Promise<{
+    roleId: string
+    fallback: boolean
+    skills: Array<{
+      id: string
+      name: string
+      desc: string
+      category: string
+      requiresTools: string[]
+      steps: string[]
+    }>
+  }>
+  skillsSummary: () => Promise<{ ok: boolean; summary: unknown }>
+  skillsAll: () => Promise<{ ok: boolean; skills: unknown[]; categories: string[] }>
 
   /* 行业信息分包：选完角色后该行业「该知道的事 / 常踩的坑 / 模板 / 术语」
      ⚠️ 纯展示数据，不含任何可执行能力，与工具授权、审批门无关 */
@@ -961,7 +980,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills'>('chat')
 
   /**
    * 收件箱待处置数 + 待批动作数（侧边栏角标）。
@@ -1315,6 +1334,7 @@ export default function App() {
     inbox: '收件箱',
     profile: '行业速览',
     'role-tools': '角色工具集',
+    skills: '角色技能包',
   }
 
   /* ---------------- 发送 ---------------- */
@@ -2068,6 +2088,16 @@ export default function App() {
             active={workspaceView === 'role-tools'}
             onClick={() => setWorkspaceView('role-tools')}
           />
+          {/* 角色技能包：把「这个角色能帮你干哪些活」摆出来。
+              与「角色工具集」是同一件事的两个视角 ——
+              那一个是工具视角（建议开哪几个），这一个是能力视角（能干哪些活）。
+              技能只声明用得到哪些工具，**不授予权限**，所以这一页没有「一键开启」。 */}
+          <MenuItem
+            icon={<IconSparkles size={16} />}
+            label="角色技能包"
+            active={workspaceView === 'skills'}
+            onClick={() => setWorkspaceView('skills')}
+          />
         </div>
 
         <div className="legacy-sidebar-module">
@@ -2602,6 +2632,14 @@ export default function App() {
             <RoleToolsPanel
               onClose={() => setWorkspaceView('chat')}
               onApplied={() => void refreshSettings()}
+            />
+          )}
+          {/* 角色技能包：纯只读展示，不需要 onApplied（它不改任何授权）。
+              缺工具时给一条明路去能力中心，但扩权必须用户自己走那一步。 */}
+          {workspaceView === 'skills' && (
+            <SkillPanel
+              onClose={() => setWorkspaceView('chat')}
+              onOpenAbilities={() => setWorkspaceView('capabilities')}
             />
           )}
         </div>}

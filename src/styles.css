@@ -2839,6 +2839,114 @@ button.runtime-card { cursor: pointer; }
 }
 .rt-sync > svg { margin-top: 2px; flex: none; color: var(--accent); }
 
+/* ============================================================
+ * 角色技能包（SkillPanel）
+ *
+ * 独立类名 sk-*（**刻意不复用 .tool-row / .ability-* / .rt-***）：
+ * 冒烟自检会统计那几类行的数量，复用会让断言算错。
+ *
+ * 与 .rt-panel 同样的滚动约束（三条 CSS 红线）：
+ *   祖先 .workspace-view 是 overflow:hidden，面板必须自己滚 + min-height:0，
+ *   否则超出视口的内容被直接裁掉、用户够不到底部的按钮；
+ *   容器用 flex 不用 grid（grid 默认 stretch 会把矮行拉高）。
+ * ============================================================ */
+.sk-panel {
+  padding: 22px 28px 40px; max-width: 920px;
+  display: flex; flex-direction: column; gap: 14px;
+  align-items: stretch; justify-content: flex-start;
+  min-height: 0; overflow-y: auto; overflow-x: hidden;
+}
+.sk-panel > * { flex: none; }
+.sk-head { display: flex; align-items: flex-start; gap: 12px; }
+.sk-head > svg { color: var(--accent); margin-top: 3px; flex: none; }
+.sk-head-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.sk-head-text h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
+.sk-head-text p { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+
+/* 「技能 ≠ 权限」必须在最显眼处，否则用户会以为点了卡片就开了权限 */
+.sk-disclaimer,
+.sk-warn {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius); font-size: var(--fs-xs); line-height: 1.7;
+}
+.sk-disclaimer { background: var(--panel-3); color: var(--text-2); border: 1px solid var(--border); }
+.sk-disclaimer > svg, .sk-warn > svg { margin-top: 2px; flex: none; }
+.sk-disclaimer > svg { color: var(--accent); }
+/* 缺工具是「用不起来」的提示，不是错误 —— 用警示色但不吓人 */
+.sk-warn { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
+.sk-warn code {
+  margin: 0 2px; padding: 1px 5px; border-radius: 4px;
+  background: var(--panel-2); font-size: var(--fs-2xs);
+}
+.sk-notice {
+  padding: 9px 12px; border-radius: var(--radius); font-size: var(--fs-xs);
+  background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border);
+}
+.sk-empty { padding: 18px 4px; font-size: var(--fs-sm); color: var(--text-3); }
+
+.sk-body { display: flex; flex-direction: column; gap: 18px; }
+.sk-group { display: flex; flex-direction: column; gap: 8px; }
+.sk-group-head { display: flex; align-items: center; gap: 8px; }
+.sk-group-icon { display: inline-flex; color: var(--accent); }
+.sk-group-title { font-size: var(--fs-md); font-weight: 600; color: var(--text-1); }
+.sk-group-hint { font-size: var(--fs-2xs); color: var(--text-3); }
+.sk-group-count {
+  margin-left: auto; font-size: var(--fs-2xs); color: var(--text-3);
+  padding: 1px 7px; border-radius: 999px; background: var(--panel-3); border: 1px solid var(--border);
+}
+
+.sk-list { display: flex; flex-direction: column; gap: 8px; }
+.sk-card {
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2);
+  display: flex; flex-direction: column;
+}
+.sk-card.open { border-color: var(--accent); }
+/* 卡片头是按钮：整行可点，但不做「看起来能执行」的暗示 —— 它只负责展开说明 */
+.sk-card-head {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 11px 12px; background: transparent; border: none; text-align: left; cursor: pointer;
+  color: inherit; font: inherit; border-radius: var(--radius);
+}
+.sk-card-head:hover { background: var(--hover); }
+.sk-card-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.sk-card-name { font-size: var(--fs-md); font-weight: 500; color: var(--text-1); }
+.sk-card-desc { font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.5; }
+.sk-badge-ok,
+.sk-badge-miss {
+  flex: none; font-size: var(--fs-2xs); padding: 2px 8px; border-radius: 999px; border: 1px solid;
+}
+.sk-badge-ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.sk-badge-miss { background: var(--panel-3); color: var(--text-3); border-color: var(--border); }
+
+.sk-card-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  padding: 0 12px 11px;
+}
+.sk-meta-label { font-size: var(--fs-2xs); color: var(--text-3); }
+.sk-tool {
+  font-size: var(--fs-2xs); padding: 1px 6px; border-radius: 4px;
+  background: var(--panel-3); color: var(--text-2); border: 1px solid var(--border);
+}
+/* 未授权的工具明确标出来 —— 这是「技能用不起来」的真实原因 */
+.sk-tool.missing {
+  background: transparent; color: var(--danger); border-color: var(--danger-border); border-style: dashed;
+}
+
+.sk-steps {
+  border-top: 1px dashed var(--border); padding: 10px 12px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.sk-steps-title {
+  display: flex; align-items: center; gap: 6px;
+  font-size: var(--fs-2xs); font-weight: 600; color: var(--text-2);
+}
+.sk-steps-title > svg { color: var(--accent); }
+.sk-steps-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.sk-steps-list li { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.7; }
+
+.sk-foot { display: flex; align-items: center; gap: 10px; justify-content: flex-end; margin-top: 4px; }
+.sk-foot-hint { margin: 0; font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.7; }
+
 /* 窗口行为开关。类名与 .tool-row / .ability-* 分开，
    免得被「工具授权区行数」的自检断言统计进去。 */
 .behavior-row {

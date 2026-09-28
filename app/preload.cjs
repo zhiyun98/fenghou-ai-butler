@@ -158,6 +158,16 @@ const api = {
   /** 把当前角色的默认工具集应用到授权（重算白名单，唯一的落地入口） */
   industryRoleApplyTools: () => ipcRenderer.invoke('industryRole:applyTools'),
 
+  /* ---------------- 角色技能包（这个角色能干哪些活）
+     ⚠️ 全是**只读**接口。这里刻意没有「开启技能所需工具」——
+     那会让点一下技能卡片就等于扩权，是治理红线。 */
+  /** 当前（或指定）角色的技能包 */
+  skillsForRole: (roleId) => ipcRenderer.invoke('skills:forRole', roleId),
+  /** 技能目录概览（自检/界面判断用） */
+  skillsSummary: () => ipcRenderer.invoke('skills:summary'),
+  /** 全部技能（不受角色过滤） */
+  skillsAll: () => ipcRenderer.invoke('skills:all'),
+
   /* ---------------- 行业信息分包 ----------------
      选完角色后主界面展示什么（该知道的事 / 常踩的坑 / 模板 / 术语）。
      纯展示数据，不涉及工具授权 —— 看了不等于能用。 */
