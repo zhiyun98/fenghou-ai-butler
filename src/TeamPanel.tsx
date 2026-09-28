@@ -115,10 +115,13 @@ function humanTokens(n: number) {
 export function TeamPanel({
   onClose,
   agents,
+  onOpenRuns,
 }: {
   onClose: () => void
   /** 可用的智能体清单（来自 App 的 AGENTS，主进程不认识它们） */
   agents: AgentChoice[]
+  /** 打开「执行记录」。跑完一次后最想知道的就是「上次那次呢」 */
+  onOpenRuns?: () => void
 }) {
   const api = window.fenghou
   const [teams, setTeams] = useState<Team[]>([])
@@ -610,6 +613,11 @@ export function TeamPanel({
               成功 {report.succeeded} / {report.results.length} ·
               实际消耗 ≈ {humanTokens(report.tokensUsed)} token
             </span>
+            {onOpenRuns && (
+              <button className="ghost-btn sm" onClick={onOpenRuns} title="查看历次记录与消耗">
+                执行记录
+              </button>
+            )}
           </div>
 
           {report.skipped > 0 && (

@@ -466,6 +466,19 @@ body,
 .menu-item:hover { background: var(--hover); }
 .menu-item.active { background: var(--hover); color: var(--text); font-weight: 500; }
 
+/* 菜单项右侧小角标（待处置条数 / 记录条数）。
+   用 margin-left:auto 推到最右，配合 .menu-text 的 min-width:0 保证长标签省略。 */
+.menu-badge {
+  margin-left: auto; flex: none;
+  min-width: 18px; height: 18px; padding: 0 5px;
+  display: grid; place-items: center;
+  border-radius: 9px;
+  background: var(--panel-3); border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.menu-item.active .menu-badge { color: var(--text); border-color: var(--accent-border); }
+
 .legacy-sidebar-module,
 .sidebar > [data-sidebar-section="kb"] { display: none; }
 
@@ -3480,3 +3493,134 @@ button.runtime-card { cursor: pointer; }
 
 /* 新建聊天页里的那一份：与输入框拉开一点距离 */
 .newchat-context { margin-top: 8px; }
+
+/* ============================================================
+ * 联合会话 · 执行记录（tr-*）
+ *
+ * 之前跑一次联合会话的结果只活在内存里，关面板就没了 —— 这里把它摊开成
+ * 可回看、可对比的账。本页**全是只读记录**，所以样式上也别做出可执行暗示。
+ * ============================================================ */
+
+/* 面板自己滚动：祖先 .workspace-view 是 overflow:hidden，
+   不加这两条内容会被裁掉且够不到（0004 红线 2） */
+.tr-panel {
+  padding: 22px 28px 40px; max-width: 1080px;
+  display: flex; flex-direction: column; gap: 14px;
+  align-items: stretch; justify-content: flex-start;
+  min-height: 0; overflow-y: auto; overflow-x: hidden;
+}
+.tr-panel > * { flex: none; }
+
+.tr-head { display: flex; align-items: flex-start; gap: 12px; }
+.tr-head > svg { color: var(--accent); margin-top: 3px; flex: none; }
+.tr-head-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.tr-head-text h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
+.tr-head-text p { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+
+/* 「只读、不重跑」必须写在最显眼处 —— 用户最可能期待这里有个「再跑一次」 */
+.tr-disclaimer {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius);
+  background: var(--panel-3); color: var(--text-2);
+  border: 1px solid var(--border); font-size: var(--fs-xs); line-height: 1.7;
+}
+.tr-disclaimer > svg { flex: none; margin-top: 2px; color: var(--warn, var(--accent)); }
+
+.tr-filters {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.tr-search { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 160px; color: var(--text-3); }
+.tr-search input {
+  flex: 1; min-width: 0; padding: 4px 0; border: 0; background: transparent;
+  color: var(--text); font: inherit; font-size: var(--fs-sm); outline: none;
+}
+.tr-team-filter {
+  padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm, 6px);
+  background: var(--panel); color: var(--text); font: inherit; font-size: var(--fs-xs);
+}
+.tr-count { font-size: var(--fs-2xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+.tr-notice {
+  padding: 8px 12px; border-radius: var(--radius);
+  background: var(--accent-soft); border: 1px solid var(--accent-border);
+  color: var(--text-2); font-size: var(--fs-xs);
+}
+
+.tr-list { display: flex; flex-direction: column; gap: 8px; }
+.tr-empty { padding: 26px 12px; text-align: center; color: var(--text-3); font-size: var(--fs-sm); }
+
+.tr-item {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-2); overflow: hidden;
+}
+.tr-item.bad { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.tr-item.open { border-color: var(--accent-border); }
+
+.tr-item-head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; }
+.tr-check { flex: none; display: inline-flex; align-items: center; padding-top: 2px; }
+.tr-check input { margin: 0; accent-color: var(--accent); }
+.tr-item-main {
+  flex: 1; min-width: 0; display: grid; gap: 5px;
+  padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.tr-item-title { font-size: var(--fs-sm); color: var(--text-1); line-height: 1.5; }
+.tr-item-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: var(--fs-2xs); color: var(--text-3);
+}
+.tr-team-tag {
+  padding: 1px 6px; border-radius: 4px;
+  background: var(--panel-3); border: 1px solid var(--border); color: var(--text-2);
+}
+.tr-fail { font-style: normal; margin-right: 6px; color: var(--danger); font-weight: 600; }
+.tr-stop { color: var(--warn, var(--danger)); }
+
+.tr-detail {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 0 12px 14px; border-top: 1px solid var(--border); padding-top: 12px;
+}
+.tr-section-label {
+  display: block; margin-bottom: 6px;
+  font-size: var(--fs-2xs); color: var(--text-3); letter-spacing: .04em;
+}
+.tr-question-text, .tr-summary-text, .tr-result-text {
+  margin: 0; max-height: 320px; min-height: 0; overflow-y: auto;
+  padding: 10px 12px; border-radius: var(--radius);
+  background: var(--panel); border: 1px solid var(--border);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-2xs); line-height: 1.75; color: var(--text-2);
+  white-space: pre-wrap; word-break: break-word;
+}
+.tr-summary { border-left: 2px solid var(--accent); padding-left: 10px; }
+.tr-summary-text { color: var(--text-1); }
+
+.tr-warn {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 8px 10px; border-radius: var(--radius);
+  background: var(--panel-3); border: 1px solid var(--border);
+  color: var(--text-2); font-size: var(--fs-2xs); line-height: 1.7;
+}
+.tr-warn > svg { flex: none; margin-top: 2px; color: var(--warn, var(--danger)); }
+
+/* 多用 flex 少用 grid：成员数不定，grid 的默认 stretch 会把矮卡片拉高 */
+.tr-results { display: flex; flex-direction: column; gap: 8px; }
+.tr-result {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-2); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.tr-result.bad { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.tr-result-head { display: flex; align-items: center; gap: 8px; }
+.tr-result-name { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.tr-result-badge {
+  flex: none; padding: 1px 7px; border-radius: 4px;
+  font-size: var(--fs-2xs); font-variant-numeric: tabular-nums;
+}
+.tr-result-badge.ok { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+.tr-result-badge.bad { background: var(--panel-3); color: var(--text-3); border: 1px solid var(--border); }
+.tr-result-error { margin: 0; font-size: var(--fs-2xs); color: var(--danger); line-height: 1.7; }
+
+.tr-detail-foot { display: flex; align-items: center; gap: 8px; }

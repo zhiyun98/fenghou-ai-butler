@@ -68,6 +68,7 @@ export function MenuItem({
   icon,
   label,
   hint,
+  badge,
   primary = false,
   active = false,
   onClick,
@@ -75,6 +76,8 @@ export function MenuItem({
   icon: ReactNode
   label: string
   hint?: string
+  /** 右侧小角标（如待处置条数 / 记录条数）。空则不渲染，避免出现空圈 */
+  badge?: string
   primary?: boolean
   active?: boolean
   onClick: () => void
@@ -86,6 +89,7 @@ export function MenuItem({
         <span className="menu-label">{label}</span>
         {hint && <span className="menu-hint">{hint}</span>}
       </span>
+      {badge && <span className="menu-badge">{badge}</span>}
     </button>
   )
 }

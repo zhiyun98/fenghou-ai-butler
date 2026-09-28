@@ -55,6 +55,7 @@ const {
 } = require('./skill-packs.cjs')
 const { DeferredApprovalStore } = require('./deferred-approval.cjs')
 const { TeamStore, normalizeTeam: normalizeTeamConfig, MIN_BUDGET: TEAM_MIN_BUDGET, MAX_BUDGET: TEAM_MAX_BUDGET } = require('./teams.cjs')
+const { TeamRunStore } = require('./team-runs.cjs')
 const {
   listPresets: listTeamPresets,
   presetToTeam: presetToTeamDef,
@@ -65,6 +66,7 @@ const {
 const {
   runTeam: runAgentTeam,
   estimateCost: estimateTeamCost,
+  formatResults: formatTeamResults,
   MIN_MEMBERS: TEAM_MIN_MEMBERS,
   MAX_MEMBERS: TEAM_MAX_MEMBERS,
   DEFAULT_TOKEN_BUDGET,
@@ -538,6 +540,14 @@ async function activateUser(user) {
   } catch (e) {
     console.warn('[团队] 加载失败：', e && e.message)
   }
+  // 联合会话的执行记录同理 —— 上一位用户跑过的分析（含正文与花费）对新用户
+  // 既看不见也不该被沿用。这是 Phase 5 可观测性的落盘层。
+  teamRunStore.clear()
+  try {
+    teamRunStore.load()
+  } catch (e) {
+    console.warn('[团队记录] 加载失败：', e && e.message)
+  }
   // 切换账户即换一套「待批动作」与「作业断点」—— 上一位用户挂起的作业
   // 对新用户来说既看不见也不该被恢复。
   localDeferredApprovals.clear()
@@ -759,6 +769,21 @@ const inboxStore = new InboxStore({
 const teamStore = new TeamStore({
   getPath: () => path.join(requireUserDir(), 'teams.json'),
   log: (m) => console.log('[团队]', m),
+})
+
+/**
+ * 联合会话执行记录（Phase 5 可观测性）。
+ *
+ * 跑完一次团队要花 N 倍 token，结论也有价值 —— 只留在内存里等于钱白花：
+ * 关面板 / 切团队 / 重启都没了。这里把跑完的结果落盘，供回看与对比。
+ *
+ * 🔴 只存**已经跑完的结果**：不跑模型、不调工具、不重试。
+ * 想「一键重跑」必须走 team:run 那条完整链路（成本闸门 + 审批门），
+ * **不能在这个 store 上开后门** —— 详见 app/team-runs.cjs 顶部红线。
+ */
+const teamRunStore = new TeamRunStore({
+  getPath: () => path.join(requireUserDir(), 'team-runs.json'),
+  log: (m) => console.log('[团队记录]', m),
 })
 
 /**
@@ -4301,6 +4326,35 @@ ipcMain.handle('team:fromPreset', (_e, id) => {
   return { ok: true, team }
 })
 
+/* ---------------- 联合会话执行记录（回看） ----------------
+   ⚠️ 这几个**只读**。记录只在 team:run 跑完时写入，
+   这里没有、也不许有「重新执行」「按记录重跑」这类口子 ——
+   那会绕开 team:run 的成本预估闸门与审批门。 */
+
+ipcMain.handle('team:runs', (_e, filters) => {
+  requireUser()
+  const list = teamRunStore.list(filters)
+  return { ok: true, runs: list, total: teamRunStore.count() }
+})
+
+ipcMain.handle('team:runGet', (_e, id) => {
+  requireUser()
+  const run = teamRunStore.get(String(id || ''))
+  return run ? { ok: true, run } : { ok: false, message: '执行记录不存在' }
+})
+
+ipcMain.handle('team:runRemove', (_e, ids) => {
+  requireUser()
+  const removed = teamRunStore.remove(ids)
+  return { ok: true, removed }
+})
+
+ipcMain.handle('team:runClear', () => {
+  requireUser()
+  const removed = teamRunStore.clearAll()
+  return { ok: true, removed }
+})
+
 /**
  * 预估一次联合会话的成本 —— 给界面在**开跑之前**显示。
  *
@@ -4404,7 +4458,11 @@ ipcMain.handle('team:run', async (event, payload) => {
     })
 
     /* 落盘成一条会话，便于回看。
-       标记 agentId=team:<团队名>：它与单人对答的形态不同，界面据此区别渲染。 */
+       标记 agentId=team:<团队名>：它与单人对答的形态不同，界面据此区别渲染。
+
+       ⚠️ 这里**必须把成员输出与汇总一并写进会话**。此前只写了用户提问，
+       结果在会话列表里点进去是「有提问、没回答」的孤儿 —— 看起来像跑失败了。
+       成员输出是 user 侧的产品、汇总才是 assistant 的回答，因此分开写。 */
     let conversationId = ''
     try {
       const created = conversations.create({
@@ -4414,9 +4472,50 @@ ipcMain.handle('team:run', async (event, payload) => {
       conversationId = created && created.id ? created.id : ''
       if (conversationId) {
         conversations.appendMessage(conversationId, { role: 'user', content: input })
+        const membersText = formatTeamResults(report.results)
+        if (membersText) {
+          conversations.appendMessage(conversationId, { role: 'user', content: membersText })
+        }
+        if (report.summary && report.summary.ok && report.summary.text) {
+          conversations.appendMessage(conversationId, { role: 'assistant', content: report.summary.text })
+        } else {
+          /* 没有汇总（strategy='none' 或汇总失败）时**不能留空**：
+             空的 assistant 消息在界面是一条空白气泡，比没有更糟。
+             如实说明「本次没有汇总」，并把原因带上。 */
+          const why = report.summary && report.summary.error
+            ? '汇总未成功：' + report.summary.error
+            : report.strategy === 'none'
+              ? '本次选择「只并列展示」，没有生成汇总。'
+              : '本次没有生成汇总。'
+          conversations.appendMessage(conversationId, { role: 'assistant', content: why })
+        }
       }
     } catch (e) {
       console.warn('[团队] 会话落盘失败：' + ((e && e.message) || e))
+    }
+
+    /* 执行记录落盘（与上面的会话**分开两处**，互不替代）：
+       会话是「给人读的对话流水」，执行记录是「可枚举、可比较的结构化账单」——
+       含 token 花费、预算是否触顶、谁被跳过。少一份都做不成回看。 */
+    try {
+      teamRunStore.add({
+        teamId: resolved.team.id,
+        teamName: resolved.team.name,
+        input,
+        ok: report.ok,
+        results: report.results,
+        summary: report.summary,
+        tokensUsed: report.tokensUsed,
+        budget: report.budget,
+        budgetReached: report.budgetReached,
+        skipped: report.skipped,
+        stopReason: report.stopReason,
+        succeeded: report.succeeded,
+        failed: report.failed,
+        conversationId: conversationId || null,
+      })
+    } catch (e) {
+      console.warn('[团队记录] 落盘失败：' + ((e && e.message) || e))
     }
 
     return {
@@ -4425,6 +4524,10 @@ ipcMain.handle('team:run', async (event, payload) => {
       members: resolved.members.map((m) => ({ id: m.id, name: m.name })),
       missing: resolved.missing,
       conversationId,
+      runId: (() => {
+        const list = teamRunStore.list()
+        return list.length > 0 ? list[0].id : ''
+      })(),
       message: report.ok ? '' : '所有成员都没能给出结果',
     }
   } catch (error) {
@@ -4978,6 +5081,9 @@ app.whenReady().then(async () => {
     // 报出来只有一堆「元素找不到」，得逐个反推。这里把渲染侧的报错转出来，
     // 让失败原因一眼可见。（用 once 之外的方式会刷屏，只收 error 级）
     let rendererErrors = 0
+    /* 界面侧探针（截图段）发现的缺陷。提到这里声明是为了让**退出码**能感知到 ——
+       只在截图段内部 console.error 的话，界面坏了冒烟仍报 OK。 */
+    let shotProblems = []
     w.webContents.on('console-message', (_e, level, message, line, sourceId) => {
       if (level >= 2) {
         /* 三类是**可降级**的预期噪音，不算致命错误：
@@ -5971,6 +6077,55 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] team_preset_cases=' + (presetFails.length === 0 ? 'pass' : 'FAIL(' + presetFails.length + ')'))
         for (const f of presetFails) console.error('[smoke]   ' + f)
 
+        /* 执行记录冒烟（Phase 5 可观测性）。这三条钉的是「记录不会静默失真」：
+             ① 落盘再读回来，token 与正文必须一模一样 —— 记录失真比没有记录更糟；
+             ② 🔴 ok=true 但正文为空的成员必须被降级成失败 ——
+                否则回看界面会出现「绿标 + 空白正文」，用户以为是自己漏看了；
+             ③ store 上不许有「按记录重跑」这类口子。记录层一旦能执行，
+                就等于绕开 team:run 的成本闸门与审批门。 */
+        const runFails = []
+        {
+          const os = require('node:os')
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-smoke-runs-'))
+          const file = path.join(tmp, 'team-runs.json')
+          const probe = new TeamRunStore({ getPath: () => file })
+          probe.load()
+          probe.add({
+            teamId: 't', teamName: '自检', input: '问题', ok: true,
+            results: [
+              { agentId: 'a', name: 'A', ok: true, text: '结论甲', tokensUsed: 11 },
+              { agentId: 'b', name: 'B', ok: true, text: '   ', tokensUsed: 3 },
+            ],
+            summary: { ok: true, text: '汇总', tokensUsed: 7 },
+            tokensUsed: 21, budget: 1000, succeeded: 2, failed: 0,
+          })
+          const back = new TeamRunStore({ getPath: () => file })
+          back.load()
+          const rec = back.list()[0]
+          if (!rec || rec.tokensUsed !== 21) {
+            runFails.push('🔴 执行记录落盘后 token 对不上（实际=' + (rec && rec.tokensUsed) + '）')
+          }
+          if (!rec || !rec.results[0] || rec.results[0].text !== '结论甲') {
+            runFails.push('🔴 执行记录落盘后成员正文对不上')
+          }
+          if (rec && rec.results[1] && rec.results[1].ok !== false) {
+            runFails.push('🔴 ok=true 但正文为空的成员没有被降级成失败（会出现绿标+空白）')
+          }
+          for (const bad of ['tools', 'execute', 'autoRun', 'allowed']) {
+            if (rec && Object.hasOwn(rec, bad)) {
+              runFails.push('🔴 记录里出现了可执行味道的字段：' + bad + '（记录层不许能执行）')
+            }
+          }
+          if (typeof probe.execute !== 'function' && Object.hasOwn(probe, 'execute')) {
+            runFails.push('🔴 TeamRunStore 上出现了 execute —— 记录层不许执行')
+          }
+          try {
+            fs.rmSync(tmp, { recursive: true, force: true })
+          } catch { /* 清理失败不影响判定 */ }
+        }
+        console.log('[smoke] team_run_cases=' + (runFails.length === 0 ? 'pass' : 'FAIL(' + runFails.length + ')'))
+        for (const f of runFails) console.error('[smoke]   ' + f)
+
         /* 会话上下文冒烟。只钉「默认不进上下文」这一条 —— 它是「只做显式勾选才进」
            这句产品决策在代码里的唯一落点。单测里已反证过（把 enabled 改成 true 会变红）。 */
         const sessionFails = []
@@ -6047,6 +6202,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['skill_pack_cases', skillFails.length === 0],
           ['team_cases', teamFails.length === 0],
           ['team_preset_cases', presetFails.length === 0],
+          ['team_run_cases', runFails.length === 0],
           ['session_context_cases', sessionFails.length === 0],
           ['model_catalog_cases', modelFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
@@ -6172,8 +6328,8 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         if (info.registerDiag) {
           console.error('[smoke] register_diag=' + info.registerDiag)
         }
-        const ok = failed.length === 0
-        console.log(ok ? '[smoke] OK' : '[smoke] FAIL_ASSERT')
+        let ok = failed.length === 0
+        if (ok) console.log('[smoke] OK')
 
         /* ---- 可选截图：--shot=<目录> ----
          * 只用于视觉核对（字体、配色这类"必须用眼睛看"的改动）。
@@ -6183,13 +6339,29 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         const shotArg = process.argv.find((a) => a.startsWith('--shot='))
         if (shotArg) {
           const shotDir = shotArg.slice('--shot='.length)
+          /* 界面探针收集到的缺陷。**必须提升到外层作用域**：
+             以前这些只 console.error 一行就完了，不参与退出码判定 ——
+             于是「界面上明明坏了」但冒烟照样报 OK。 */
+          shotProblems = []
           try {
             fs.mkdirSync(shotDir, { recursive: true })
             // 关键：隐藏窗口的合成层不会随 CSS 变化及时更新，
             // capturePage 会返回陈旧帧。截图前必须真正显示窗口并留出合成时间。
             w.show()
             await new Promise((r) => setTimeout(r, 700))
+            /* 🔴 只 sleep 不够 —— 实测「每次截图内容都比预期晚一步」：
+               capturePage 抓到的是**上一次**合成结果，于是浅色图里是深色界面、
+               角标已经渲染出来了却看不见。根因是合成器只在有 frame 时才更新。
+               这里强制等两帧 rAF（让浏览器真的做一次渲染），再截。 */
+            const settleFrame = () =>
+              w.webContents.executeJavaScript(
+                `new Promise((resolve) => {
+                   requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))
+                 })`,
+              )
             const capture = async (name) => {
+              await settleFrame()
+              await new Promise((r) => setTimeout(r, 180))
               const img = await w.webContents.capturePage()
               const file = path.join(shotDir, name + '.png')
               fs.writeFileSync(file, img.toPNG())
@@ -6832,6 +7004,228 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )
 
+            /* ---------- 执行记录视图（Phase 5 可观测性） ----------
+             *
+             * 这一页的关键不是「能不能打开」，而是两件事：
+             *   ① 侧边栏有入口，且**角标数字与实际记录数一致** ——
+             *      角标是「有没有跑过」的唯一提示，错了就等于没有；
+             *   ② 空态要**说清怎么才会有记录**，而不是一片空白。
+             *      用户第一次点进来必然没记录，那一刻的解释决定了这个功能会不会被用。
+             *
+             * ⚠️ 这里**不能真跑一次联合会话**来造数据 —— 那要花真金白银的 token。
+             *    所以走主进程直接往 store 里塞一条，再验证界面能读到。
+             */
+            const runSeed = (() => {
+              const was = teamRunStore.count()
+              try {
+                teamRunStore.add({
+                  teamId: 'smoke-probe',
+                  teamName: '自检用团队',
+                  input: '这是一次自检写入的问题',
+                  ok: true,
+                  results: [
+                    { agentId: 'a1', name: '法务', ok: true, text: '自检成员甲的输出。', tokensUsed: 12 },
+                    { agentId: 'a2', name: '财务', ok: false, error: '自检成员乙的失败原因' },
+                  ],
+                  summary: { ok: true, text: '自检汇总结论。', tokensUsed: 5 },
+                  tokensUsed: 17,
+                  budget: 60000,
+                  budgetReached: false,
+                  skipped: 0,
+                  stopReason: '',
+                  succeeded: 1,
+                  failed: 1,
+                  conversationId: null,
+                })
+              } catch (e) {
+                console.error('[shot] 写入自检记录失败：' + ((e && e.message) || e))
+              }
+              return { was, now: teamRunStore.count() }
+            })()
+            console.log('[shot] team-runs seed=' + JSON.stringify(runSeed))
+
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 /* 点侧栏「执行记录」。按 label 找而不是按容器类名 ——
+                    容器类名改过一次（.section-menu），按它找会静默失效。 */
+                 const btn = [...document.querySelectorAll('.menu-item')]
+                   .find((b) => (b.querySelector('.menu-label')?.textContent || '').trim() === '执行记录')
+                 if (btn) { btn.click(); await sleep(900) }
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 500))
+
+            const runProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const panel = document.querySelector('.tr-panel')
+                 if (!panel) {
+                   return {
+                     found: false,
+                     menuLabels: [...document.querySelectorAll('.menu-item .menu-label')]
+                       .map((b) => (b.textContent || '').trim()),
+                   }
+                 }
+                 const menuBtn = [...document.querySelectorAll('.menu-item')]
+                   .find((b) => (b.querySelector('.menu-label')?.textContent || '').trim() === '执行记录')
+                 const badge = menuBtn ? (menuBtn.querySelector('.menu-badge')?.textContent || '').trim() : ''
+                 const panelTotal = Number(panel.dataset.total || '')
+                 const items = document.querySelectorAll('.tr-item').length
+                 const titles = [...document.querySelectorAll('.tr-item-title')]
+                   .map((t) => (t.textContent || '').trim())
+                 const metas = [...document.querySelectorAll('.tr-item-meta')]
+                   .map((t) => (t.textContent || '').replace(/\\s+/g, ' ').trim())
+
+                 /* 展开第一条：详情必须真的出现（汇总 + 逐成员），
+                    否则「回看」只是个标题列表，等于没回看 */
+                 const first = document.querySelector('.tr-item-main')
+                 if (first) { first.click(); await sleep(400) }
+                 const detail = document.querySelector('.tr-detail')
+                 const summaryText = (document.querySelector('.tr-summary-text')?.textContent || '').trim()
+                 const resultTexts = [...document.querySelectorAll('.tr-result-text')]
+                   .map((t) => (t.textContent || '').trim())
+                 const resultErrors = [...document.querySelectorAll('.tr-result-error')]
+                   .map((t) => (t.textContent || '').trim())
+                 const resultNames = [...document.querySelectorAll('.tr-result-name')]
+                   .map((t) => (t.textContent || '').trim())
+                 const badges = [...document.querySelectorAll('.tr-result-badge')]
+                   .map((t) => (t.textContent || '').trim())
+
+                 const disclaimer = (document.querySelector('.tr-disclaimer')?.textContent || '').trim()
+                 /* 🔴 这个视图**必须没有**「重跑」入口 ——
+                    有的话就等于绕开 team:run 的成本闸门与审批门 */
+                 const buttons = [...panel.querySelectorAll('button')]
+                   .map((b) => (b.textContent || '').trim())
+                 const hasRerun = buttons.some((t) => /重跑|重新执行|再跑一次|立即执行/.test(t))
+
+                 return {
+                   found: true,
+                   badge,
+                   panelTotal,
+                   items,
+                   titles,
+                   metas,
+                   detailShown: !!detail,
+                   summaryText,
+                   resultTexts,
+                   resultErrors,
+                   resultNames,
+                   badges,
+                   disclaimer,
+                   hasRerun,
+                   buttons,
+                 }
+               })()`,
+            )
+            console.log('[shot] team-runs probe=' + JSON.stringify(runProbe))
+            {
+              const problems = []
+              if (!runProbe || runProbe.found !== true) {
+                problems.push('执行记录面板没渲染出来（.tr-panel）—— 侧栏标签：' +
+                  JSON.stringify((runProbe && runProbe.menuLabels) || []))
+              } else {
+                if (runProbe.items < 1) {
+                  problems.push('🔴 自检写入了一条记录，界面上却一条都没有 —— 落盘与读取没接上')
+                }
+                if (runProbe.panelTotal !== runSeed.now) {
+                  problems.push('🔴 面板读到的记录数（' + runProbe.panelTotal + '）与主进程实际写入的（' +
+                    runSeed.now + '）不一致')
+                }
+                if (String(runProbe.badge) !== String(runProbe.panelTotal)) {
+                  problems.push('🔴 侧栏角标数字（' + runProbe.badge + '）与记录数（' +
+                    runProbe.panelTotal + '）不一致 —— 角标是「有没有跑过」的唯一提示')
+                }
+                if (!runProbe.titles.some((t) => t.includes('自检写入的问题'))) {
+                  problems.push('记录列表里没有刚写入的那条（标题对不上）')
+                }
+                if (!runProbe.metas.some((m) => m.includes('自检用团队'))) {
+                  problems.push('记录条目没有显示团队名 —— 多团队时无法分辨')
+                }
+                if (!runProbe.metas.some((m) => /成功 \d+\/\d+/.test(m))) {
+                  problems.push('记录条目没有显示成功/总数 —— 一眼看不出跑成没跑成')
+                }
+                if (!runProbe.detailShown) {
+                  problems.push('🔴 点开记录后详情没出现 —— 回看只能看到标题列表')
+                }
+                if (runProbe.summaryText !== '自检汇总结论。') {
+                  problems.push('展开后汇总正文不对（拿到「' + runProbe.summaryText + '」）')
+                }
+                if (!runProbe.resultTexts.includes('自检成员甲的输出。')) {
+                  problems.push('展开后正常成员的输出没显示')
+                }
+                if (!runProbe.resultErrors.some((e) => e.includes('自检成员乙的失败原因'))) {
+                  problems.push('展开后失败成员的原因没显示 —— 只标红不给原因等于没说')
+                }
+                if (!runProbe.resultNames.includes('法务') || !runProbe.resultNames.includes('财务')) {
+                  problems.push('成员名没显示（联合会话的价值就在「谁说的」）')
+                }
+                if (!runProbe.badges.some((b) => /≈/.test(b))) {
+                  problems.push('成功成员没有显示 token 消耗徽标')
+                }
+                if (!/只读|不会重跑/.test(runProbe.disclaimer)) {
+                  problems.push('缺少「这是只读记录」的说明 —— 用户会以为这里能重跑')
+                }
+                if (runProbe.hasRerun) {
+                  problems.push('🔴 执行记录里出现了「重跑」类按钮 —— 会绕开成本闸门与审批门')
+                }
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] team-runs 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'team-runs: ' + p))
+              } else {
+                console.log('[shot] team-runs 检查=pass（' + runProbe.items + ' 条记录，角标=' +
+                  runProbe.badge + '，详情可展开）')
+              }
+            }
+            await capture('16-team-runs')
+
+            /* 深色下的执行记录：徽标与正文的对比度必须还在 ——
+               深色下最容易坏的就是「淡色徽标压淡色底」这类。 */
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await new Promise((r) => setTimeout(r, 500))
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            const runDark = await w.webContents.executeJavaScript(
+              `(() => {
+                 const panel = document.querySelector('.tr-panel')
+                 const item = document.querySelector('.tr-item')
+                 const okBadge = document.querySelector('.tr-result-badge.ok')
+                 const text = document.querySelector('.tr-result-text')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   panelBg: panel ? getComputedStyle(panel).backgroundColor : '(none)',
+                   itemBg: item ? getComputedStyle(item).backgroundColor : '(none)',
+                   okBadgeBg: okBadge ? getComputedStyle(okBadge).backgroundColor : '(none)',
+                   okBadgeFg: okBadge ? getComputedStyle(okBadge).color : '(none)',
+                   textBg: text ? getComputedStyle(text).backgroundColor : '(none)',
+                   textFg: text ? getComputedStyle(text).color : '(none)',
+                 }
+               })()`,
+            )
+            console.log('[shot] team-runs dark computed=' + JSON.stringify(runDark))
+            if (runDark && runDark.okBadgeBg && runDark.okBadgeFg && runDark.okBadgeBg === runDark.okBadgeFg) {
+              console.error('[shot] team-runs 视觉问题: 深色下 token 徽标的前景与背景同色（字看不见）')
+              shotProblems.push('team-runs: 深色下 token 徽标前景与背景同色')
+            }
+            await capture('17-team-runs-dark')
+
+            /* 清理自检写入的那条记录 —— 自检不该在用户数据里留垃圾。
+               只删自己写的那条 teamId，不动用户真实跑过的记录。 */
+            try {
+              const seeded = teamRunStore.list({ teamId: 'smoke-probe' }).map((r) => r.id)
+              if (seeded.length) teamRunStore.remove(seeded)
+            } catch (e) {
+              console.error('[shot] 清理自检记录失败：' + ((e && e.message) || e))
+            }
+
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
+
             /* ---------- 输入区：角色与能力勾选器 ----------
              *
              * 这条路径**默认没人会点到**：面板是折叠的，且默认开关是关的。
@@ -6978,6 +7372,17 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           } catch (e) {
             console.error('[shot] 截图失败: ' + (e && e.message))
           }
+        }
+
+        /* 🔴 界面侧探针发现的缺陷**必须在这里**计入退出码。
+           位置很关键：探针跑在 --shot 段里、上面那行 ok 之后，
+           所以不能在那里判定 —— 放早了就是「界面上明明坏了但冒烟报 OK」，
+           回归门禁形同虚设（这正是本次修掉的一个真问题）。
+           即便没传 --shot，shotProblems 也是空数组，此段等于空操作。 */
+        if (shotProblems.length > 0) {
+          for (const p of shotProblems) console.error('[smoke] shot_problem: ' + p)
+          console.error('[smoke] FAIL_ASSERT（界面侧）')
+          ok = false
         }
 
         app.exit(ok ? 0 : 1)

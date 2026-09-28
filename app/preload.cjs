@@ -194,6 +194,13 @@ const api = {
   teamEstimate: (payload) => ipcRenderer.invoke('team:estimate', payload),
   teamRun: (payload) => ipcRenderer.invoke('team:run', payload),
   teamCancel: (requestId) => ipcRenderer.invoke('team:cancel', requestId),
+  /** 联合会话的**执行记录**（回看用）。
+      ⚠️ 全部只读 —— 记录只在跑完时由主进程写入，
+      这里没有「按记录重跑」的口子（那会绕开成本闸门与审批门）。 */
+  teamRuns: (filters) => ipcRenderer.invoke('team:runs', filters),
+  teamRunGet: (id) => ipcRenderer.invoke('team:runGet', id),
+  teamRunRemove: (ids) => ipcRenderer.invoke('team:runRemove', ids),
+  teamRunClear: () => ipcRenderer.invoke('team:runClear'),
   /** 成员开始/结束的进度推送（订阅用） */
   onTeamMember: (handler) => {
     const listener = (_e, payload) => handler(payload)

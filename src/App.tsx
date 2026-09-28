@@ -18,6 +18,7 @@ import { RoleProfilePanel } from './RoleProfilePanel'
 import { RoleToolsPanel } from './RoleToolsPanel'
 import { SkillPanel } from './SkillPanel'
 import { TeamPanel } from './TeamPanel'
+import { TeamRunPanel } from './TeamRunPanel'
 import { ComposerContext, ModelPicker } from './ComposerContext'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
@@ -600,6 +601,13 @@ interface FenghouApi {
     availableAgents?: Array<{ id: string; name?: string; prompt?: string }>
   }) => Promise<unknown>
   teamCancel: (requestId: string) => Promise<{ ok: boolean }>
+  /* 联合会话的**执行记录**（回看用）。🔴 全部只读 ——
+     记录只在跑完时由主进程写入，这里没有「按记录重跑」的口子，
+     那会绕开成本预估闸门与审批门。 */
+  teamRuns: (filters?: { teamId?: string }) => Promise<unknown>
+  teamRunGet: (id: string) => Promise<unknown>
+  teamRunRemove: (ids: string[]) => Promise<{ ok: boolean; removed: number }>
+  teamRunClear: () => Promise<{ ok: boolean; removed: number }>
 
   /* 行业信息分包：选完角色后该行业「该知道的事 / 常踩的坑 / 模板 / 术语」
      ⚠️ 纯展示数据，不含任何可执行能力，与工具授权、审批门无关 */
@@ -1121,7 +1129,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills' | 'teams'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills' | 'teams' | 'team-runs'>('chat')
 
   /**
    * 收件箱待处置数 + 待批动作数（侧边栏角标）。
@@ -1166,6 +1174,26 @@ export default function App() {
     }
   }, [])
   const [platformAgents, setPlatformAgents] = useState<PlatformAgent[]>([])
+
+  /**
+   * 联合会话执行记录条数（侧边栏角标）。
+   * 只拉一次 + 每次从联合会话页离开时刷新 —— 记录只在「跑完一次」时增加，
+   * 不像收件箱那样需要轮询。
+   */
+  const [teamRunCount, setTeamRunCount] = useState(0)
+  const refreshTeamRuns = async () => {
+    const api = window.fenghou
+    if (!api?.teamRuns) return
+    try {
+      const res = (await api.teamRuns()) as { total?: number }
+      if (typeof res?.total === 'number') setTeamRunCount(res.total)
+    } catch {
+      /* 未登录或桥不可用时静默，不打扰用户 */
+    }
+  }
+  useEffect(() => {
+    void refreshTeamRuns()
+  }, [auth?.loggedIn])
 
   useEffect(() => {
     if (!auth?.loggedIn || auth.localOnly || !window.fenghou) { setPlatformAgents([]); return }
@@ -1586,6 +1614,7 @@ export default function App() {
     'role-tools': '角色工具集',
     skills: '角色技能包',
     teams: '联合会话',
+    'team-runs': '执行记录',
   }
 
   /* ---------------- 发送 ---------------- */
@@ -2372,6 +2401,21 @@ export default function App() {
             active={workspaceView === 'teams'}
             onClick={() => setWorkspaceView('teams')}
           />
+          {/* 执行记录：联合会话跑一次花 N 倍 token，结论得能找回来。
+              此前它只活在内存里 —— 关面板就没了。这里把跑过的摊开成可回看、
+              可对比的账。⚠️ 只读，没有「重跑」口子（那会绕开成本闸门）。 */}
+          <MenuItem
+            icon={<IconListChecks size={16} />}
+            label="执行记录"
+            active={workspaceView === 'team-runs'}
+            badge={teamRunCount > 0 ? String(teamRunCount) : undefined}
+            onClick={() => {
+              /* 进这一页顺手刷新角标：跑完一次后角标就该立刻变，
+                 不必等下次启动。刷新是幂等的，即便记录没变也无害。 */
+              void refreshTeamRuns()
+              setWorkspaceView('team-runs')
+            }}
+          />
         </div>
 
         <div className="legacy-sidebar-module">
@@ -2920,7 +2964,26 @@ export default function App() {
               内置智能体的定义**只有渲染层知道**（主进程不认识），所以名单必须从这里传入，
               不能在主进程硬编一份 —— 那会出现「两份名单各自演化」。 */}
           {workspaceView === 'teams' && (
-            <TeamPanel onClose={() => setWorkspaceView('chat')} agents={AGENTS} />
+            <TeamPanel
+              onClose={() => setWorkspaceView('chat')}
+              agents={AGENTS}
+              onOpenRuns={() => {
+                void refreshTeamRuns()
+                setWorkspaceView('team-runs')
+              }}
+            />
+          )}
+          {/* 执行记录：联合会话跑完的账本。🔴 只读 ——
+              没有「重跑」按钮，要再跑一次必须回联合会话页走成本闸门与审批门。 */}
+          {workspaceView === 'team-runs' && (
+            <TeamRunPanel
+              onClose={() => setWorkspaceView('chat')}
+              onChanged={() => void refreshTeamRuns()}
+              onOpenConversation={(id) => {
+                setWorkspaceView('chat')
+                void openConversation(id)
+              }}
+            />
           )}
         </div>}
 
