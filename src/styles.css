@@ -651,6 +651,70 @@ body,
  *   - 操作按钮默认隐藏，悬浮或用键盘聚焦时才出现
  *   - 当前会话加左侧色条 + 更实的底色，并显示消息图标
  * ============================================================ */
+/* ---------- 会话检索框（cs-*） ----------
+ * 🔴 必须用独立前缀：`.conv-*` 家族被冒烟的行数断言统计着，
+ *    往里加元素会直接改掉那条断言的期望值（等于把门禁调松）。
+ *    同理，输入框样式要能压住 `.field input:not([type])`（0,2,1），
+ *    所以下面用 `.cs-search .cs-input` 提权 —— 这个坑在 `up-*` 上踩过一次。
+ */
+.cs-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 0 6px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.cs-search:focus-within { border-color: var(--accent); }
+.cs-icon {
+  display: flex;
+  align-items: center;
+  color: var(--text-3);
+  flex: none;
+}
+.cs-search .cs-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+  outline: none;
+}
+.cs-search .cs-input::placeholder { color: var(--text-3); }
+.cs-search .cs-clear {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.cs-search .cs-clear:hover { color: var(--text); background: var(--hover); }
+
+.cs-status {
+  padding: 2px 8px 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.cs-note {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  word-break: break-all;
+}
+.cs-note.ok { background: var(--panel-2); color: var(--text-2); }
+.cs-note.bad { background: rgba(224, 82, 82, 0.12); color: var(--danger); }
+
 .conv-list { display: flex; flex-direction: column; gap: 1px; }
 
 .conv-group { margin-top: 8px; }

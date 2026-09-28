@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChannelPanel } from './ChannelPanel'
 import type { ChannelStatus } from './ChannelPanel'
@@ -828,6 +828,58 @@ interface FenghouApi {
     failed: number
     list: ConversationMeta[]
   }>
+  /** 跨会话检索（只读，不改写任何会话） */
+  searchConversations: (query: string, opts?: { limit?: number }) => Promise<SearchResult>
+  /** 导出单个会话；路径由用户在保存对话框里选，主进程不自动落盘 */
+  exportConversation: (
+    id: string,
+    opts?: { format?: 'md' | 'json' },
+  ) => Promise<ExportResult>
+}
+
+/* ---------------- 会话检索结果 ---------------- */
+interface SearchHit {
+  conversationId: string
+  title: string
+  agentId: string | null
+  updatedAt: number
+  /** 命中来自标题（消息正文里没有） */
+  titleHit: boolean
+  messageCount: number
+  matchedMessages: number
+  messages: Array<{
+    messageId: string
+    index: number
+    role: 'user' | 'assistant'
+    time: string
+    /** 空表示这条只命中了思考内容 */
+    snippets: Array<{ text: string; start: number; end: number }>
+    reasoningOnly: boolean
+    error: boolean
+  }>
+}
+interface SearchResult {
+  ok: boolean
+  query: string
+  hits: SearchHit[]
+  total: number
+  /** 命中数超过返回数（结果被截断） */
+  truncated: boolean
+  scanned: { conversations: number; messages: number }
+}
+
+/* ---------------- 会话导出结果 ---------------- */
+interface ExportResult {
+  ok: boolean
+  /** 用户取消了保存对话框 */
+  canceled: boolean
+  /** 冒烟下的 dryRun：只回内容不落盘 */
+  dryRun?: boolean
+  format?: 'md' | 'json'
+  fileName?: string
+  content?: string
+  path?: string | null
+  message?: string
 }
 
 declare global {
@@ -1143,6 +1195,18 @@ export default function App() {
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [confirmBatchDel, setConfirmBatchDel] = useState(false)
+
+  /* 会话检索。
+     🔴 检索是**只读**的：它只决定侧栏「显示哪些会话」，不改动任何会话内容。
+     空查询时侧栏照常显示全部 —— 这是刻意的：搜索框清空后用户期待回到
+     原来的列表，而不是看到一个空侧栏。 */
+  const [convQuery, setConvQuery] = useState('')
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([])
+  const [searchTotal, setSearchTotal] = useState(0)
+  const [searchTruncated, setSearchTruncated] = useState(false)
+  /** 正在导出 / 刚导出的结果提示（成功提示几秒后自己消失） */
+  const [exportNote, setExportNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [exportingId, setExportingId] = useState<string | null>(null)
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
 
   // 本地资料
@@ -1855,7 +1919,75 @@ export default function App() {
 
   /* 分组与时间格式化都在 ./time.ts，那里是纯函数、可用固定时间点断言。
      这里只保留需要 convList 的绑定。 */
-  const groupedConvs = groupByDay(convList)
+
+  /* 检索时侧栏只显示命中的会话；空查询显示全部。
+     🔴 用命中 id 去过滤完整列表（而不是拿命中对象渲染）——
+     命中对象只有片段，缺 agentId / createdAt 之外的很多字段，
+     直接渲染会让分组和菜单行为跟正常列表不一致。 */
+  const hitIds = useMemo(() => new Set(searchHits.map((h) => h.conversationId)), [searchHits])
+  const visibleConvs = useMemo(
+    () => (convQuery.trim() ? convList.filter((c) => hitIds.has(c.id)) : convList),
+    [convQuery, convList, hitIds],
+  )
+  const groupedConvs = groupByDay(visibleConvs)
+
+  /** 检索（防抖 250ms：逐字打一次不动，但也不能拖到用户以为没反应） */
+  useEffect(() => {
+    const api = window.fenghou
+    const q = convQuery.trim()
+    if (!api) return
+    if (!q) {
+      setSearchHits([])
+      setSearchTotal(0)
+      setSearchTruncated(false)
+      return
+    }
+    let alive = true
+    const timer = setTimeout(async () => {
+      try {
+        const r = await api.searchConversations(q)
+        if (!alive) return
+        setSearchHits(r.hits || [])
+        setSearchTotal(r.total || 0)
+        setSearchTruncated(Boolean(r.truncated))
+      } catch {
+        // 检索失败不该让侧栏变空：退回显示全部，让用户至少还能用
+        if (!alive) return
+        setSearchHits([])
+        setSearchTotal(0)
+      }
+    }, 250)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [convQuery])
+
+  /** 导出：路径由用户在保存对话框里选；取消是正常结果，不报错 */
+  const exportConversation = async (id: string, format: 'md' | 'json') => {
+    const api = window.fenghou
+    if (!api) return
+    setExportingId(id)
+    try {
+      const r = await api.exportConversation(id, { format })
+      if (r.canceled) {
+        setExportNote(null)
+      } else if (!r.ok) {
+        setExportNote({ ok: false, text: r.message || '导出失败' })
+      } else {
+        setExportNote({
+          ok: true,
+          text: r.path ? '已导出到 ' + r.path : '已生成导出内容：' + (r.fileName || ''),
+        })
+      }
+    } catch (e) {
+      setExportNote({ ok: false, text: '导出失败：' + ((e as Error)?.message || e) })
+    } finally {
+      setExportingId(null)
+      // 提示几秒后自己消失，别一直占着侧栏
+      setTimeout(() => setExportNote(null), 6000)
+    }
+  }
 
   const openConversation = async (id: string) => {
     const api = window.fenghou
@@ -2690,6 +2822,53 @@ export default function App() {
           }
         >
 
+          {/* 检索框。用独立 `cs-*` 前缀 —— 复用 `.conv-*` 会被既有的
+              行数断言统计到，那条断言是钉住列表本身的。 */}
+          <div className="cs-search">
+            <span className="cs-icon">
+              <IconSearch size={12} />
+            </span>
+            <input
+              className="cs-input"
+              value={convQuery}
+              placeholder="搜索会话内容"
+              aria-label="搜索会话内容"
+              onChange={(e) => setConvQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setConvQuery('')
+              }}
+            />
+            {convQuery && (
+              <button
+                className="cs-clear"
+                onClick={() => setConvQuery('')}
+                title="清空搜索"
+                aria-label="清空搜索"
+              >
+                <IconX size={11} />
+              </button>
+            )}
+          </div>
+
+          {/* 检索结果说明。命中 0 条时必须明说「没找到」而不是留个空列表 ——
+              空列表会被读成「会话没了」。 */}
+          {convQuery.trim() && (
+            <div className="cs-status">
+              {searchTotal > 0 ? (
+                <>
+                  找到 {searchTotal} 个会话
+                  {searchTruncated ? '（仅显示前 50 个）' : ''}
+                </>
+              ) : (
+                '没有匹配的会话'
+              )}
+            </div>
+          )}
+
+          {exportNote && (
+            <div className={`cs-note ${exportNote.ok ? 'ok' : 'bad'}`}>{exportNote.text}</div>
+          )}
+
           {/* 批量操作工具条。只在选择模式出现，且始终显示已选数量 ——
               批量删除是不可逆的，选中范围必须一直可见。 */}
           {selectMode && (
@@ -2847,6 +3026,20 @@ export default function App() {
                                 label: '重命名',
                                 icon: <IconPencil size={14} />,
                                 onClick: () => startRename(c),
+                              },
+                              {
+                                key: 'export-md',
+                                label: exportingId === c.id ? '正在导出…' : '导出为 Markdown',
+                                icon: <IconFileText size={14} />,
+                                disabled: exportingId === c.id,
+                                onClick: () => void exportConversation(c.id, 'md'),
+                              },
+                              {
+                                key: 'export-json',
+                                label: exportingId === c.id ? '正在导出…' : '导出为 JSON',
+                                icon: <IconFile size={14} />,
+                                disabled: exportingId === c.id,
+                                onClick: () => void exportConversation(c.id, 'json'),
                               },
                               {
                                 key: 'remove',

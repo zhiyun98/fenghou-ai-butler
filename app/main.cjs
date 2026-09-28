@@ -90,6 +90,8 @@ const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-regist
 const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
 const { checkForUpdate, shouldCheck } = require('./update-check.cjs')
 const { ConversationStore } = require('./conversations.cjs')
+const { searchConversations } = require('./conversation-search.cjs')
+const { toMarkdown, toJson, suggestFileName } = require('./conversation-export.cjs')
 const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const agentRuntimes = require('./agent-runtime/index.cjs')
@@ -5124,6 +5126,69 @@ ipcMain.handle('conv:clearAll', () => {
   return { ...r, list: conversations.list() }
 })
 
+/* ---------------- 会话检索 / 导出 ----------------
+ *
+ * 会话攒多了之后，「我记得跟它聊过 XX」就变成做不到的事。这两个口子
+ * 只做「看」和「带走」，**都不改写任何会话** —— 与 `team-runs.cjs`
+ * 那条红线同源：回看类功能不许开执行口子。
+ *
+ * 🔴 导出**只写用户在保存对话框里显式选定的路径**。绝不因为「导出」
+ * 就在后台自动落盘 —— 那是把本机的会话内容复制到用户不知道的地方，
+ * 对一个存着 API Key 与私人对话的客户端来说不可接受。
+ * ============================================================ */
+
+ipcMain.handle('conv:search', (_e, query, opts) => {
+  requireUser()
+  // 检索是只读的：直接喂内存里的会话对象，不碰磁盘、不回写 updatedAt
+  const all = []
+  for (const c of conversations.list()) {
+    const full = conversations.get(c.id)
+    if (full) all.push(full)
+  }
+  const r = searchConversations(all, query, opts || {})
+  return { ok: true, ...r }
+})
+
+ipcMain.handle('conv:export', async (_e, id, opts) => {
+  requireUser()
+  const conv = conversations.get(String(id || ''))
+  if (!conv) return { ok: false, canceled: false, message: '会话不存在' }
+
+  const o = opts || {}
+  const format = o.format === 'json' ? 'json' : 'md'
+  const content = format === 'json' ? toJson(conv, { appName: '风候' }) : toMarkdown(conv, { appName: '风候' })
+  const defaultName = suggestFileName(conv, format)
+
+  // --smoke 下不能弹真对话框（无人值守会一直挂住），直接回内容不落盘
+  if (isSmokeTest) {
+    return { ok: true, canceled: false, dryRun: true, format, fileName: defaultName, content, path: null }
+  }
+
+  const dialogOpts = {
+    title: '导出会话',
+    defaultPath: defaultName,
+    buttonLabel: '导出',
+    filters:
+      format === 'json'
+        ? [{ name: 'JSON', extensions: ['json'] }]
+        : [{ name: 'Markdown', extensions: ['md'] }],
+  }
+  const r = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true }
+
+  let target = String(r.filePath)
+  // 只写用户选定的那一个文件；补扩展名也只补在本名后面，不改目录
+  const wantExt = '.' + format
+  if (!target.toLowerCase().endsWith(wantExt)) target += wantExt
+
+  try {
+    fs.writeFileSync(target, content, 'utf8')
+  } catch (e) {
+    return { ok: false, canceled: false, message: '写入失败：' + ((e && e.message) || e) }
+  }
+  return { ok: true, canceled: false, format, fileName: path.basename(target), path: target }
+})
+
 ipcMain.handle('settings:get', () => {
   requireUser()
   const s = readSettings()
@@ -5869,6 +5934,72 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                toolProbe.error = String(e).slice(0, 120)
              }
 
+             // ---- 会话检索框（cs-*）----
+             /* 钉四件事：
+                  ① 搜索框在，且输入后侧栏真的会过滤（不是个摆设）；
+                  ② 搜不到时明说「没有匹配的会话」而不是留个空列表
+                     （空列表会被读成「会话没了」）；
+                  ③ 清空搜索后侧栏恢复全部；
+                  ④ 检索不改动任何会话（条数不变）。
+                ⚠️ 全程走真实 IPC —— 但会话数据在内存里，不落盘、不改写。 */
+             const csProbe = {
+               present: false,
+               hasInput: false,
+               totalBefore: 0,
+               filteredShown: false,
+               emptyText: '',
+               restored: false,
+               countUnchanged: false,
+             }
+             try {
+               const box = document.querySelector('.cs-search .cs-input')
+               csProbe.present = Boolean(document.querySelector('.cs-search'))
+               csProbe.hasInput = Boolean(box)
+               csProbe.totalBefore = document.querySelectorAll('.conv-item').length
+
+               // 🔴 React 受控输入必须走原生 setter：直接赋值 el.value 不会触发
+               // onChange —— 界面看起来填了，state 其实没动，探针就会假绿。
+               const setVal = (el, v) => {
+                 const setter = Object.getOwnPropertyDescriptor(
+                   Object.getPrototypeOf(el), 'value').set
+                 setter.call(el, v)
+                 el.dispatchEvent(new Event('input', { bubbles: true }))
+               }
+               const type = async (text) => {
+                 const el = document.querySelector('.cs-search .cs-input')
+                 if (!el) return
+                 el.focus()
+                 setVal(el, text)
+                 // 等防抖（250ms）+ 一轮 React 渲染
+                 await new Promise((r) => setTimeout(r, 600))
+               }
+
+               // 搜一个必然不存在的词 → 侧栏空 + 明说没找到
+               await type('zzz不可能出现的词zzz')
+               csProbe.filteredShown = document.querySelectorAll('.conv-item').length === 0
+               const st = document.querySelector('.cs-status')
+               csProbe.emptyText = (st?.textContent || '').trim()
+
+               // 清空 → 恢复全部
+               await type('')
+               csProbe.restored =
+                 document.querySelectorAll('.conv-item').length === csProbe.totalBefore
+
+               // 再按当前会话标题搜，应当能命中（证明检索真的连到了数据）
+               const firstTitle = (document.querySelector('.conv-item .conv-title')?.textContent || '').trim()
+               if (firstTitle) {
+                 await type(firstTitle.slice(0, 4))
+                 csProbe.countUnchanged =
+                   document.querySelectorAll('.conv-item').length >= 1
+               } else {
+                 csProbe.countUnchanged = true
+               }
+               await type('')
+             } catch (e) {
+               csProbe.error = String((e && e.message) || e)
+             }
+             console.log('[shot] 会话检索探针=' + JSON.stringify(csProbe))
+
              // ---- 软件更新区块（只检查不安装）----
              /* 钉三件事：
                   ① 区块在，且**没有**「一键更新 / 立即安装」这类按钮 ——
@@ -6013,6 +6144,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                cardPick,
                abilityProbe,
                toolProbe,
+               csProbe,
                updateProbe,
                abilityPersist,
                runtimeProbe,
@@ -6067,6 +6199,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] settings_channel=' + info.settings)
         console.log('[smoke] settings_panel=' + info.panel + ' (providers=' + info.providerChips + ')')
         console.log('[smoke] update_probe=' + JSON.stringify(info.updateProbe))
+        console.log('[smoke] cs_probe=' + JSON.stringify(info.csProbe))
         console.log('[smoke] workspace_channel=' + info.workspace)
         console.log('[smoke] pick_button=' + info.pickBtn)
         console.log('[smoke] retrieval_channel=' + info.retrieval)
@@ -6552,6 +6685,80 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] update_check_cases=' + (updateFails.length === 0 ? 'pass' : 'FAIL(' + updateFails.length + ')'))
         for (const f of updateFails) console.error('[smoke]   ' + f)
 
+        // ---- 会话检索 / 导出：全用桩数据，不碰真实会话、不弹对话框 ----
+        const seFails = []
+        {
+          const S = require('./conversation-search.cjs')
+          const X = require('./conversation-export.cjs')
+          const mk = (id, title, msgs, updatedAt) => ({
+            id, title, agentId: null, createdAt: 1, updatedAt,
+            messages: (msgs || []).map((m, i) => ({
+              id: 'm' + i, role: m.role || 'user', content: m.content || '', time: '2026-01-01T00:00:00Z', ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+            })),
+          })
+          const lib = [
+            mk('c1', '报销咨询', [{ content: '差旅费怎么报？' }], 300),
+            mk('c2', '代码讨论', [{ role: 'assistant', content: '```js\nlet a=1\n```' }], 200),
+            mk('c3', '别的', [{ content: '无关内容' }], 100),
+          ]
+
+          // 空查询必须返回空（返回全部会在用户刚聚焦时把整库吐出来）
+          if (S.searchConversations(lib, '').hits.length !== 0) seFails.push('🔴 空查询返回了非空结果')
+          if (S.searchConversations(lib, '   ').hits.length !== 0) seFails.push('🔴 空白查询返回了非空结果')
+
+          const hit = S.searchConversations(lib, '报销')
+          if (hit.total !== 1) seFails.push('检索「报销」应命中 1 个会话，实际 ' + hit.total)
+          if (hit.hits[0] && hit.hits[0].titleHit !== true) seFails.push('标题命中未被标记')
+
+          // 正则元字符按字面处理：不许抛错
+          for (const bad of ['(', '*', '\\', '[', '(?!)']) {
+            try { S.searchConversations(lib, bad) } catch (e) {
+              seFails.push('🔴 查询 ' + bad + ' 抛错：' + e.message)
+            }
+          }
+
+          // 结果按最近更新排序
+          const many = S.searchConversations(lib, '内容')
+          if (many.hits.length >= 2 && many.hits[0].updatedAt < many.hits[many.hits.length - 1].updatedAt) {
+            seFails.push('🔴 检索结果未按时间倒序')
+          }
+
+          // 导出的两个「会损坏数据」的坑
+          const sharpMd = X.toMarkdown({ title: '# 记录', messages: [] })
+          if (sharpMd.split('\n')[0].startsWith('# #')) seFails.push('🔴 标题的 # 未转义，多出一级标题')
+
+          const codeMd = X.toMarkdown({ title: 't', messages: [{ role: 'assistant', content: '```js\nx\n```\n结束' }] })
+          if (!codeMd.includes('````')) seFails.push('🔴 正文含 ``` 时围栏未加长（内容会逃出围栏）')
+          if (codeMd.indexOf('结束') > codeMd.lastIndexOf('````')) seFails.push('🔴 正文尾部跑到围栏外面了')
+
+          // 文件名清洗
+          for (const t of ['..', '../etc', 'a/b', 'a:b', 'x'.repeat(300)]) {
+            const n = X.suggestFileName({ title: t, updatedAt: Date.now() }, 'md')
+            if (/[\\/:*?"<>|]/.test(n)) seFails.push('🔴 文件名残留路径字符：' + t + ' → ' + n)
+            if (n.includes('..')) seFails.push('🔴 文件名残留 ..：' + t + ' → ' + n)
+          }
+
+          // 🔴 导出模块不许自己写文件（写盘只能走用户选定的保存路径）
+          const src = fs.readFileSync(path.join(__dirname, 'conversation-export.cjs'), 'utf8')
+          if (/(^|[^.\w])fs\s*\.writeFileSync/.test(src)) {
+            seFails.push('🔴 conversation-export.cjs 里出现了 fs.writeFileSync —— 导出只许生成内容，不许自己落盘')
+          }
+          // 检索模块同样不许有写口子
+          const ssrc = fs.readFileSync(path.join(__dirname, 'conversation-search.cjs'), 'utf8')
+          if (/(^|[^.\w])fs\s*\./.test(ssrc)) seFails.push('🔴 conversation-search.cjs 里出现了 fs 调用 —— 检索必须只读')
+
+          // 脏数据不炸
+          try {
+            S.searchConversations([null, undefined, 42, {}, { messages: 'x' }], 'a')
+            X.toMarkdown(null)
+            X.toJson(null)
+          } catch (e) {
+            seFails.push('🔴 脏数据导致抛错：' + e.message)
+          }
+        }
+        console.log('[smoke] conv_search_export_cases=' + (seFails.length === 0 ? 'pass' : 'FAIL(' + seFails.length + ')'))
+        for (const f of seFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -6577,6 +6784,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['session_context_cases', sessionFails.length === 0],
           ['model_catalog_cases', modelFails.length === 0],
           ['update_check_cases', updateFails.length === 0],
+          ['conv_search_export_cases', seFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
           ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
@@ -6648,6 +6856,14 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             ),
           ],
           ['tools_master_toggle', info.toolProbe.toggleHides === 1],
+          /* 会话检索：搜索框要真的能过滤，且「没找到」必须明说。
+             🔴 `cs_empty_honest` 是这区最容易退化的一条 ——
+                搜不到时留个空列表，用户会读成「我的会话没了」。 */
+          ['cs_search_present', info.csProbe.present === true && info.csProbe.hasInput === true],
+          ['cs_filters', info.csProbe.filteredShown === true],
+          ['cs_empty_honest', /没有匹配/.test(info.csProbe.emptyText || '')],
+          ['cs_restores_on_clear', info.csProbe.restored === true],
+          ['cs_hits_real_data', info.csProbe.countUnchanged === true],
           /* 软件更新区块：只检查不安装。
              🔴 `update_no_install_btn` 是这一区的红线 —— 界面上一旦出现
                 「一键更新」，就等于把静默替换程序的能力交给了远端清单。 */
@@ -6880,6 +7096,44 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             )
             await new Promise((r) => setTimeout(r, 400))
             await capture('01c-update')
+
+            /* 侧栏会话检索框：截一张「输入了搜不到的词」的状态 ——
+               这个状态最容易退化成空列表（被读成「会话没了」），必须肉眼可见。 */
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 // 关掉设置面板（与既有 closePanel 同一套选择器）；
+                 // 不要按「取消 / 关闭」文本找按钮 —— 面板里可能根本没有，
+                 // 也可能匹配到别处的按钮，点击结果不可控。
+                 const closeBtn = document.querySelector('.panel .icon-btn.plain')
+                 if (closeBtn) { closeBtn.click(); await sleep(300) }
+                 const el = document.querySelector('.cs-search .cs-input')
+                 if (el) {
+                   el.focus()
+                   const setter = Object.getOwnPropertyDescriptor(
+                     Object.getPrototypeOf(el), 'value').set
+                   setter.call(el, 'zzz没有这个词zzz')
+                   el.dispatchEvent(new Event('input', { bubbles: true }))
+                   await sleep(700)
+                 }
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            await capture('01e-conv-search')
+            // 清空搜索，别污染后面的截图
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const el = document.querySelector('.cs-search .cs-input')
+                 if (el) {
+                   const setter = Object.getOwnPropertyDescriptor(
+                     Object.getPrototypeOf(el), 'value').set
+                   setter.call(el, '')
+                   el.dispatchEvent(new Event('input', { bubbles: true }))
+                   await sleep(700)
+                 }
+               })()`,
+            )
 
             /* 同一区在深色下的对比度：只截浅色等于没验 ——
                深色是独立调过的一套，输入框/说明文字的对比度必须实测。

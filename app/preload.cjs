@@ -286,6 +286,8 @@ const api = {
   updateConversationMessage: (id, messageId, patch) =>
     ipcRenderer.invoke('conv:updateMessage', id, messageId, patch),
   clearConversations: () => ipcRenderer.invoke('conv:clearAll'),
+  searchConversations: (query, opts) => ipcRenderer.invoke('conv:search', query, opts),
+  exportConversation: (id, opts) => ipcRenderer.invoke('conv:export', id, opts),
   /** 订阅「回答结束」：带去掉了写入提议块的干净正文，以及待确认提议与错误 */
   onChatFinal: (cb) => {
     const handler = (_e, data) => cb(data)
