@@ -65,6 +65,36 @@ function createApprovalGate(options = {}) {
   const records = new Map()
   let sequence = 0
 
+  /**
+   * 可选的留痕钩子（`approval-audit.cjs` 用）。
+   *
+   * 本门是**纯内存**的 —— 进程一关，批准过什么就无从查证了。留痕是补上这个洞。
+   *
+   * 🔴 两条硬约束：
+   *   1. **可选**：不传就是不开，现有调用方行为完全不变。
+   *   2. **任何异常一律吞掉**：留痕是**旁挂**，绝不能成为审批的阻塞点或失败原因。
+   *      审计写不进去，审批该怎么判还怎么判。
+   */
+  const onEvent = typeof config.onEvent === 'function' ? config.onEvent : null
+  function emit(kind, record, extra) {
+    if (!onEvent) return
+    try {
+      onEvent({
+        ...(extra || {}),
+        kind,
+        id: record.id,
+        tool: record.tool,
+        risk: record.risk,
+        fingerprint: record.fingerprint,
+        status: record.status,
+        note: extra && extra.note !== undefined ? extra.note : record.note,
+        ts: (extra && extra.ts) || Date.now(),
+      })
+    } catch {
+      /* 留痕失败不影响审批 */
+    }
+  }
+
   const isExpired = (record, at) => record.expiresAt > 0 && at >= record.expiresAt
 
   /** 把已过期的待批项落定为 EXPIRED —— 状态要显式，别让它一直挂着像还在等。 */
@@ -106,6 +136,7 @@ function createApprovalGate(options = {}) {
         consumedAt: 0,
       }
       records.set(record.id, record)
+      emit('REQUEST', record, { ts: at, note: record.reason })
       return { ...record }
     },
 
@@ -123,6 +154,7 @@ function createApprovalGate(options = {}) {
       record.status = normalized === 'APPROVE' ? 'APPROVED' : 'REJECTED'
       record.note = String(note || '')
       record.decidedAt = at
+      emit('DECIDE', record, { ts: at })
       return { ...record }
     },
 
@@ -134,7 +166,11 @@ function createApprovalGate(options = {}) {
      */
     consume(id, { tool, fingerprint, at = Date.now() } = {}) {
       const record = get(id)
-      if (record.status === 'APPROVED' && isExpired(record, at)) record.status = 'EXPIRED'
+      if (record.status === 'APPROVED' && isExpired(record, at)) {
+        record.status = 'EXPIRED'
+        // 过期也是要留痕的：用户批准了但没在有效期内执行，这件事事后要能查到
+        emit('EXPIRE', record, { ts: at, note: '超过有效期未执行' })
+      }
       if (record.status === 'REJECTED') throw approvalError('APPROVAL_REJECTED', '用户已拒绝该动作')
       if (record.status === 'EXPIRED') throw approvalError('APPROVAL_EXPIRED', '该审批已过期，请重新发起')
       if (record.status === 'CONSUMED') throw approvalError('APPROVAL_ALREADY_CONSUMED', '该审批已被消费，不能重复使用')
@@ -147,6 +183,7 @@ function createApprovalGate(options = {}) {
       }
       record.status = 'CONSUMED'
       record.consumedAt = at
+      emit('CONSUME', record, { ts: at })
       return { ...record }
     },
 
@@ -157,6 +194,7 @@ function createApprovalGate(options = {}) {
       record.status = 'EXPIRED'
       record.note = '已取消'
       record.decidedAt = at
+      emit('CANCEL', record, { ts: at })
       return { ...record }
     },
 
@@ -169,6 +207,7 @@ function createApprovalGate(options = {}) {
         record.status = 'EXPIRED'
         record.note = '已取消'
         record.decidedAt = at
+        emit('CANCEL', record, { ts: at })
         cancelled += 1
       }
       return cancelled

@@ -166,6 +166,28 @@ interface UpdateCheckResult {
   feedUrl: string
 }
 
+/** 一条审批留痕。只含元数据 —— 参数原文刻意不记（可能有用户本地文件内容）。 */
+interface AuditEvent {
+  ts: number
+  at: string
+  kind: 'REQUEST' | 'DECIDE' | 'CONSUME' | 'CANCEL' | 'EXPIRE'
+  id: string
+  tool: string
+  risk: string
+  fingerprint: string
+  status: string
+  note: string
+}
+
+/** 留痕类型 → 人话。界面上不摆英文状态码 —— 用户不该去猜 CONSUME 是什么意思。 */
+const AUDIT_KIND_LABEL: Record<string, string> = {
+  REQUEST: '请求',
+  DECIDE: '决定',
+  CONSUME: '执行',
+  CANCEL: '取消',
+  EXPIRE: '过期',
+}
+
 interface RuntimeDescriptor {
   id: string
   label: string
@@ -577,6 +599,14 @@ interface FenghouApi {
   approvalsList: () => Promise<unknown>
   approvalsCount: () => Promise<unknown>
   approvalsDecide: (ids: string[], decision: 'approve' | 'reject') => Promise<unknown>
+  /** 审批留痕（只读）：本机对话里批准/驳回过什么，事后可查 */
+  auditTail: (n?: number) => Promise<{
+    ok: boolean
+    path: string
+    count: number
+    items: AuditEvent[]
+  }>
+  auditReveal: () => Promise<{ ok: boolean; message?: string }>
 
   /* 行业角色 → 机器人助手（注册成功后先选角色） */
   industryRoleList: () => Promise<unknown>
@@ -3628,6 +3658,7 @@ export default function App() {
       {settingsOpen && settings && (
         <SettingsPanel
           settings={settings}
+          localOnly={auth.localOnly}
           onClose={() => setSettingsOpen(false)}
           onSaved={(next) => {
             setSettings(next)
@@ -3902,10 +3933,12 @@ function MiniappBindingPanel({ status, onStatus, onClose }: { status: ChannelSta
 
 function SettingsPanel({
   settings,
+  localOnly,
   onClose,
   onSaved,
 }: {
   settings: SettingsState
+  localOnly: boolean
   onClose: () => void
   onSaved: (s: SettingsState) => void
 }) {
@@ -3927,6 +3960,14 @@ function SettingsPanel({
   const [updateOnStartup, setUpdateOnStartup] = useState(settings.update?.checkOnStartup !== false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  /* 审批留痕（只读）。本区要如实说明「本地模式的审批与审计只留在本机」，
+     所以得把「记在哪、记了多少条」摆出来 —— 光说一句「仅本地留痕」是空的。 */
+  const [audit, setAudit] = useState<{
+    ok: boolean
+    path: string
+    count: number
+    items: AuditEvent[]
+  } | null>(null)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [models, setModels] = useState<string[]>([])
@@ -3939,6 +3980,17 @@ function SettingsPanel({
       const list = (result as { tools?: ToolCatalogItem[] } | undefined)?.tools
       if (Array.isArray(list)) setToolCatalog(list)
     })
+  }, [])
+
+  // 留痕只读取一次（打开面板时）。它增长很慢，不需要轮询。
+  useEffect(() => {
+    void window.fenghou
+      ?.auditTail(20)
+      .then((r) => {
+        const res = r as { ok: boolean; path: string; count: number; items: AuditEvent[] }
+        if (res && typeof res.count === 'number') setAudit(res)
+      })
+      .catch(() => setAudit(null))
   }, [])
 
   const preset = settings.presets[provider]
@@ -4351,6 +4403,78 @@ function SettingsPanel({
                   )}
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* ---------- 数据归属与本地模式边界 ----------
+              🔴 这一段是**收口「谁是权威」**的一部分，不是装饰文案：
+                 本地模式下的审批与审计**只存在这台机器上**，不上传服务端、
+                 服务端也不认它。以前这里什么都没写，用户会默认「审批记录
+                 跟平台账户是同一套」—— 那是错的，而且错得很贵。
+                 所以把「记在哪 / 记了多少条 / 不算平台审计」三件事摆出来。
+              ⚠️ 类名一律 dm-* 前缀（新视图必须用独立前缀，别复用 .tool-row / .ability-*）。 */}
+          <div className="field dm-block">
+            <span className="field-label">
+              数据归属与审批留痕
+              <em className="field-note-inline">
+                {localOnly ? '本机账户' : '平台账户'}
+              </em>
+            </span>
+            <div className="dm-body">
+              <p className="dm-lead">
+                {localOnly
+                  ? '当前是本机账户：会话、资料与密钥都只存在这台机器上，账号体系不经过服务端。'
+                  : '当前是平台账户：账户与智能体版本以服务端为准，但本机对话产生的会话与工具授权仍然留在本机。'}
+              </p>
+
+              <div className="dm-row">
+                <span className="dm-name">审批留痕</span>
+                <span className="dm-value">
+                  {audit && audit.count > 0
+                    ? `${audit.count} 条（仅本机）`
+                    : '暂无（仅本机）'}
+                </span>
+              </div>
+
+              {audit && audit.items.length > 0 && (
+                <div className="dm-log">
+                  {audit.items.slice(0, 5).map((e, i) => (
+                    <div className="dm-log-row" key={`${e.id}-${i}`}>
+                      <span className={`dm-kind dm-kind-${e.kind.toLowerCase()}`}>
+                        {AUDIT_KIND_LABEL[e.kind] || e.kind}
+                      </span>
+                      <span className="dm-tool">{e.tool || '—'}</span>
+                      <span className="dm-status">{e.status || '—'}</span>
+                      <span className="dm-time">{e.at ? e.at.slice(0, 16).replace('T', ' ') : ''}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <p className="dm-hint">
+                <strong>本机对话</strong>里每一次工具调用的批准 / 驳回 / 执行都会追加到本机留痕文件，
+                供事后查证。<strong>它只记元数据</strong>（工具、风险、参数指纹、时间、结果），
+                不记参数原文 —— 参数里可能有你本地文件的完整内容。
+              </p>
+              <p className="dm-hint dm-warn">
+                ⚠️ 这是<strong>仅本机留痕，不是平台审计</strong>：不上传服务端、服务端也不认它，
+                本机文件本身可被修改，因此不具备防篡改能力。需要平台级审计依据的，
+                请使用平台任务的审批（以服务端记录为准）。
+              </p>
+              <p className="dm-hint">
+                留痕文件超过 2&nbsp;MB 会轮转，只保留一份旧档 —— 它用来查「最近发生了什么」，
+                不是长期归档。
+              </p>
+
+              <div className="dm-actions">
+                <button
+                  className="ghost-btn text"
+                  onClick={() => void window.fenghou?.auditReveal()}
+                  disabled={!audit || audit.count === 0}
+                >
+                  在文件管理器中定位
+                </button>
+              </div>
             </div>
           </div>
 

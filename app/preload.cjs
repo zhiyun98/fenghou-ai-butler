@@ -229,6 +229,8 @@ const api = {
   approvalsList: () => ipcRenderer.invoke('approvals:list'),
   approvalsCount: () => ipcRenderer.invoke('approvals:count'),
   approvalsDecide: (ids, decision) => ipcRenderer.invoke('approvals:decide', ids, decision),
+  auditTail: (n) => ipcRenderer.invoke('audit:tail', n),
+  auditReveal: () => ipcRenderer.invoke('audit:reveal'),
 
   /* ---------------- 对话（流式） ---------------- */
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),

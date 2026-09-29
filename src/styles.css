@@ -3754,3 +3754,66 @@ button.runtime-card { cursor: pointer; }
   white-space: pre-wrap; word-break: break-word;
 }
 .up-download { align-self: flex-start; }
+
+/* ------------------------------------------------------------
+ * 数据归属与审批留痕（设置面板）· dm-*
+ * ⚠️ 独立前缀是硬要求：`.tool-row` / `.ability-*` 会被自检的行数断言统计，
+ *    复用会把这一区算进工具授权里。
+ * 多用 flex 少用 grid：行内元素高度不一，grid 默认 stretch 会把矮的拉高。
+ * ------------------------------------------------------------ */
+.dm-block .dm-body { display: flex; flex-direction: column; gap: 8px; }
+
+.dm-lead {
+  margin: 0; font-size: var(--fs-sm); line-height: 1.7; color: var(--text-1);
+}
+
+.dm-row {
+  display: flex; align-items: baseline; gap: 10px;
+  font-size: var(--fs-sm);
+}
+.dm-name { flex: none; width: 72px; color: var(--text-3); }
+.dm-value { color: var(--text-1); font-weight: 500; }
+
+.dm-log {
+  display: flex; flex-direction: column; gap: 1px;
+  max-height: 132px; overflow-y: auto;
+  padding: 6px 8px; border-radius: var(--radius-sm);
+  background: var(--panel); border: 1px solid var(--border);
+}
+.dm-log-row {
+  display: flex; align-items: baseline; gap: 8px;
+  font-size: var(--fs-2xs); line-height: 1.8; color: var(--text-2);
+}
+.dm-kind {
+  flex: none; min-width: 32px; padding: 0 5px;
+  border-radius: 3px; text-align: center;
+  background: var(--panel-3); border: 1px solid var(--border); color: var(--text-3);
+}
+.dm-kind-decide { color: var(--accent); border-color: var(--accent); }
+.dm-kind-consume { color: var(--warn, var(--danger)); border-color: var(--warn-border, var(--danger-border)); }
+.dm-tool {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.dm-status { flex: none; color: var(--text-3); }
+.dm-time {
+  flex: none; color: var(--text-3);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.dm-hint {
+  margin: 0; font-size: var(--fs-xs); line-height: 1.7; color: var(--text-3);
+}
+.dm-hint strong { color: var(--text-2); font-weight: 600; }
+
+/* 「仅本机留痕 ≠ 平台审计」这句必须比普通提示更显眼 ——
+   把它混在普通说明里，等于没说。 */
+.dm-warn {
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--warn-soft, var(--panel-3));
+  border: 1px solid var(--warn-border, var(--border));
+  color: var(--text-2);
+}
+
+.dm-actions { display: flex; justify-content: flex-start; margin-top: 2px; }

@@ -88,6 +88,7 @@ const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
 const { createApprovalGate, readConfig: readApprovalConfig } = require('./local-approval.cjs')
+const { createAuditSink } = require('./approval-audit.cjs')
 const { checkForUpdate, shouldCheck } = require('./update-check.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { searchConversations } = require('./conversation-search.cjs')
@@ -1502,7 +1503,29 @@ function getTaskToolRegistry() {
  *   ③ 一次性审批（高风险动作必须由用户在对话里当场批准，且绑定参数指纹）
  * ============================================================ */
 
-const localApprovals = createApprovalGate({ env: process.env })
+/**
+ * 本地审批留痕（append-only）。
+ *
+ * 为什么必须补这一层：审批门本身是**纯内存**的，进程一关就什么都没了 ——
+ * 「用户批准过什么、拒绝过什么、到底执行了没」事后无从查证。
+ * 审批门的全部价值就在于事后可追溯，没有留痕它就退化成一次弹窗确认。
+ *
+ * 🔴 定位必须如实：**这是「仅本机留痕」，不是平台审计。**
+ *   平台任务（`server/` 的 ActionApproval）以服务端为准；
+ *   本机对话的审批**始终只留在这台机器上**，不上传、服务端也不认。
+ *   界面必须写明这一点，不许让用户误以为它和服务端审计等价。
+ */
+const approvalAudit = createAuditSink({
+  // 延迟求值：未登录时用户目录还不存在
+  getPath: () => (currentUser ? path.join(requireUserDir(), 'approval-audit.jsonl') : ''),
+  log: (m) => console.log(m),
+})
+
+const localApprovals = createApprovalGate({
+  env: process.env,
+  // 留痕是旁挂：写不进去也要照常审批（approval-audit 内部已保证不抛错）
+  onEvent: (event) => approvalAudit.append(event),
+})
 
 /** 当前等待用户决定的审批：approvalId → { resolve, reject } */
 const pendingChatApprovals = new Map()
@@ -4468,6 +4491,31 @@ ipcMain.handle('approvals:decide', (_e, ids, decision) => {
   return { ok: true, changed }
 })
 
+/* ------------------------------------------------------------
+ * 审批留痕（只读）
+ *
+ * 🔴 这里**只有读，没有写、没有执行**：留痕是事后查证用的，
+ *    它本身绝不能成为一条「能做事」的通道。
+ * ------------------------------------------------------------ */
+ipcMain.handle('audit:tail', (_e, n) => {
+  if (!currentUser) return { ok: true, path: '', count: 0, items: [] }
+  return {
+    ok: true,
+    path: approvalAudit.path(),
+    count: approvalAudit.count(),
+    items: approvalAudit.tail(n),
+  }
+})
+
+/** 在文件管理器里定位留痕文件 —— 用户有权知道自己被记了什么、记在哪。 */
+ipcMain.handle('audit:reveal', () => {
+  requireUser()
+  const file = approvalAudit.path()
+  if (!file || !fs.existsSync(file)) return { ok: false, message: '还没有任何审批留痕' }
+  shell.showItemInFolder(file)
+  return { ok: true }
+})
+
 ipcMain.handle('tasks:runNow', (_e, id) => {
   requireUser()
   const task = localTaskStore.get(String(id || ''))
@@ -6056,6 +6104,49 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                updateProbe.error = String(e).slice(0, 120)
              }
 
+             // ---- 数据归属与审批留痕区块 ----
+             /* 这一区存在的理由就是「把话说清楚」，所以探针要验的是**文案真的在**：
+                ① 区块在；② 「仅本机留痕 ≠ 平台审计」这句必须在（混在普通说明里等于没说）；
+                ③ 留痕条数如实显示；④ 定位按钮在但没登录/无留痕时是禁用的。 */
+             const dmProbe = {
+               present: false,
+               honestWarn: false,
+               hasCount: false,
+               hasRevealBtn: false,
+               noExecBtn: false,
+               // 把条数原文打出来：只报 hasCount=true 看不出「是真的记到了」
+               // 还是「显示暂无但其实是没接上」。文字本身就是证据。
+               countText: '',
+             }
+             try {
+               const block = document.querySelector('.dm-block')
+               dmProbe.present = Boolean(block)
+               const text = (block?.textContent || '')
+               dmProbe.countText = (block?.querySelector('.dm-value')?.textContent || '').trim()
+               dmProbe.honestWarn = /仅本机留痕/.test(text) && /不是平台审计/.test(text)
+               dmProbe.hasCount = /条（仅本机）|暂无（仅本机）/.test(text)
+               dmProbe.hasRevealBtn = [...(block?.querySelectorAll('button') || [])].some((b) =>
+                 /在文件管理器中定位/.test((b.textContent || '').trim()),
+               )
+               // 🔴 留痕区是「事后查证」，不许有任何执行/重放类入口
+               dmProbe.noExecBtn = ![...(block?.querySelectorAll('button') || [])].some((b) =>
+                 /^(执行|重放|重跑|立即执行|重新执行)$/.test((b.textContent || '').trim()),
+               )
+
+               // 通道本身要通：不依赖截图，直接问一次 IPC。
+               // 光看「界面显示了条数」有可能是写死的默认值，读一次才算数。
+               const tail = await window.fenghou.auditTail(5)
+               dmProbe.ipcOk = Boolean(tail && tail.ok === true && typeof tail.count === 'number')
+               dmProbe.ipcCount = tail ? tail.count : -1
+               dmProbe.itemsShapeOk =
+                 Array.isArray(tail?.items) &&
+                 tail.items.every((e) => typeof e.kind === 'string' && typeof e.tool === 'string')
+               // 本次冒烟跑过工具审批，留痕必然非空 —— 为 0 说明钩子没接上
+               dmProbe.trailNotEmpty = Number(tail?.count || 0) > 0
+             } catch (e) {
+               dmProbe.error = String(e).slice(0, 120)
+             }
+
              // ---- abilities 持久化链路 ----
              // 保存 → 读回 → 比对。写入带未知字段的脏数据，后端白名单清洗后
              // 应只剩已知字段，且值如实落盘；未知能力（evilKey）应被丢弃。
@@ -6146,6 +6237,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                toolProbe,
                csProbe,
                updateProbe,
+               dmProbe,
                abilityPersist,
                runtimeProbe,
                authShownFirst,
@@ -6200,6 +6292,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] settings_panel=' + info.panel + ' (providers=' + info.providerChips + ')')
         console.log('[smoke] update_probe=' + JSON.stringify(info.updateProbe))
         console.log('[smoke] cs_probe=' + JSON.stringify(info.csProbe))
+        console.log('[smoke] dm_probe=' + JSON.stringify(info.dmProbe))
         console.log('[smoke] workspace_channel=' + info.workspace)
         console.log('[smoke] pick_button=' + info.pickBtn)
         console.log('[smoke] retrieval_channel=' + info.retrieval)
@@ -6759,6 +6852,131 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] conv_search_export_cases=' + (seFails.length === 0 ? 'pass' : 'FAIL(' + seFails.length + ')'))
         for (const f of seFails) console.error('[smoke]   ' + f)
 
+        // ---- 审批留痕：不写真实磁盘，全程用注入的假 fs ----
+        const auditFails = []
+        try {
+          const A = require('./approval-audit.cjs')
+          const { createApprovalGate } = require('./local-approval.cjs')
+
+          // 内存版 fs
+          const fakeFiles = new Map()
+          const fakeFs = {
+            existsSync: (p) => fakeFiles.has(p),
+            statSync: (p) => {
+              const v = fakeFiles.get(p)
+              if (v === undefined) throw new Error('ENOENT')
+              return { size: Buffer.byteLength(v, 'utf8') }
+            },
+            readFileSync: (p) => {
+              const v = fakeFiles.get(p)
+              if (v === undefined) throw new Error('ENOENT')
+              return v
+            },
+            appendFileSync: (p, d) => fakeFiles.set(p, String(fakeFiles.get(p) || '') + String(d)),
+            mkdirSync: () => {},
+            renameSync: (a, b) => {
+              const v = fakeFiles.get(a)
+              if (v === undefined) throw new Error('ENOENT')
+              fakeFiles.delete(a); fakeFiles.set(b, v)
+            },
+            unlinkSync: (p) => fakeFiles.delete(p),
+          }
+          const file = '/fake/approval-audit.jsonl'
+          const sink = A.createAuditSink({ getPath: () => file, log: () => {}, fs: fakeFs })
+          const gate = createApprovalGate({ ttlMs: 60000, onEvent: (e) => sink.append(e) })
+
+          const r = gate.request({ tool: 'workspace.write', args: { path: 'C:/s.txt', content: '敏感' }, fingerprint: 'fp-s', reason: '写文件' })
+          gate.decide(r.id, 'APPROVE', '同意')
+          gate.consume(r.id, { tool: 'workspace.write', fingerprint: 'fp-s' })
+
+          const tail = sink.tail(10)
+          if (tail.length !== 3) auditFails.push('审批生命周期应留 3 条痕，实际 ' + tail.length)
+          if (tail[0] && tail[0].kind !== 'CONSUME') auditFails.push('🔴 tail 最新一条应是 CONSUME，实际 ' + (tail[0] && tail[0].kind))
+          if (sink.count() !== 3) auditFails.push('count 应为 3，实际 ' + sink.count())
+
+          // 🔴 留痕里绝不能出现参数原文
+          const raw = fakeFiles.get(file) || ''
+          if (raw.includes('敏感') || raw.includes('C:/s.txt')) {
+            auditFails.push('🔴 留痕里出现了参数原文 —— 参数可能含用户本地文件内容')
+          }
+
+          /* 🔴 直接验模块边界：normalizeEvent 必须放行不了 args。
+             为什么不能只靠上面那条 grep：审批门压根不向 onEvent 传 args，
+             于是「文件里不含原文」这条**永远为真**，测不到任何缺陷。
+             要挡的是「以后有人往 emit 里加了 args」，那必须验的是
+             **收口处会不会把它丢掉**，而不是验当前恰好没人传。 */
+          const probe = A.normalizeEvent({ kind: 'DECIDE', tool: 't', args: { path: 'C:/敏感.txt' } })
+          if (probe && Object.prototype.hasOwnProperty.call(probe, 'args')) {
+            auditFails.push('🔴 normalizeEvent 放行了 args —— 留痕会带上参数原文')
+          }
+
+          // 到期审批要留 EXPIRE
+          const r2 = gate.request({ tool: 't', fingerprint: 'fp-e', at: 0 })
+          gate.decide(r2.id, 'APPROVE', '', 10)
+          try { gate.consume(r2.id, { tool: 't', fingerprint: 'fp-e', at: 999999 }) } catch { /* 预期抛 APPROVAL_EXPIRED */ }
+          if (!sink.tail(10).some((e) => e.kind === 'EXPIRE')) {
+            auditFails.push('🔴 过期审批未留痕 —— 「批准了却没执行」将无从查证')
+          }
+
+          // 🔴 写盘失败不能影响审批判定
+          const brokenFs = { ...fakeFs, appendFileSync: () => { throw new Error('ENOSPC') } }
+          const brokenSink = A.createAuditSink({ getPath: () => '/fake/x.jsonl', log: () => {}, fs: brokenFs })
+          const gate2 = createApprovalGate({ ttlMs: 60000, onEvent: (e) => brokenSink.append(e) })
+          try {
+            const r3 = gate2.request({ tool: 't', fingerprint: 'fp3' })
+            gate2.decide(r3.id, 'APPROVE')
+            const c = gate2.consume(r3.id, { tool: 't', fingerprint: 'fp3' })
+            if (c.status !== 'CONSUMED') auditFails.push('🔴 留痕写挂了导致审批失败 —— 审计是旁挂，不能阻断审批')
+          } catch (e) {
+            auditFails.push('🔴 留痕写挂了导致审批抛错：' + e.message)
+          }
+
+          // 🔴 onEvent 抛异常也不能影响审批
+          const gate3 = createApprovalGate({ ttlMs: 60000, onEvent: () => { throw new Error('审计炸了') } })
+          try {
+            const r4 = gate3.request({ tool: 't', fingerprint: 'fp4' })
+            gate3.decide(r4.id, 'APPROVE')
+            gate3.consume(r4.id, { tool: 't', fingerprint: 'fp4' })
+          } catch (e) {
+            auditFails.push('🔴 onEvent 抛错影响了审批：' + e.message)
+          }
+
+          /* ---- 用**真实的门 + 真实的 sink** 跑一次 ----
+             上面那些用的是注入的假 fs，只能证明模块本身对；
+             证明不了 main.cjs 里那个 `localApprovals` 真的挂到了 `approvalAudit` 上。
+             ⚠️ 冒烟的界面流程并不触发真实工具审批（探针跑在工具调用之前），
+                所以这条只能在主进程侧走 —— 端到端证据必须自己去造。 */
+          const realBefore = approvalAudit.count()
+          const rr = localApprovals.request({
+            tool: 'workspace.write',
+            args: { path: 'C:/smoke-audit-probe.txt', content: '自检留痕' },
+            fingerprint: 'fp-smoke-audit',
+            reason: '冒烟自检：验证真实审批门已挂上留痕',
+          })
+          localApprovals.decide(rr.id, 'REJECT', '冒烟自检驳回')
+          const realAfter = approvalAudit.count()
+          if (!(realAfter > realBefore)) {
+            auditFails.push('🔴 真实审批门没有产生留痕 —— main.cjs 里的 onEvent 没挂上')
+          }
+          const realTail = approvalAudit.tail(3)
+          if (!realTail.some((e) => e.kind === 'REJECT' || (e.kind === 'DECIDE' && e.status === 'REJECTED'))) {
+            auditFails.push('🔴 真实留痕里找不到刚才那次驳回')
+          }
+          // 🔴 留痕必须落在**本机用户目录内**：它是「仅本机留痕」的兑现，
+          //    跑到别处（临时目录、共享目录）就等于换了归属。
+          const auditFile = approvalAudit.path()
+          if (!auditFile || !auditFile.startsWith(USER_ROOT())) {
+            auditFails.push('🔴 留痕文件不在本机用户目录内：' + auditFile)
+          }
+          if (!fs.existsSync(auditFile)) {
+            auditFails.push('🔴 留痕文件没有真的落盘：' + auditFile)
+          }
+        } catch (e) {
+          auditFails.push('EVAL_ERROR ' + e.message)
+        }
+        console.log('[smoke] audit_trail_cases=' + (auditFails.length === 0 ? 'pass' : 'FAIL(' + auditFails.length + ')'))
+        for (const f of auditFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -6785,6 +7003,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['model_catalog_cases', modelFails.length === 0],
           ['update_check_cases', updateFails.length === 0],
           ['conv_search_export_cases', seFails.length === 0],
+          ['audit_trail_cases', auditFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
           ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
@@ -6876,6 +7095,20 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           // 非法协议被主进程拒掉；http/https 才放行
           ['update_rejects_file_url', info.updateProbe.badUrlRejected === true],
           ['update_accepts_http', info.updateProbe.httpOk === true],
+          /* 数据归属与审批留痕：
+             🔴 `dm_honest_warn` 是这一区的红线 —— 「仅本机留痕，不是平台审计」
+                这句话必须在。把它省掉，用户会默认本地审批跟平台审计是同一套。 */
+          ['dm_block_present', info.dmProbe.present === true],
+          ['dm_honest_warn', info.dmProbe.honestWarn === true],
+          ['dm_count_shown', info.dmProbe.hasCount === true],
+          ['dm_reveal_btn', info.dmProbe.hasRevealBtn === true],
+          ['dm_no_exec_btn', info.dmProbe.noExecBtn === true],
+          ['dm_ipc_ok', info.dmProbe.ipcOk === true],
+          ['dm_items_shape', info.dmProbe.itemsShapeOk === true],
+          /* ⚠️ 这里刻意**不**断言「留痕条数 > 0」：冒烟的界面流程并不触发真实工具审批
+             （探针跑在工具调用之前），所以此处本来就该是 0 —— 断言 >0 只会得到一条
+             永远失败（或需要靠时序巧合才通过）的检查。真实门的端到端验证在
+             `audit_trail_cases` 里做，那里自己造一次真实审批。 */
           // 持久化：保存 → 读回一致；未知能力与未知字段被白名单丢弃
           ['abilities_persist', info.abilityPersist.roundTrip === true],
           ['abilities_sanitized', info.abilityPersist.dirtyDropped === true],
@@ -6959,6 +7192,24 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                    requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))
                  })`,
               )
+            /* 「打开设置面板」的内联片段（已开着就什么都不做）。
+               抽成常量是因为后面的深色实测步骤都要用：
+               中间隔着一个「关掉面板看侧栏」的截图步骤，
+               后面的步骤若想当然地以为面板还开着，就会量到一串空字符串。
+               ⚠️ 只能在 `await` 可用的 async IIFE 里插值，里面用到了 sleep。 */
+            const OPEN_SETTINGS_JS = `
+              if (!document.querySelector('.panel')) {
+                const dock = document.querySelector('.dock-user')
+                if (dock) {
+                  dock.click()
+                  await sleep(260)
+                  const setBtn = [...document.querySelectorAll('.dock-menu button')].find((b) =>
+                    /^设置$/.test((b.textContent || '').trim()),
+                  )
+                  if (setBtn) { setBtn.click(); await sleep(420) }
+                }
+              }
+            `
             const capture = async (name) => {
               await settleFrame()
               await new Promise((r) => setTimeout(r, 180))
@@ -7079,23 +7330,25 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             await w.webContents.executeJavaScript(
               `(async () => {
                  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-                 if (!document.querySelector('.panel')) {
-                   const dock = document.querySelector('.dock-user')
-                   if (dock) {
-                     dock.click()
-                     await sleep(260)
-                     const setBtn = [...document.querySelectorAll('.dock-menu button')].find((b) =>
-                       /^设置$/.test((b.textContent || '').trim()),
-                     )
-                     if (setBtn) { setBtn.click(); await sleep(420) }
-                   }
-                 }
+                 ${OPEN_SETTINGS_JS}
                  const block = document.querySelector('.up-block')
                  if (block) { block.scrollIntoView({ block: 'center' }); await sleep(320) }
                })()`,
             )
             await new Promise((r) => setTimeout(r, 400))
             await capture('01c-update')
+
+            /* 数据归属与审批留痕：截一张「本地模式的边界被写明」的状态。
+               这一区是收口「谁是权威」的一部分，文案必须真的渲染出来。 */
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const block = document.querySelector('.dm-block')
+                 if (block) { block.scrollIntoView({ block: 'center' }); await sleep(320) }
+               })()`,
+            )
+            await new Promise((r) => setTimeout(r, 400))
+            await capture('01f-audit')
 
             /* 侧栏会话检索框：截一张「输入了搜不到的词」的状态 ——
                这个状态最容易退化成空列表（被读成「会话没了」），必须肉眼可见。 */
@@ -7141,6 +7394,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             const upDark = await w.webContents.executeJavaScript(
               `(async () => {
                  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 ${OPEN_SETTINGS_JS}
                  document.documentElement.setAttribute('data-theme', 'dark')
                  await sleep(420)
                  const block = document.querySelector('.up-block')
@@ -7163,11 +7417,64 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             console.log('[shot] update dark=' + JSON.stringify(upDark))
             await capture('01d-update-dark')
             /* 🔴 输入框的底色与文字色在深色下必须不同 —— 相同就是「看不见自己填了什么」，
-               这类问题在浅色下完全正常，只有实测深色才抓得到。 */
-            if (upDark && upDark.inputBg && upDark.inputBg === upDark.inputFg) {
+               这类问题在浅色下完全正常，只有实测深色才抓得到。
+               🔴 **量不到就必须报错，不能报 pass**：这一步曾经因为前置步骤把设置面板
+                  关掉了而量到一串空字符串，却照样打印「对比度检查=pass」——
+                  一项永远测不到缺陷的检查，等于根本没写。 */
+            if (!upDark || !upDark.inputBg || !upDark.inputFg) {
+              shotProblems.push('深色对比度探针没测到更新地址输入框（面板没打开？）—— 这项检查等于没做')
+            } else if (upDark.inputBg === upDark.inputFg) {
               shotProblems.push('深色下更新地址输入框底色与文字色相同（' + upDark.inputBg + '）—— 看不清填了什么')
             } else {
-              console.log('[shot] update dark 对比度检查=pass（bg=' + (upDark && upDark.inputBg) + ' / fg=' + (upDark && upDark.inputFg) + '）')
+              console.log('[shot] update dark 对比度检查=pass（bg=' + upDark.inputBg + ' / fg=' + upDark.inputFg + '）')
+            }
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
+
+            /* 留痕区在深色下的对比度实测。
+               ⚠️ 这一段特别值得实测：`.dm-warn` 用的是 warn 系的半透明底色，
+                  浅色下没问题，深色下很容易出现「浅底 + 浅字」直接糊掉。 */
+            const dmDark = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 ${OPEN_SETTINGS_JS}
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await sleep(420)
+                 const block = document.querySelector('.dm-block')
+                 if (block) block.scrollIntoView({ block: 'center' })
+                 await sleep(300)
+                 const warn = document.querySelector('.dm-warn')
+                 const lead = document.querySelector('.dm-lead')
+                 const hint = document.querySelector('.dm-hint')
+                 const kind = document.querySelector('.dm-kind')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   warnBg: warn ? getComputedStyle(warn).backgroundColor : '',
+                   warnFg: warn ? getComputedStyle(warn).color : '',
+                   leadFg: lead ? getComputedStyle(lead).color : '',
+                   hintFg: hint ? getComputedStyle(hint).color : '',
+                   kindBg: kind ? getComputedStyle(kind).backgroundColor : '',
+                   kindFg: kind ? getComputedStyle(kind).color : '',
+                 }
+               })()`,
+            )
+            console.log('[shot] audit dark=' + JSON.stringify(dmDark))
+            await capture('01g-audit-dark')
+            /* 🔴 底色与文字色相同 = 看不见。浅色下正常、只有深色才露馅，必须实测。
+               🔴 量不到同样是**失败**，不是「跳过」。 */
+            if (!dmDark || !dmDark.warnBg || !dmDark.warnFg || !dmDark.kindBg || !dmDark.kindFg) {
+              shotProblems.push('深色对比度探针没测到留痕区（面板没打开？）—— 这项检查等于没做')
+            } else {
+              for (const [label, bg, fg] of [
+                ['留痕警示框', dmDark.warnBg, dmDark.warnFg],
+                ['留痕类型标签', dmDark.kindBg, dmDark.kindFg],
+              ]) {
+                if (bg === fg) shotProblems.push('深色下' + label + '底色与文字色相同（' + bg + '）—— 看不清')
+              }
+              if (!shotProblems.some((p) => p.includes('留痕'))) {
+                console.log('[shot] audit dark 对比度检查=pass（warn bg=' + dmDark.warnBg + ' / fg=' + dmDark.warnFg + '）')
+              }
             }
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
