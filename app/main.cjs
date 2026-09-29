@@ -4350,14 +4350,14 @@ async function runLocalTask(taskId) {
       localTaskStore.record(taskId, { ok: true, summary: full.slice(0, 800), durationMs: Date.now() - startedAt })
       localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
       // 完整产物投进收件箱：运行记录只留 800 字摘要，收件箱留全文，供老板批量处置
-      inboxStore.add({ source: task.name, sourceId: taskId, title: task.name, text: full, ok: true })
+      inboxStore.add({ source: task.name, sourceId: taskId, kind: 'task', title: task.name, text: full, ok: true })
       notify({ title: '定时任务完成', body: task.name + '：已投递到收件箱', level: 'success' })
     } catch (error) {
       const message = String((error && error.message) || error)
       localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
       localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
       // 失败也投递：老板不该去翻运行记录才能发现出事了
-      inboxStore.add({ source: task.name, sourceId: taskId, title: task.name + '（失败）', text: message, ok: false })
+      inboxStore.add({ source: task.name, sourceId: taskId, kind: 'task', title: task.name + '（失败）', text: message, ok: false })
       notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
     }
     return
@@ -4381,7 +4381,7 @@ async function runLocalTask(taskId) {
     const message = String((error && error.message) || error)
     localTaskStore.record(taskId, { ok: false, error: message, durationMs: Date.now() - startedAt })
     localTaskStore.setNext(taskId, computeNextRun(task, Date.now()))
-    inboxStore.add({ source: task.name, sourceId: taskId, title: task.name + '（失败）', text: message, ok: false })
+    inboxStore.add({ source: task.name, sourceId: taskId, kind: 'task', title: task.name + '（失败）', text: message, ok: false })
     notify({ title: '定时任务失败', body: task.name + '：' + message, level: 'error' })
   }
 }
@@ -4412,7 +4412,7 @@ async function resumeJob(jobId) {
     await jobRunner.resume(jobId)
   } catch (error) {
     const message = String((error && error.message) || error)
-    inboxStore.add({ source: '后台作业', sourceId: jobId, title: '作业恢复失败', text: message, ok: false })
+    inboxStore.add({ source: '后台作业', sourceId: jobId, kind: 'job', title: '作业恢复失败', text: message, ok: false })
     notify({ title: '作业恢复失败', body: message, level: 'error' })
   }
 }
@@ -4540,6 +4540,17 @@ ipcMain.handle('tasks:runNow', (_e, id) => {
 ipcMain.handle('inbox:list', () => {
   requireUser()
   return inboxStore.list()
+})
+
+/** 按来源类型分组（界面用）。只读，不改状态。 */
+ipcMain.handle('inbox:groups', (_e, status) => {
+  requireUser()
+  return inboxStore.groups(status)
+})
+
+/** 各来源类型的待处置条数 */
+ipcMain.handle('inbox:pendingByKind', () => {
+  return currentUser ? inboxStore.pendingByKind() : []
 })
 
 /** 待处置条数（侧边栏角标）。未登录时返回 0 而不是抛错，避免界面一上来就报错 */
@@ -4801,6 +4812,25 @@ ipcMain.handle('team:run', async (event, payload) => {
       console.warn('[团队记录] 落盘失败：' + ((e && e.message) || e))
     }
 
+
+    /* 汇总结论也投进收件箱：联合会话可能跑很久，老板不必守着界面等。
+       ⚠️ 只投**汇总结论**（失败时投原因），不投每个成员的全文 ——
+       收件箱是批量处置入口，塞进 N 份成员报告只会让老板更难扫。
+       完整成员输出仍在「执行记录」里可查，两者互不替代。 */
+    try {
+      const teamSource = (resolved.team && resolved.team.name) || '联合团队'
+      const body = (report.summary && report.summary.text) || ''
+      inboxStore.add({
+        source: teamSource,
+        sourceId: 'team-' + Date.now(),
+        kind: 'team',
+        title: teamSource + (report.ok ? ' · 联合会话结论' : ' · 联合会话失败'),
+        text: report.ok ? (body || '（本次没有生成汇总）') : (report.stopReason || '所有成员都没能给出结果'),
+        ok: !!report.ok,
+      })
+    } catch (e) {
+      console.warn('[团队] 投递收件箱失败：' + ((e && e.message) || e))
+    }
     return {
       ok: report.ok,
       report,
@@ -5585,14 +5615,21 @@ app.whenReady().then(async () => {
                // 用 waitFor 等选择页而不是固定 sleep：打包/开发时序不同。
                roleScreenShown = await waitFor(() => q('.role-select-screen'), 4000)
                if (roleScreenShown) {
+                 /* 🔴 必须等**卡片真的渲染出来**再点，不能只等外层容器。
+                    容器是同步渲染的，卡片要等 industryRoleList() 这次异步 IPC 回来
+                    才有 —— 只等容器就会拿到 null、点不到、rolePicked 永远是 false，
+                    表现为界面停在选角色页，而后续所有断言连坐失败。
+                    这是本机实测到的间歇性失败（约 1/3 概率），不是被测代码的问题。 */
+                 const cardReady = await waitFor(() => document.querySelector('.role-card'), 5000)
                  const roleCard = document.querySelector('.role-card')
-                 if (roleCard) {
+                 if (cardReady && roleCard) {
                    roleCard.click()
                    rolePicked = true
                  }
                }
-               // 等主界面出现，而不是固定 1 秒
-               await waitFor(() => document.querySelector('.app'), 8000)
+               // 等主界面出现，而不是固定 1 秒。
+               // 8 秒不够：选角色要走一次 IPC + 一次 React 状态切换，冷启动时会更慢。
+               await waitFor(() => document.querySelector('.app'), 12000)
                if (!formReady || !submitReady || !registerClicked) {
                  registerDiag =
                    'boot{' + bootDiag + '}' +
@@ -5609,6 +5646,17 @@ app.whenReady().then(async () => {
                      .join(' | ') +
                    ']' +
                    ' buttons=[' + buttonLabels().join(' | ') + ']'
+               }
+               /* 🔴 注册点成功了、主界面却没出来 —— 最可能的落点就是卡在选角色页。
+                  这里单独记一笔，命名具体原因。不然下次再出现只会看到
+                  auth_flow 里一串 false，得从头查一遍（这次花了很久）。 */
+               if (registerClicked && !document.querySelector('.app')) {
+                 registerDiag +=
+                   ' | STUCK_AFTER_REGISTER roleScreen=' + roleScreenShown +
+                   ' rolePicked=' + rolePicked +
+                   ' cards=' + document.querySelectorAll('.role-card').length +
+                   ' roleErr=' +
+                   ((document.querySelector('.role-select-card .test-result') || {}).textContent || '')
                }
              }
 
@@ -7779,6 +7827,118 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
             }
             await capture('01i-local-mode')
+
+            /* 收件箱 · 按来源类型分组（本单元新增）。
+               ⚠️ 这里必须**先造数据**：冒烟环境里没有真实投递，
+                  不造数据就会量到空列表 → 「分组正确」变成对空东西的断言（假绿）。
+               造数据走 store 直写（不花 token），与 team-runs seed 同一套做法。 */
+            const inboxSeed = (() => {
+              const was = typeof inboxStore.count === 'function' ? inboxStore.count() : null
+              const seeds = [
+                { source: '每日简报', sourceId: 'task-seed-1', kind: 'task', title: '每日简报（成功）', text: '定时任务产物。', ok: true },
+                { source: '后台作业', sourceId: 'job-seed-1', kind: 'job', title: '后台作业产物', text: '作业产出内容。', ok: true },
+                /* 🔴 关键：这条**不带 kind 字段**，必须走推断分支。
+                   带 kind 的话，全等/includes 哪种实现都「正确」——
+                   断言就变成对不在场的东西下结论（假绿，实测踩过一次）。
+                   source 里**含**「后台作业」但**不等**它 ⇒ 必须落在「定时任务」。
+                   写成 includes 的实现会把它错分到后台作业组。 */
+                { source: '后台作业汇总', sourceId: 'task-seed-2', title: '后台作业汇总任务', text: '含关键词的任务产物。', ok: true },
+                /* 认不出来的来源（不带 kind、sourceId 无前缀）⇒ 必须落「其它来源」，
+                   不能被硬塞进某个具体类型 */
+                { source: '不知从哪来的东西', sourceId: 'misc-seed-1', title: '未归类产物', text: '认不出来的来源。', ok: true },
+                /* 旧数据：没有 kind 字段，靠 sourceId 前缀推断为联合会话 */
+                { source: '法务 + 财务', sourceId: 'team-seed-1', title: '联合会话结论', text: '汇总结论。', ok: true },
+              ]
+              let added = 0
+              for (const sd of seeds) {
+                try { inboxStore.add(sd); added += 1 } catch (e) { console.error('[shot] 收件箱造数据失败：' + ((e && e.message) || e)) }
+              }
+              return { was, added, now: typeof inboxStore.count === 'function' ? inboxStore.count() : null }
+            })()
+            console.log('[shot] inbox seed=' + JSON.stringify(inboxSeed))
+
+            const inboxGroups = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 /* 关掉设置面板（上一步刻意没关），回到主区 */
+                 const closePanel = document.querySelector('.panel .icon-btn.plain')
+                 if (closePanel) { closePanel.click(); await sleep(260) }
+                 /* 点侧栏「收件箱」。按 .menu-label 文本找，不按容器类名 */
+                 const btn = [...document.querySelectorAll('.menu-item')]
+                   .find((b) => ((b.querySelector('.menu-label') || {}).textContent || '').trim().includes('收件箱'))
+                 if (!btn) return { opened: false }
+                 btn.click()
+                 await sleep(560)
+                 const list = document.querySelector('.inbox-list')
+                 const groups = [...document.querySelectorAll('.inbox-group')]
+                 const out = {
+                   opened: true,
+                   viewmode: list ? list.getAttribute('data-viewmode') : null,
+                   groupcount: groups.length,
+                   kinds: groups.map((g) => g.getAttribute('data-kind')),
+                   labels: groups.map((g) => ((g.querySelector('.inbox-group-label') || {}).textContent || '').trim()),
+                   counts: groups.map((g) => g.querySelectorAll('.inbox-item').length),
+                   /* 每组的标题，用来确认「含关键词的那条」落对了组 */
+                   titles: groups.map((g) =>
+                     [...g.querySelectorAll('.inbox-item-title')].map((t) => (t.textContent || '').replace(/^失败/, '').trim()),
+                   ),
+                   /* 组内全选：每组头部的 checkbox 个数 */
+                   groupChecks: groups.filter((g) => g.querySelector('.inbox-group-head input[type=checkbox]')).length,
+                 }
+                 return out
+               })()`,
+            )
+            console.log('[shot] inbox groups=' + JSON.stringify(inboxGroups))
+            if (!inboxGroups || inboxGroups.opened !== true) {
+              shotProblems.push('收件箱分组探针没打开收件箱面板 —— 这项检查等于没做')
+            } else if (!Array.isArray(inboxGroups.kinds) || inboxGroups.kinds.length === 0) {
+              shotProblems.push('收件箱没有渲染出任何来源分组（量不到 = 失败，不是跳过）')
+            } else {
+              if (inboxGroups.viewmode !== 'kind') {
+                shotProblems.push('收件箱默认视图不是「按来源分组」（data-viewmode=' + inboxGroups.viewmode + '）')
+              }
+              if (inboxGroups.groupChecks !== inboxGroups.groupcount) {
+                shotProblems.push('有分组的组头缺少「组内全选」复选框：' + inboxGroups.groupChecks + '/' + inboxGroups.groupcount)
+              }
+              const kIdx = inboxGroups.kinds.indexOf('task')
+              const jIdx = inboxGroups.kinds.indexOf('job')
+              if (kIdx < 0 || jIdx < 0) {
+                shotProblems.push('收件箱缺少「定时任务」或「后台作业」分组：' + inboxGroups.kinds.join('/'))
+              } else {
+                if (kIdx > jIdx) shotProblems.push('分组顺序不对：定时任务应排在后台作业之前（KIND_ORDER）')
+                const taskTitles = inboxGroups.titles[kIdx] || []
+                const jobTitles = inboxGroups.titles[jIdx] || []
+                if (!taskTitles.some((t) => t.includes('后台作业汇总'))) {
+                  shotProblems.push('🔴 source 含「后台作业」的任务没落在定时任务组 —— 说明用了 includes 而不是全等')
+                }
+                if (jobTitles.some((t) => t.includes('后台作业汇总'))) {
+                  shotProblems.push('🔴 「后台作业汇总」任务出现在了后台作业组里')
+                }
+              }
+              const tIdx = inboxGroups.kinds.indexOf('team')
+              if (tIdx < 0) {
+                shotProblems.push('旧数据（没有 kind 字段、只有 team- 前缀的 sourceId）没有被推断为「联合会话」分组')
+              }
+              /* 认不出来的来源必须落在 other 组（不猜）。other 必须排在最后。 */
+              const oIdx = inboxGroups.kinds.indexOf('other')
+              if (oIdx < 0) {
+                shotProblems.push('旧数据里认不出来的来源没有被归到「其它来源」分组 —— 可能被硬塞进了某个具体类型')
+              } else if (oIdx !== inboxGroups.kinds.length - 1) {
+                shotProblems.push('「其它来源」组没有排在最后（KIND_ORDER 要求 other 兜底在末尾）')
+              }
+              /* 🔴 这条才是真正钉「全等而不是 includes」的：
+                 不带 kind、source 含关键词但不等它 —— 必须落「定时任务」。
+                 只断言「汇总某条在定时任务组里」会被带 kind 的种子蒙混过去。 */
+              const rawTitles = inboxGroups.titles[kIdx < 0 ? -1 : kIdx] || []
+              const otherTitles = oIdx >= 0 ? inboxGroups.titles[oIdx] || [] : []
+              if (!rawTitles.some((t) => t.includes('后台作业汇总任务'))) {
+                shotProblems.push('🔴 不带 kind、source 含「后台作业」的条目没落在定时任务组')
+              }
+              if (otherTitles.some((t) => t.includes('后台作业汇总任务'))) {
+                shotProblems.push('🔴 不带 kind、source 含「后台作业」的条目被错分到了其它来源组')
+              }
+            }
+            await capture('01j-inbox-groups')
 
             // 会话「⋯」菜单：本次新增的交互，单独截一张
             await w.webContents.executeJavaScript(

@@ -17,12 +17,41 @@ interface InboxItem {
   id: string
   source: string
   sourceId: string | null
+  /** 来源类型（受控枚举）。旧数据可能没有，此时由 source/sourceId 推断。 */
+  kind?: string
   title: string
   text: string
   ok: boolean
   status: 'pending' | 'accepted' | 'rejected'
   createdAt: number
   decidedAt: number | null
+}
+
+/* ---------------- 来源类型（与 app/inbox-kind.cjs 保持一致） ----------------
+   为什么界面里还留一份：kind 是**纯展示用**的派生值，主进程分组接口
+   （inbox:groups）已经在做同一件事；这里保留最小实现是为了让「按类型分组」
+   在接口不可用（老版本 / 打不开 IPC）时仍能工作，不至于整块空掉。
+   ⚠️ 规则改动必须**两边同时改**，并有 test/inbox-kind.test.cjs 钉住主进程那份。 */
+const KIND_ORDER = ['approval', 'task', 'job', 'team', 'other'] as const
+const KIND_LABEL: Record<string, string> = {
+  approval: '待批动作',
+  task: '定时任务',
+  job: '后台作业',
+  team: '联合会话',
+  other: '其它来源',
+}
+
+/** 兜底推断：拿不准就归「其它来源」，**不猜**成某个具体类型 */
+function inferKind(item: InboxItem): string {
+  const k = String(item.kind || '').trim().toLowerCase()
+  if ((KIND_ORDER as readonly string[]).includes(k)) return k
+  const sid = String(item.sourceId || '')
+  if (/^team-/i.test(sid)) return 'team'
+  if (/^job/i.test(sid)) return 'job'
+  if (/^task/i.test(sid)) return 'task'
+  // ⚠️ 全等而不是 includes —— 用户完全可能把定时任务命名成「后台作业汇总」
+  if (String(item.source || '').trim() === '后台作业') return 'job'
+  return 'other'
 }
 
 /**
@@ -51,6 +80,9 @@ const FILTERS: Array<[Filter, string]> = [
   ['all', '全部'],
 ]
 
+/** 全部 / 按来源类型分组 —— 分组是给「批量扫一类」用的 */
+type ViewMode = 'flat' | 'kind'
+
 const STATUS_LABEL: Record<string, string> = {
   pending: '待处置',
   accepted: '已采纳',
@@ -73,6 +105,7 @@ export function InboxPanel({ onClose, onChanged }: { onClose: () => void; onChan
   const [notice, setNotice] = useState('')
   const [approvals, setApprovals] = useState<ApprovalItem[]>([])
   const [apprSelected, setApprSelected] = useState<Set<string>>(new Set())
+  const [viewMode, setViewMode] = useState<ViewMode>('kind')
 
   const loadApprovals = useCallback(async () => {
     const api = window.fenghou
@@ -114,6 +147,41 @@ export function InboxPanel({ onClose, onChanged }: { onClose: () => void; onChan
     [items, filter],
   )
   const pendingCount = items.filter((i) => i.status === 'pending').length
+
+  /**
+   * 按来源类型分组（在**已筛选**的可见项之上再分）。
+   * 空组不出现；顺序固定为 KIND_ORDER（待批动作 → 定时任务 → 后台作业 →
+   * 联合会话 → 其它），保证「批量扫一类」时同一个类型永远在同一位置。
+   */
+  const kindGroups = useMemo(() => {
+    const buckets = new Map<string, InboxItem[]>()
+    for (const item of visible) {
+      const k = inferKind(item)
+      const arr = buckets.get(k)
+      if (arr) arr.push(item)
+      else buckets.set(k, [item])
+    }
+    return KIND_ORDER.filter((k) => buckets.has(k)).map((k) => ({
+      kind: k,
+      label: KIND_LABEL[k] || k,
+      items: buckets.get(k) as InboxItem[],
+    }))
+  }, [visible])
+
+  /** 组内全选：只勾/取消**这一组**的可见项，绝不波及别的组 */
+  const groupChecked = (g: InboxItem[]) =>
+    g.length > 0 && g.every((i) => selected.has(i.id))
+  const toggleGroup = (g: InboxItem[]) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      const on = groupChecked(g)
+      for (const i of g) {
+        if (on) next.delete(i.id)
+        else next.add(i.id)
+      }
+      return next
+    })
+  }
 
   const toggleSel = (id: string) => {
     setSelected((prev) => {
@@ -196,6 +264,33 @@ export function InboxPanel({ onClose, onChanged }: { onClose: () => void; onChan
     })
   }
 
+  /** 单条渲染。平铺与分组两种视图共用一份 —— 避免两处样式/行为漂移 */
+  const renderItem = (item: InboxItem) => {
+    const open = expanded === item.id
+    return (
+      <div key={item.id} className={`inbox-item ${item.status} ${open ? 'open' : ''}`}>
+        <div className="inbox-item-head">
+          <label className="inbox-check">
+            <input type="checkbox" checked={selected.has(item.id)} onChange={() => toggleSel(item.id)} />
+          </label>
+          <button className="inbox-item-main" onClick={() => setExpanded(open ? null : item.id)}>
+            <span className="inbox-item-title">
+              {!item.ok && <em className="inbox-fail">失败</em>}
+              {item.title}
+            </span>
+            <span className="inbox-item-meta">
+              {item.source ? item.source + ' · ' : ''}
+              {fmtTime(item.createdAt)}
+              {' · '}
+              {STATUS_LABEL[item.status]}
+            </span>
+          </button>
+        </div>
+        {open && <pre className="inbox-item-text">{item.text || '（无内容）'}</pre>}
+      </div>
+    )
+  }
+
   return (
     <div className="inbox-panel">
       <div className="inbox-head">
@@ -269,6 +364,16 @@ export function InboxPanel({ onClose, onChanged }: { onClose: () => void; onChan
             <span className="inbox-tab-count">{countOf(f)}</span>
           </button>
         ))}
+        <div className="spacer" />
+        {/* 视图切换：来源类型多了以后，「按类型分组」比平铺更好扫 */}
+        <button
+          className={`inbox-viewbtn ${viewMode === 'kind' ? 'active' : ''}`}
+          onClick={() => setViewMode(viewMode === 'kind' ? 'flat' : 'kind')}
+          data-viewmode={viewMode}
+          title="在「按来源类型分组」和「平铺列表」之间切换"
+        >
+          {viewMode === 'kind' ? '按来源分组' : '平铺列表'}
+        </button>
       </div>
 
       {visible.length > 0 && (
@@ -293,7 +398,7 @@ export function InboxPanel({ onClose, onChanged }: { onClose: () => void; onChan
 
       {notice && <div className="inbox-notice">{notice}</div>}
 
-      <div className="inbox-list">
+      <div className="inbox-list" data-viewmode={viewMode} data-groupcount={kindGroups.length}>
         {loading && <div className="inbox-empty">正在读取…</div>}
         {!loading && visible.length === 0 && (
           <div className="inbox-empty">
@@ -302,31 +407,27 @@ export function InboxPanel({ onClose, onChanged }: { onClose: () => void; onChan
               : '这个分类下暂时没有内容。'}
           </div>
         )}
-        {visible.map((item) => {
-          const open = expanded === item.id
-          return (
-            <div key={item.id} className={`inbox-item ${item.status} ${open ? 'open' : ''}`}>
-              <div className="inbox-item-head">
+        {!loading && viewMode === 'flat' && visible.map((item) => renderItem(item))}
+        {!loading &&
+          viewMode === 'kind' &&
+          kindGroups.map((g) => (
+            <div className="inbox-group" key={g.kind} data-kind={g.kind}>
+              <div className="inbox-group-head">
                 <label className="inbox-check">
-                  <input type="checkbox" checked={selected.has(item.id)} onChange={() => toggleSel(item.id)} />
+                  <input
+                    type="checkbox"
+                    checked={groupChecked(g.items)}
+                    onChange={() => toggleGroup(g.items)}
+                  />
                 </label>
-                <button className="inbox-item-main" onClick={() => setExpanded(open ? null : item.id)}>
-                  <span className="inbox-item-title">
-                    {!item.ok && <em className="inbox-fail">失败</em>}
-                    {item.title}
-                  </span>
-                  <span className="inbox-item-meta">
-                    {item.source ? item.source + ' · ' : ''}
-                    {fmtTime(item.createdAt)}
-                    {' · '}
-                    {STATUS_LABEL[item.status]}
-                  </span>
-                </button>
+                <span className="inbox-group-label">{g.label}</span>
+                <span className="inbox-group-count">{g.items.length}</span>
+                <div className="spacer" />
+                {/* 组内批量：勾选顺序仍走同一套 selected，处置仍是一次 decide */}
               </div>
-              {open && <pre className="inbox-item-text">{item.text || '（无内容）'}</pre>}
+              {g.items.map((item) => renderItem(item))}
             </div>
-          )
-        })}
+          ))}
       </div>
     </div>
   )

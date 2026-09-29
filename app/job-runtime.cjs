@@ -175,6 +175,8 @@ function createJobRunner(deps) {
     if (deliver) {
       deliver({
         source: job.title || '后台作业',
+        sourceId: job.jobId,
+        kind: 'job',
         title: `${job.title || '后台作业'}（等待批准）`,
         text:
           `作业跑到工具调用处停下了，等你批准后才继续。\n\n待批准的动作（${list.length} 项）：\n` +
@@ -211,6 +213,8 @@ function createJobRunner(deps) {
         if (deliver) {
           deliver({
             source: job.title || '后台作业',
+            sourceId: job.jobId,
+            kind: 'job',
             title: job.title || '后台作业',
             text: text || '（作业没有产出内容）',
             ok: true,

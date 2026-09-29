@@ -2729,6 +2729,31 @@ button.runtime-card { cursor: pointer; }
 }
 .inbox-tab.active .inbox-tab-count { background: var(--accent); color: #fff; }
 
+/* 视图切换（按来源分组 / 平铺列表）。放在标签行右端，用 .spacer 顶开 */
+.inbox-tabs .spacer { flex: 1; }
+.inbox-viewbtn {
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px dashed var(--border-strong); background: transparent;
+  color: var(--text-3); font-size: var(--fs-xs); cursor: pointer;
+}
+.inbox-viewbtn:hover { color: var(--text-2); border-color: var(--accent-border); }
+.inbox-viewbtn.active { border-style: solid; border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
+
+/* 分组块。⚠️ 用 flex 列而不是 grid —— 分组的子项高度不齐，grid 默认 stretch 会拉高矮元素 */
+.inbox-group { display: flex; flex-direction: column; gap: 8px; }
+.inbox-group + .inbox-group { margin-top: 6px; }
+.inbox-group-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 2px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.inbox-group-label { font-size: var(--fs-sm); color: var(--text-2); font-weight: 600; }
+.inbox-group-count {
+  min-width: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--panel-3); color: var(--text-2);
+  font-size: var(--fs-2xs); line-height: 16px; text-align: center;
+}
+
 .inbox-bulkbar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 8px 12px; border: 1px solid var(--border);

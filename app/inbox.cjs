@@ -24,6 +24,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const kindUtil = require('./inbox-kind.cjs')
 
 const MAX_ITEMS = 200
 const MAX_TEXT = 20000
@@ -84,7 +85,7 @@ class InboxStore {
   _normalize(i) {
     const src = i && typeof i === 'object' ? i : {}
     const status = src.status === ACCEPTED || src.status === REJECTED ? src.status : PENDING
-    return {
+    const base = {
       id: String(src.id || nextId()),
       source: String(src.source || '').slice(0, MAX_SOURCE),
       sourceId: src.sourceId ? String(src.sourceId) : null,
@@ -95,6 +96,13 @@ class InboxStore {
       createdAt: typeof src.createdAt === 'number' ? src.createdAt : Date.now(),
       decidedAt: typeof src.decidedAt === 'number' ? src.decidedAt : null,
     }
+    /* 来源类型：**落盘时不存推断结果**，只存投递方显式给出的（合法才存）。
+       为什么：① 推断规则将来可能改（多了投递方、改了前缀），存下来的旧推断
+       会让「列表」与「分组」永远对不上；② 让 kind 保持「投递方声明」的语义，
+       推断只是读时的兜底。取值统一走 inbox-kind.inferKind()。 */
+    const declared = kindUtil.normalizeKind(src.kind)
+    if (declared) base.kind = declared
+    return base
   }
 
   /** @param {string} [status] 不传返回全部 */
@@ -107,9 +115,33 @@ class InboxStore {
     return this.items.find((i) => i.id === id) || null
   }
 
+  /** 总条数（冒烟造数据时用，判断「确实写进去了」） */
+  count() {
+    return this.items.length
+  }
+
   /** 待处置条数（侧边栏角标用） */
   pendingCount() {
     return this.items.reduce((n, i) => (i.status === PENDING ? n + 1 : n), 0)
+  }
+
+  /** 某条的来源类型（旧数据走推断）。永远返回受控值，不返 undefined。 */
+  kindOf(id) {
+    const it = this.get(id)
+    return it ? kindUtil.inferKind(it) : kindUtil.KIND_OTHER
+  }
+
+  /**
+   * 按来源类型分组（界面用）。**只读**，不改状态。
+   * @param {string} [status] 先按状态过滤再分组
+   */
+  groups(status) {
+    return kindUtil.groupByKind(this.list(status))
+  }
+
+  /** 各来源类型的待处置条数 */
+  pendingByKind() {
+    return kindUtil.pendingByKind(this.items)
   }
 
   /** 投递一项。总是以「待处置」进入，最新的排最前。 */
@@ -161,4 +193,4 @@ class InboxStore {
   }
 }
 
-module.exports = { InboxStore, PENDING, ACCEPTED, REJECTED }
+module.exports = { InboxStore, PENDING, ACCEPTED, REJECTED, KIND_META: kindUtil.KIND_META }

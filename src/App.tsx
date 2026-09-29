@@ -619,6 +619,10 @@ interface FenghouApi {
   /* 异步收件箱：后台作业产物归集，批量处置（只标记，不执行动作） */
   inboxList: () => Promise<unknown>
   inboxCount: () => Promise<unknown>
+  /** 按来源类型分组（只读） */
+  inboxGroups: (status?: string) => Promise<unknown>
+  /** 各来源类型的待处置条数 */
+  inboxPendingByKind: () => Promise<unknown>
   inboxDecide: (ids: string[], decision: 'accepted' | 'rejected') => Promise<unknown>
   inboxRemove: (ids: string[]) => Promise<unknown>
   /** 待批动作（延期审批）：后台作业跑到工具调用处停下来等你点头 */

@@ -162,6 +162,8 @@ const api = {
      ⚠️ inboxDecide 只标记「采纳 / 驳回」，不会执行任何动作。 */
   inboxList: () => ipcRenderer.invoke('inbox:list'),
   inboxCount: () => ipcRenderer.invoke('inbox:count'),
+  inboxGroups: (status) => ipcRenderer.invoke('inbox:groups', status),
+  inboxPendingByKind: () => ipcRenderer.invoke('inbox:pendingByKind'),
   inboxDecide: (ids, decision) => ipcRenderer.invoke('inbox:decide', ids, decision),
   inboxRemove: (ids) => ipcRenderer.invoke('inbox:remove', ids),
 
