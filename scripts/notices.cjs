@@ -18,38 +18,85 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
+/* 🔴 判定逻辑抽在 app/license-gate.cjs（纯函数、可单测）。
+   本脚本只负责「读磁盘 + 生成清单 + 按判定结果定退出码」。 */
+const gate = require('../app/license-gate.cjs')
+
 const root = path.resolve(__dirname, '..')
 const nodeModules = path.join(root, 'node_modules')
+
+/* 用法：
+ *   node scripts/notices.cjs           生成清单（总是退出 0）
+ *   node scripts/notices.cjs --check   生成清单 + 合规检查（有阻断项则退出 1）
+ *
+ * 🔴 为什么默认不拦：这个脚本也被用来**刷新清单文件**，
+ *    那时未声明许可证只是待办事项，不该让命令失败。
+ *    发布流程显式带 `--check`，那里才必须拦住。
+ */
+const CHECK_MODE = process.argv.includes('--check')
+
+/**
+ * 按 Node 的**真实解析顺序**定位一个包。
+ *
+ * 🔴 为什么不能只看顶层 `node_modules/<name>`：
+ *   npm 在版本冲突时会把副本**嵌套安装**到依赖者下面，例如
+ *   `exceljs` 要 `unzipper@^0.10`、别处要 `0.12` 时，会出现
+ *   `node_modules/exceljs/node_modules/unzipper`。
+ *   只看顶层会漏掉嵌套副本 —— 实测踩到过：去掉 overrides 后
+ *   `buffers` 复活在嵌套层，而脚本仍报「221 → 214、检查通过」，
+ *   **闸门在最该拦的时候放行了**。漏检比误报危险得多。
+ *
+ * 解析顺序与 Node 一致：从 fromDir 起逐级向上找 node_modules。
+ * @param {string} name 包名（不支持 scope 的斜杠路径拆分，交给 path 处理）
+ * @param {string} fromDir 从哪个目录开始找（默认顶层）
+ * @returns {string|null} 包目录绝对路径
+ */
+function resolvePkgDir(name, fromDir) {
+  let dir = fromDir || root
+  while (true) {
+    const candidate = path.join(dir, 'node_modules', name)
+    if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
 
 /** 从 package.json 出发，递归收集生产依赖（含传递依赖） */
 function collectProductionDeps() {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-  const seen = new Map() // name -> version
-  const queue = Object.keys(pkg.dependencies || {})
+  /* key 用「包目录相对路径」而不是包名 ——
+     同名包可能有多个副本（版本不同），按名去重会漏掉其中一个。
+     这同样是为了不放过嵌套副本。 */
+  const seen = new Map() // dirKey -> {name, version}
+  const queue = Object.keys(pkg.dependencies || []).map((name) => ({ name, fromDir: root }))
+  // 顶层直接依赖也走一遍
 
   while (queue.length > 0) {
-    const name = queue.shift()
-    if (seen.has(name)) continue
+    const { name, fromDir } = queue.shift()
 
-    const dir = path.join(nodeModules, name)
-    const pj = path.join(dir, 'package.json')
-    if (!fs.existsSync(pj)) continue
+    const dir = resolvePkgDir(name, fromDir)
+    if (!dir) continue
+
+    const dirKey = path.relative(root, dir).replace(/\\/g, '/')
+    if (seen.has(dirKey)) continue
 
     let meta
     try {
-      meta = JSON.parse(fs.readFileSync(pj, 'utf8'))
+      meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
     } catch {
       continue
     }
-    seen.set(name, meta.version || 'unknown')
+    seen.set(dirKey, { name, version: (meta.version || 'unknown'), dir })
 
-    // 依赖的依赖同样需要署名
+    // 依赖的依赖同样需要署名 —— 从**本包所在目录**继续向上解析，
+    // 才能找到它自己那份嵌套副本。
     for (const dep of Object.keys(meta.dependencies || {})) {
-      if (!seen.has(dep)) queue.push(dep)
+      queue.push({ name: dep, fromDir: dir })
     }
     // 可选依赖若已安装，也一并收录（它们同样会被打进产物）
     for (const dep of Object.keys(meta.optionalDependencies || {})) {
-      if (!seen.has(dep) && fs.existsSync(path.join(nodeModules, dep))) queue.push(dep)
+      if (resolvePkgDir(dep, dir)) queue.push({ name: dep, fromDir: dir })
     }
   }
 
@@ -84,8 +131,26 @@ const COPYLEFT = /^(A?GPL|LGPL|SSPL|OSL|CPL|EPL|MPL|CDDL)/i
  *
  * 新增条目前请先实际核实（读包内文件、查上游仓库、查发行版打包记录），
  * 并在 note 里写清依据 —— 不要凭印象填写。
+ *
+ * ⚠️ 这张表**不是豁免名单**：`risk` 填 `unknown` 仍然会被闸门拦住，
+ *    只有实际核实为可分发许可证（`risk: 'ok'`）才会放行。
  */
 const KNOWN_LICENSES = {
+  /* ✅ 已解决（2026-09-29）：不在依赖树里了，但记录保留，
+     因为「它为什么会进来」这个教训比结论更重要 —— 换个依赖可能又带进来。
+
+     原状：exceljs@4.4.0 → unzipper@0.10.14 → binary@0.3.0 → buffers@0.1.1。
+     buffers@0.1.1 包内无 license 字段、无 LICENSE 文件，上游仓库 404，无法查证；
+     且**实测在读取 .xlsx 时确实被 require**（写不加载、读加载），会随产物分发。
+
+     处置：package.json 加 `overrides: { "unzipper": "^0.12.5" }` 强升。
+     unzipper 0.12.x 的依赖链里已无 binary（因此无 buffers）。
+     该升级**刻意越过** exceljs 声明的 `^0.10.11` 范围，因此必须回归验证：
+     已实测 xlsx 读 / 写 / 往返均正常，中文单元格值正确，且 buffers 不再被加载；
+     冒烟 `extractor_cases` 亦通过。
+
+     ⚠️ 若将来放开这个 override，buffers 会随嵌套副本复活
+     （`exceljs/node_modules/unzipper`），本闸门会再次拦住发布。 */
   'buffers@0.1.1': {
     declared: '未声明',
     risk: 'unknown',
@@ -94,21 +159,27 @@ const KNOWN_LICENSES = {
       '上游仓库 github.com/substack/node-buffers 现已返回 404，无法查证。' +
       '作者 James Halliday 的其他包多为 MIT，但本包无法确认。' +
       '该包经实测在运行期确实被加载（exceljs → unzipper → binary → buffers），会随产物分发。' +
-      '发布前应人工评估，或改用不依赖 unzipper 的替代方案。',
+      '【2026-09-29 已通过 overrides 强升 unzipper 到 0.12.x 解决，不再出现在依赖树中；' +
+      '若它重新出现，说明 override 被移除或依赖链变化，应重新评估。】',
   },
 }
 
 function main() {
   const deps = collectProductionDeps()
-  const names = [...deps.keys()].sort((a, b) => a.localeCompare(b))
+  /* 按「包名 版本」排序展示；同名的多副本（嵌套）都保留，各自署名。 */
+  const entries = [...deps.entries()]
+    .map(([dirKey, info]) => ({ dirKey, ...info }))
+    .sort((a, b) => a.name.localeCompare(b.name) || String(a.version).localeCompare(String(b.version)))
 
   const rows = []
   const copyleftHits = []
   const missing = []
   const flagged = []
+  const gateInput = []
 
-  for (const name of names) {
-    const dir = path.join(nodeModules, name)
+  for (const entry of entries) {
+    const name = entry.name
+    const dir = entry.dir
     let meta = {}
     try {
       meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
@@ -116,7 +187,7 @@ function main() {
       /* 读不到就留空 */
     }
 
-    const version = deps.get(name)
+    const version = entry.version
     const declaredLicense = meta.license || (meta.licenses && meta.licenses[0] && meta.licenses[0].type) || ''
     const homepage = meta.homepage || (meta.repository && meta.repository.url) || ''
     const lic = readLicenseText(dir)
@@ -141,6 +212,18 @@ function main() {
       homepage,
       lic: override ? null : lic,
       override: override || null,
+    })
+
+    /* 喂给闸门的原始事实（不做判断，判断在 license-gate.cjs）。
+       ⚠️ 这里传 `license` 而不是 `declaredLicense`：人工核实表的结果
+       要进闸门（buffers 的「未声明」就在 override 里），
+       而闸门**不能**因为「人工填过」就放行 —— 它仍会识别占位串。 */
+    gateInput.push({
+      name,
+      version,
+      declaredLicense: license,
+      hasLicenseFile: Boolean(lic),
+      override: override ? { declared: override.declared, risk: override.risk, note: override.note } : null,
     })
   }
 
@@ -211,16 +294,50 @@ function main() {
 
   console.log('[notices] 已生成 ' + target)
   console.log('[notices] 组件总数：' + rows.length)
+
+  /* ---------------- 合规闸门 ----------------
+     此前这里只 console.warn，**退出码恒为 0** ——
+     发布脚本虽然调了它，却拦不住任何东西（检出 buffers 无许可证照样打包）。
+     现在判定走 app/license-gate.cjs，并据此决定退出码。 */
+  const report = gate.evaluate(gateInput)
+  const blocked = report.blocked
+
+  if (report.warnings.length > 0) {
+    console.log('[notices] 已豁免 ' + report.warnings.length + ' 个组件（人工确认过）：')
+    for (const w of report.warnings) console.log('[notices]   - ' + w.name + '@' + w.version + '：' + w.reason)
+  }
+
+  if (blocked.length > 0) {
+    console.warn('[notices] ⚠ ' + blocked.length + ' 个组件未通过许可检查：')
+    for (const b of blocked) {
+      console.warn('[notices]   - ' + b.name + '@' + b.version + ' [' + b.risk + '] ' + b.reason)
+    }
+    console.warn('[notices] 处理方式：替换该依赖，或在 scripts/notices.cjs 的 KNOWN_LICENSES 里')
+    console.warn('[notices] 留下**已核实**的结论（填 risk: "ok" 才算豁免，填 unknown 仍然会被拦）。')
+  } else {
+    console.log('[notices] ✅ 许可检查通过（' + rows.length + ' 个组件）')
+  }
+
   if (copyleftHits.length > 0) {
     console.warn('[notices] ⚠ 检出传染性许可证，闭源分发前必须人工确认：')
     for (const h of copyleftHits) console.warn('[notices]   - ' + h)
-  } else {
-    console.log('[notices] 未检出来自生产依赖的传染性许可证')
   }
   if (missing.length > 0) {
-    console.warn('[notices] ⚠ 以下组件既无 license 字段也无许可证文件，需人工确认：')
+    console.warn('[notices] ⚠ 以下组件既无 license 字段也无许可证文件：')
     for (const m of missing) console.warn('[notices]   - ' + m)
+  }
+
+  if (CHECK_MODE) {
+    const code = gate.exitCodeFor(report)
+    if (code !== 0) {
+      console.error('[notices] 许可检查未通过（--check），退出码 ' + code)
+    }
+    process.exit(code)
   }
 }
 
-main()
+/* 仅在被直接执行时跑 main()；被 require 时只导出函数，便于单测。
+   （require.main === module 是 Node 里判断「直接执行 vs 被引入」的标准做法） */
+if (require.main === module) main()
+
+module.exports = { collectProductionDeps, resolvePkgDir, readLicenseText, main }

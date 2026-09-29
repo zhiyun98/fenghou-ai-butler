@@ -7089,6 +7089,92 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] local_mode_cases=' + (lmFails.length === 0 ? 'pass' : 'FAIL(' + lmFails.length + ')'))
         for (const f of lmFails) console.error('[smoke]   ' + f)
 
+        /* ---- 许可合规闸门（发布前拦截未声明/传染性许可证的依赖）----
+           为什么要在冒烟里也测一遍：
+           ① 闸门决定**能不能发布**，它坏掉时没有任何界面会提示；
+           ② 真实踩到过「有观测、无闸门」—— notices.cjs 只 warn、退出码恒 0，
+              发布脚本虽然调了它却拦不住任何东西；
+           ③ 还踩到过收集器**漏检嵌套依赖**（只看顶层 node_modules），
+              导致闸门在最该拦的时候放行 —— 这类缺陷必须由断言守着。 */
+        const licFails = []
+        try {
+          const gate = require('./license-gate.cjs')
+          const noticesPath = path.join(__dirname, '..', 'scripts', 'notices.cjs')
+
+          // 判据：拿不到许可证 = 拦（不能默认放行）
+          if (gate.classifyPackage({ name: 'x', version: '1.0.0' }).blocked !== true) {
+            licFails.push('🔴 无许可证声明的组件未被拦住')
+          }
+          // 「未声明」占位串必须等同没有声明（buffers 的人工表就是写的这个）
+          if (gate.classifyPackage({ name: 'x', version: '1.0.0', declaredLicense: '未声明' }).blocked !== true) {
+            licFails.push('🔴 「未声明」被当成了有效声明，放行了')
+          }
+          // 传染性许可证 = 拦
+          if (gate.classifyPackage({ name: 'x', version: '1.0.0', declaredLicense: 'AGPL-3.0' }).blocked !== true) {
+            licFails.push('🔴 传染性许可证未被拦住')
+          }
+          // 双许可不误报（jszip 是 (MIT OR GPL-3.0-or-later)，不能一看到 GPL 就拦）
+          if (gate.classifyPackage({ name: 'jszip', version: '3.10.2', declaredLicense: '(MIT OR GPL-3.0-or-later)' }).blocked === true) {
+            licFails.push('🔴 双许可被误判为传染性 —— 会卡死发布')
+          }
+          // 拿不到报告 = 不能证明合规 = 拦
+          if (gate.exitCodeFor(null) !== 1) licFails.push('🔴 拿不到报告时未按不合规处理')
+
+          /* 🔴 发布脚本**必须**带 --check 调用 notices。
+             不带的话退出码恒为 0，闸门等于没有 —— 这正是修复前的状态。
+
+             ⚠️ 断言写法踩过坑：第一版用
+                /notices\.cjs'[\s\S]{0,80}--check/
+             结果**注释里的 `--check` 也算命中了** ——
+             把参数删掉、只留一句注释说明，断言照样 pass（典型假绿）。
+             现在的判据：`--check` 必须是**带引号的字符串字面量**
+             （参数在代码里就是这么写的：`'--check'`），
+             而注释里的写法是裸的 `--check`，不带引号，因此不匹配。 */
+          const releaseSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-release.mjs'), 'utf8')
+          const noticesCall = releaseSrc.match(/notices\.cjs'[\s\S]{0,200}?\]\)/)
+          if (!noticesCall) {
+            licFails.push('🔴 发布脚本里找不到调用 notices.cjs 的地方')
+          } else if (!/['"]--check['"]/.test(noticesCall[0])) {
+            licFails.push('🔴 发布脚本调用 notices.cjs 时没带 --check 参数（裸词出现在注释里不算）—— 合规闸门形同虚设')
+          }
+
+          // 收集器必须能看见嵌套副本（漏检过一次，见 test/notices-collect.test.cjs）
+          delete require.cache[require.resolve(noticesPath)]
+          const noticesMod = require(noticesPath)
+          const deps = noticesMod.collectProductionDeps()
+          const keys = [...deps.keys()]
+          if (keys.length === 0) licFails.push('🔴 依赖收集器一个包都没收集到')
+          const nested = keys.filter((k) => k.split('/').length >= 4)
+          if (nested.length === 0) {
+            licFails.push('🔴 收集器没看见任何嵌套依赖 —— 很可能退回成只看顶层了（曾因此漏检 buffers）')
+          }
+
+          // 当前依赖树应当是干净的：不许可的组件一个都不该在
+          const report = gate.evaluate(
+            [...deps.values()].map((info) => {
+              const dir = info.dir
+              let meta = {}
+              try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) } catch { /* 读不到留空 */ }
+              return {
+                name: info.name,
+                version: info.version,
+                declaredLicense: meta.license || '',
+                hasLicenseFile: false,
+              }
+            }),
+          )
+          /* 允许的例外：KNOWN_LICENSES 里已记录的（如 buffers 若因故复活）。
+             判据是「不能有**未记录**的阻断项」—— 记录了就说明人工看过。 */
+          const knownBlocked = report.blocked.filter((b) => b.name !== 'buffers')
+          if (knownBlocked.length > 0) {
+            licFails.push('🔴 依赖树里有未记录的许可问题：' + knownBlocked.map((b) => b.name + '@' + b.version).join('、'))
+          }
+        } catch (e) {
+          licFails.push('EVAL_ERROR ' + e.message)
+        }
+        console.log('[smoke] license_gate_cases=' + (licFails.length === 0 ? 'pass' : 'FAIL(' + licFails.length + ')'))
+        for (const f of licFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -7117,6 +7203,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['conv_search_export_cases', seFails.length === 0],
           ['audit_trail_cases', auditFails.length === 0],
           ['local_mode_cases', lmFails.length === 0],
+          ['license_gate_cases', licFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
           ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],

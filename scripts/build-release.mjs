@@ -103,8 +103,15 @@ function run(label, command, args) {
 const outDir = process.env.HOUFENG_OUT || path.join(rootDir, 'release')
 
 async function main() {
-  // 1) 生成第三方许可声明 —— 这是分发时的强制义务，不能漏
-  await run('生成第三方许可声明', process.execPath, [path.join('scripts', 'notices.cjs')])
+  /* 1) 生成第三方许可声明 —— 这是分发时的强制义务，不能漏。
+     🔴 必须带 `--check`：不带的话脚本退出码恒为 0，
+        检出「无许可证的组件」也会照常打包出去 ——
+        那样这个「强制义务」只是一句注释，不是闸门。
+        带上之后，有未声明/传染性许可证的组件会**直接中断发布**。 */
+  await run('生成第三方许可声明 + 合规检查', process.execPath, [
+    path.join('scripts', 'notices.cjs'),
+    '--check',
+  ])
 
   // 2) 构建前端
   await run('构建前端', 'npm', ['run', 'build'])

@@ -15,6 +15,7 @@
     "app:dev": "node scripts/launch.mjs --dev",
     "smoke": "npm run build && node scripts/launch.mjs --smoke",
     "notices": "node scripts/notices.cjs",
+    "notices:check": "node scripts/notices.cjs --check",
     "icon": "python scripts/make_icon.py",
     "release": "node scripts/build-release.mjs",
     "release:dir": "node scripts/build-release.mjs --dir"
@@ -40,5 +41,8 @@
     "electron-builder": "^26.15.3",
     "typescript": "^5.7.2",
     "vite": "^6.0.5"
+  },
+  "overrides": {
+    "unzipper": "^0.12.5"
   }
 }
