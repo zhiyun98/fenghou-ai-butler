@@ -71,6 +71,8 @@ export function MenuItem({
   badge,
   primary = false,
   active = false,
+  blocked = false,
+  blockedHint,
   onClick,
 }: {
   icon: ReactNode
@@ -80,14 +82,27 @@ export function MenuItem({
   badge?: string
   primary?: boolean
   active?: boolean
+  /**
+   * 当前模式下这一项**明确不可用**（能力表判的）。
+   * 🔴 只标注、**不隐藏**：藏掉入口会让用户以为功能没了、找不回来。
+   * 🔴 仍可点击 —— 点进去看到的是能力表驱动的降级空态（有说明、有出口），
+   *    比一个点不动的死按钮更有信息量。
+   */
+  blocked?: boolean
+  /** 不可用时替换 hint 的说明 */
+  blockedHint?: string
   onClick: () => void
 }) {
   return (
-    <button className={`menu-item ${primary ? 'primary' : ''} ${active ? 'active' : ''}`} onClick={onClick}>
+    <button
+      className={`menu-item ${primary ? 'primary' : ''} ${active ? 'active' : ''} ${blocked ? 'blocked' : ''}`}
+      onClick={onClick}
+      data-blocked={blocked ? '1' : undefined}
+    >
       <span className="menu-icon">{icon}</span>
       <span className="menu-text">
         <span className="menu-label">{label}</span>
-        {hint && <span className="menu-hint">{hint}</span>}
+        {(blocked ? blockedHint : hint) && <span className="menu-hint">{blocked ? blockedHint : hint}</span>}
       </span>
       {badge && <span className="menu-badge">{badge}</span>}
     </button>

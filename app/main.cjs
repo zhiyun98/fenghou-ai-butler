@@ -7059,6 +7059,25 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           if (/\['agents',\s*'workspace'\]\.includes\(workspaceView\)/.test(appSrc)) {
             lmFails.push('🔴 App.tsx 里又出现了硬编码的降级视图名单 —— 判断必须走 local-mode.cjs 的能力表')
           }
+          /* 🔴 视图/面板的**渲染开关**不许再按 `auth.localOnly` 判 ——
+             那是第二份「本地模式少了什么」。界面只允许：
+               ① 读 blockedCap / levelOf（能力表）；
+               ② 把 localOnly 当**标签文本**用（「本机账户」）或传给子组件。
+             下面按行扫：凡是同一行里既出现 `localOnly` 又出现视图/面板渲染意图的，判为违规。
+             ⚠️ 允许的例外写进白名单，避免把「本机账户」这类纯文案误判。 */
+          const appLines = appSrc.split(/\r?\n/)
+          const viewRenderIntent = /workspaceView\s*===|Panel\s|panelOpen|PlatformPanel|AgentPanel|TaskCenterPanel|WorkspaceBoard|LocalTaskScheduler/
+          for (let i = 0; i < appLines.length; i++) {
+            const line = appLines[i]
+            if (!/localOnly/.test(line)) continue
+            // 纯文案行（三元里取显示名）不算渲染开关
+            if (/本机账户|平台账户/.test(line)) continue
+            // 注释行不算
+            if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue
+            if (viewRenderIntent.test(line)) {
+              lmFails.push('🔴 App.tsx:' + (i + 1) + ' 用 localOnly 决定视图/面板渲染 —— 必须走能力表（' + line.trim().slice(0, 60) + '）')
+            }
+          }
           /* 本模块只做声明，不许碰 fs / 不发 IPC。 */
           const lmSrc = fs.readFileSync(path.join(__dirname, 'local-mode.cjs'), 'utf8')
           if (/(^|[^.\w])fs\s*\./.test(lmSrc) || /ipcMain|ipcRenderer|require\('electron'\)/.test(lmSrc)) {
@@ -7619,6 +7638,59 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )
             await new Promise((r) => setTimeout(r, 320))
+
+            /* 🔴 侧栏入口的「当前模式不可用」标注实测。
+               本单元把三处 `!auth.localOnly` 视图开关收口到能力表，
+               同时给侧栏菜单项加了 blocked 标注 —— 这里验证它真的落到 DOM 上。
+               ⚠️ 只对**能力表判为 unavailable** 的项要求 .blocked：
+                 「任务调度」在本机是 **degraded**（降级为本机定时任务），不是不可用，
+                 照常可用、不该打不可用标 —— 拿它一起断言会变成假失败。
+               量不到 = 失败（面板可能没渲染 / 断言瞄了个不在场的东西）。 */
+            const menuBlocked = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 ${OPEN_SETTINGS_JS}
+                 /* ⚠️ 刻意**不关**设置面板：侧栏菜单一直在 DOM 里，
+                    关面板反而要猜关闭按钮（猜错就量到空 → 假绿/假失败）。
+                    这里只需要 .menu-item 的真实渲染结果。 */
+                 await sleep(200)
+                 const items = Array.from(document.querySelectorAll('.menu-item'))
+                 const labelOf = (el) => (el.querySelector('.menu-label') || {}).textContent || ''
+                 const pick = (name) => items.find((el) => labelOf(el).includes(name))
+                 const state = {}
+                 for (const name of ['智能体中心', '工作空间', '任务调度']) {
+                   const el = pick(name)
+                   state[name] = el
+                     ? {
+                         present: true,
+                         blocked: el.classList.contains('blocked'),
+                         dataBlocked: el.getAttribute('data-blocked'),
+                         hint: (el.querySelector('.menu-hint') || {}).textContent || '',
+                       }
+                     : { present: false }
+                 }
+                 return state
+               })()`,
+            )
+            console.log('[shot] menu blocked=' + JSON.stringify(menuBlocked))
+            if (!menuBlocked || !menuBlocked['智能体中心'] || !menuBlocked['智能体中心'].present) {
+              shotProblems.push('侧栏菜单探针没找到「智能体中心」入口 —— 这项检查等于没做')
+            } else {
+              // 本地模式：agents / workspace 不可用 ⇒ 必须带标注；tasks 降级 ⇒ 可用、不标注
+              for (const name of ['智能体中心', '工作空间']) {
+                const st = menuBlocked[name]
+                if (!st || !st.present) { shotProblems.push('侧栏菜单缺少「' + name + '」入口'); continue }
+                if (st.blocked !== true) {
+                  shotProblems.push('本地模式下「' + name + '」入口没有能力表标注（.blocked 缺失）')
+                }
+              }
+              const tasksSt = menuBlocked['任务调度']
+              if (!tasksSt || !tasksSt.present) {
+                shotProblems.push('侧栏菜单缺少「任务调度」入口')
+              } else if (tasksSt.blocked === true) {
+                shotProblems.push('「任务调度」在本机是降级态（可用），不该打不可用标')
+              }
+            }
             await capture('01i-local-mode')
 
             // 会话「⋯」菜单：本次新增的交互，单独截一张

@@ -586,6 +586,15 @@ body,
   text-overflow: ellipsis;
 }
 
+/* 能力表判为「当前模式不可用」的入口。
+   🔴 刻意**只弱化、不隐藏、不禁用**：
+   - 隐藏 ⇒ 用户以为功能没了、找不回来；
+   - 禁用 ⇒ 点不动、看不到原因。
+   现在点进去会落到能力表驱动的降级空态（有说明、有出口），比死按钮更有信息量。 */
+.menu-item.blocked .menu-icon { opacity: 0.5; }
+.menu-item.blocked .menu-label { color: var(--text-3); }
+.menu-item.blocked .menu-hint { color: var(--warn, var(--text-3)); opacity: 0.9; }
+
 /* ---------------- 智能体 ---------------- */
 .agent-list { display: flex; flex-direction: column; gap: 2px; }
 

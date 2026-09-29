@@ -1345,6 +1345,23 @@ export default function App() {
    * 不像收件箱那样需要轮询。
    */
   const [teamRunCount, setTeamRunCount] = useState(0)
+  /**
+   * 当前视图是否被能力表判为「不可用」。返回**那条能力**（带说明文案），不可用则返回 undefined。
+   * 🔴 查不到一律放行（返回 undefined）：宁可少显示一句说明，也不能把功能锁死。
+   * 🔴 定义刻意放在所有使用者之前：`const` 有暂时性死区，
+   *    放在后面而前面同步调用，会在渲染期直接抛 ReferenceError（炸整棵树）。
+   */
+  const blockedCap = (view: string): ModeCapability | undefined =>
+    boundaries?.items.find((i) => i.view === view && i.level === 'unavailable')
+
+  /**
+   * 当前视图的档位（available / degraded / unavailable）。
+   * 🔴 查不到返回 `undefined`，调用方必须把它当「放行」处理 —— 与 blockedCap 同一原则。
+   * 用途：同一视图有平台/本机两套实现时，按档位分派（如 tasks）。
+   */
+  const levelOf = (view: string): ModeCapability['level'] | undefined =>
+    boundaries?.items.find((i) => i.view === view)?.level
+
   const refreshTeamRuns = async () => {
     const api = window.fenghou
     if (!api?.teamRuns) return
@@ -1359,13 +1376,17 @@ export default function App() {
     void refreshTeamRuns()
   }, [auth?.loggedIn])
 
+  const agentsBlocked = Boolean(blockedCap('agents'))
   useEffect(() => {
-    if (!auth?.loggedIn || auth.localOnly || !window.fenghou) { setPlatformAgents([]); return }
+    /* 🔴 平台智能体是服务端权威能力：本地模式下根本没有权威副本，取也是空。
+       判别问能力表（唯一真相来源），不在这里再写一份 `localOnly`。
+       查不到边界（还没取到 / 桥不可用）一律放行，交回下面的接口去决定。 */
+    if (!auth?.loggedIn || agentsBlocked || !window.fenghou) { setPlatformAgents([]); return }
     window.fenghou.platformAgents().then((result) => {
       const envelope = result as { data?: PlatformAgent[] }
       setPlatformAgents(envelope.data || [])
     }).catch(() => setPlatformAgents([]))
-  }, [auth?.loggedIn, auth?.localOnly])
+  }, [auth?.loggedIn, agentsBlocked])
   const [chStatus, setChStatus] = useState<ChannelStatus | null>(null)
 
   // 受控写入
@@ -1429,13 +1450,6 @@ export default function App() {
       .catch(() => { /* 查不到就放行 */ })
     return () => { alive = false }
   }, [auth?.localOnly])
-
-  /**
-   * 当前视图是否被能力表判为「不可用」。返回**那条能力**（带说明文案），不可用则返回 undefined。
-   * 🔴 查不到一律放行（返回 undefined）：宁可少显示一句说明，也不能把功能锁死。
-   */
-  const blockedCap = (view: string): ModeCapability | undefined =>
-    boundaries?.items.find((i) => i.view === view && i.level === 'unavailable')
 
   /**
    * 登录之后问一次「选过行业角色没」。
@@ -2603,10 +2617,34 @@ export default function App() {
             label="开启会话"
             onClick={() => { setWorkspaceView('chat'); void newConversation() }}
           />
-          <MenuItem active={workspaceView === 'agents'} icon={<IconSparkles size={16} />} label="智能体中心" onClick={() => setWorkspaceView('agents')} />
-          <MenuItem active={workspaceView === 'workspace'} icon={<IconFolder size={16} />} label="工作空间" onClick={() => setWorkspaceView('workspace')} />
+          {/* 🔴 这三项的「本地模式少了什么」不再各自判断，
+              统一问能力表（blockedCap）——它才是唯一真相来源。
+              查不到一律放行（blocked=false），绝不因为取不到边界就把入口锁死。 */}
+          <MenuItem
+            active={workspaceView === 'agents'}
+            icon={<IconSparkles size={16} />}
+            label="智能体中心"
+            blocked={Boolean(blockedCap('agents'))}
+            blockedHint={blockedCap('agents')?.note}
+            onClick={() => setWorkspaceView('agents')}
+          />
+          <MenuItem
+            active={workspaceView === 'workspace'}
+            icon={<IconFolder size={16} />}
+            label="工作空间"
+            blocked={Boolean(blockedCap('workspace'))}
+            blockedHint={blockedCap('workspace')?.note}
+            onClick={() => setWorkspaceView('workspace')}
+          />
           <MenuItem active={workspaceView === 'capabilities'} icon={<IconPlug size={16} />} label="能力中心" onClick={() => setWorkspaceView('capabilities')} />
-          <MenuItem active={workspaceView === 'tasks'} icon={<IconListChecks size={16} />} label="任务调度" onClick={() => setWorkspaceView('tasks')} />
+          <MenuItem
+            active={workspaceView === 'tasks'}
+            icon={<IconListChecks size={16} />}
+            label="任务调度"
+            blocked={Boolean(blockedCap('tasks'))}
+            blockedHint={blockedCap('tasks')?.note}
+            onClick={() => setWorkspaceView('tasks')}
+          />
           <MenuItem
             active={workspaceView === 'inbox'}
             icon={<IconInbox size={16} />}
@@ -2717,7 +2755,9 @@ export default function App() {
                 {a.status !== 'PUBLISHED' && <em className="agent-off">草稿</em>}
               </button>
             ))}
-            {!auth.localOnly && <button className="ghost-btn sm agent-manage" onClick={() => setAgentPanelOpen(true)}><IconPlus size={13} /> 管理智能体</button>}
+            {/* 「管理智能体」= 编辑平台侧智能体，属服务端权威能力 —— 判别问能力表，
+                不在这里再写一份 `localOnly`。 */}
+            {!blockedCap('agents') && <button className="ghost-btn sm agent-manage" onClick={() => setAgentPanelOpen(true)}><IconPlus size={13} /> 管理智能体</button>}
           </div>
         </SidebarSection>
         </div>
@@ -3217,7 +3257,10 @@ export default function App() {
         <ToastStack toasts={toasts} onClose={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
 
         {workspaceView !== 'chat' && <div className="workspace-view">
-          {workspaceView === 'agents' && !auth.localOnly && <AgentPanel
+          {/* 🔴 这里原本写 `!auth.localOnly`（第二份真相来源），现改由能力表驱动：
+              能渲染的条件 = **不是本地不可用**。查不到边界时 blockedCap 返回 undefined
+              ⇒ 条件为真 ⇒ 照常渲染（查不到就放行，不能把功能锁死）。 */}
+          {workspaceView === 'agents' && !blockedCap('agents') && <AgentPanel
             onClose={() => setWorkspaceView('chat')}
             onChanged={setPlatformAgents}
             currentAgentId={agent.id}
@@ -3236,10 +3279,15 @@ export default function App() {
               }).catch((error) => setNotice(cleanErr(error)))
             }}
           />}
-          {workspaceView === 'workspace' && !auth.localOnly && <WorkspaceBoard onManage={() => setPlatformOpen(true)} />}
+          {workspaceView === 'workspace' && !blockedCap('workspace') && <WorkspaceBoard onManage={() => setPlatformOpen(true)} />}
           {workspaceView === 'capabilities' && settings && <CapabilityCenterPanel settings={settings} onClose={() => setWorkspaceView('chat')} onSaved={setSettings} />}
-          {workspaceView === 'tasks' && !auth.localOnly && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
-          {workspaceView === 'tasks' && auth.localOnly && <LocalTaskScheduler onClose={() => setWorkspaceView('chat')} />}
+          {/* 任务调度有两种形态，按能力表的**档位**分派（不是 `unavailable` 与否）：
+              available → TaskCenterPanel（服务端，关了应用也能跑）；
+              degraded → LocalTaskScheduler（本机，应用不在就不执行）。
+              🔴 用 levelOf 而不是 blockedCap：scheduler 在本机是 degraded 而非不可用，
+                 拿 blockedCap 判会把降级态错派成平台面板。 */}
+          {workspaceView === 'tasks' && levelOf('tasks') !== 'degraded' && !blockedCap('tasks') && <TaskCenterPanel onClose={() => setWorkspaceView('chat')} />}
+          {workspaceView === 'tasks' && levelOf('tasks') === 'degraded' && <LocalTaskScheduler onClose={() => setWorkspaceView('chat')} />}
           {workspaceView === 'inbox' && (
             <InboxPanel onClose={() => setWorkspaceView('chat')} onChanged={() => void refreshInboxPending()} />
           )}
@@ -3740,8 +3788,8 @@ export default function App() {
         <ChannelPanel status={chStatus} onStatus={setChStatus} onClose={() => setChannelOpen(false)} />
       )}
       {miniappOpen && chStatus && <MiniappBindingPanel status={chStatus} onStatus={setChStatus} onClose={() => setMiniappOpen(false)} />}
-      {platformOpen && !auth.localOnly && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
-      {agentPanelOpen && !auth.localOnly && <AgentPanel onClose={() => setAgentPanelOpen(false)} onChanged={setPlatformAgents} />}
+      {platformOpen && !blockedCap('workspace') && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
+      {agentPanelOpen && !blockedCap('agents') && <AgentPanel onClose={() => setAgentPanelOpen(false)} onChanged={setPlatformAgents} />}
       {capabilityCenterOpen && settings && (
         <CapabilityCenterPanel
           settings={settings}
@@ -3749,7 +3797,7 @@ export default function App() {
           onSaved={setSettings}
         />
       )}
-      {taskCenterOpen && !auth.localOnly && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}
+      {taskCenterOpen && !blockedCap('tasks') && <TaskCenterPanel onClose={() => setTaskCenterOpen(false)} />}
 
       {/* 右下角浮动小助手：独立于主会话，拖动 / 角色切换 / 设置持久化均自包含 */}
       <RobotCompanion />
