@@ -188,6 +188,32 @@ const AUDIT_KIND_LABEL: Record<string, string> = {
   EXPIRE: '过期',
 }
 
+/**
+ * 运行模式与能力边界。
+ * 🔴 这份数据**只从主进程来**（`mode:boundaries`）—— 渲染层不许自己写一份「本地模式少了什么」的名单，
+ *    否则两处迟早分叉，用户看到的说法就和代码实际的行为不一致了。
+ */
+interface ModeCapability {
+  id: string
+  name: string
+  view?: string
+  level: 'available' | 'degraded' | 'unavailable'
+  levelLabel: string
+  note: string
+  authority: 'local' | 'server'
+  unknown?: boolean
+}
+interface ModeBoundaries {
+  mode: 'local' | 'platform'
+  modeLabel: string
+  degraded: boolean
+  /** 一句话回答「审批记录在哪、算不算数」。界面原样展示，不许改写。 */
+  sentence: string
+  where: string
+  counts: string
+  items: ModeCapability[]
+}
+
 interface RuntimeDescriptor {
   id: string
   label: string
@@ -607,6 +633,8 @@ interface FenghouApi {
     items: AuditEvent[]
   }>
   auditReveal: () => Promise<{ ok: boolean; message?: string }>
+  /** 运行模式与能力边界（只读）：当前是降级态还是完整态、各能力处于哪一档、审批记录在哪算不算数 */
+  modeBoundaries: () => Promise<ModeBoundaries>
 
   /* 行业角色 → 机器人助手（注册成功后先选角色） */
   industryRoleList: () => Promise<unknown>
@@ -1211,6 +1239,14 @@ export default function App() {
    */
   const [roleGate, setRoleGate] = useState<'unknown' | 'need' | 'ok'>('unknown')
 
+  /* 运行模式与能力边界（**只读**，来自主进程 `mode:boundaries`）。
+     🔴 为什么界面判断要走它，而不是各处写 `!auth.localOnly`：
+        那样每加一个功能就要在两边各写一遍判断，而「本地模式到底少什么」
+        没有任何一处说得全 —— 这正是 ADR-0001 第 17 行一直没被兑现的原因。
+     🔴 `null` = 还没取到 ⇒ **一律放行**（不显示降级空态）。取不到数据时把功能锁死，
+        比「少显示一句说明」贵得多。 */
+  const [boundaries, setBoundaries] = useState<ModeBoundaries | null>(null)
+
   // 会话
   const [convList, setConvList] = useState<ConversationMeta[]>([])
   const [convId, setConvId] = useState<string | null>(null)
@@ -1376,6 +1412,30 @@ export default function App() {
     }
     api.authStatus().then(setAuth).catch(() => {})
   }, [])
+
+  /**
+   * 模式与能力边界：跟着账户性质走，换账户/登录/登出都要重新问一次。
+   * 取不到就保留 `null`（= 放行），绝不因为这一步把界面卡住或锁死功能。
+   */
+  useEffect(() => {
+    const api = window.fenghou
+    if (!api || typeof api.modeBoundaries !== 'function') return
+    let alive = true
+    api
+      .modeBoundaries()
+      .then((b) => {
+        if (alive && b && Array.isArray(b.items)) setBoundaries(b)
+      })
+      .catch(() => { /* 查不到就放行 */ })
+    return () => { alive = false }
+  }, [auth?.localOnly])
+
+  /**
+   * 当前视图是否被能力表判为「不可用」。返回**那条能力**（带说明文案），不可用则返回 undefined。
+   * 🔴 查不到一律放行（返回 undefined）：宁可少显示一句说明，也不能把功能锁死。
+   */
+  const blockedCap = (view: string): ModeCapability | undefined =>
+    boundaries?.items.find((i) => i.view === view && i.level === 'unavailable')
 
   /**
    * 登录之后问一次「选过行业角色没」。
@@ -3200,7 +3260,17 @@ export default function App() {
               }}
             />
           )}
-          {auth.localOnly && ['agents', 'workspace'].includes(workspaceView) && <div className="workspace-empty"><IconAlert size={22} /><h2>需要连接风候服务端</h2><p>当前为本地模式，连接平台账户后即可使用此功能。</p></div>}
+          {/* 🔴 降级空态由**能力表**驱动，不是这里再写一份 `localOnly` 判断：
+              判断写在别处 = 「本地模式少了什么」又多了一个真相来源。
+              查不到（boundaries 还没取到或视图没登记）一律放行 —— 不显示空态。 */}
+          {blockedCap(workspaceView) && (
+            <div className="workspace-empty lm-empty" data-blocked-view={workspaceView}>
+              <IconAlert size={22} />
+              <h2>需要连接风候服务端</h2>
+              <p>{blockedCap(workspaceView)?.note || ''}</p>
+              <p className="lm-empty-hint">连接平台账户后即可使用此功能。</p>
+            </div>
+          )}
           {/* 角色工具集：应用后会改 settings.tools.allowed，
               所以要回头刷新 settings，否则界面上显示的授权还是旧的。 */}
           {workspaceView === 'role-tools' && (
@@ -3968,6 +4038,9 @@ function SettingsPanel({
     count: number
     items: AuditEvent[]
   } | null>(null)
+  /* 运行模式与能力边界（只读）。和留痕一样**只从主进程读**：
+     「本地模式少了什么」的名单只有一处，渲染层不许再抄一份。 */
+  const [boundaries, setBoundaries] = useState<ModeBoundaries | null>(null)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [models, setModels] = useState<string[]>([])
@@ -3991,6 +4064,17 @@ function SettingsPanel({
         if (res && typeof res.count === 'number') setAudit(res)
       })
       .catch(() => setAudit(null))
+  }, [])
+
+  // 模式边界同样只读一次（打开面板时）。它只随账户性质变，切账户会重开面板。
+  useEffect(() => {
+    void window.fenghou
+      ?.modeBoundaries?.()
+      .then((b) => {
+        const res = b as ModeBoundaries | undefined
+        if (res && Array.isArray(res.items)) setBoundaries(res)
+      })
+      .catch(() => setBoundaries(null))
   }, [])
 
   const preset = settings.presets[provider]
@@ -4403,6 +4487,61 @@ function SettingsPanel({
                   )}
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* ---------- 运行模式与能力边界 ----------
+              🔴 这是收口「谁是权威」的**主区块**：
+                 ADR-0001 第 17 行只写了「离线模式只作降级能力」一句话，
+                 但「降级到底少了什么」以前没有任何一处说得全。
+                 现在这张表来自主进程 `app/local-mode.cjs` —— **唯一声明处**，
+                 界面不许自己再维护一份名单，否则两处迟早分叉。
+              ⚠️ 类名一律 lm-* 前缀（新视图必须用独立前缀，别复用 .tool-row / .ability-*）。 */}
+          <div className="field lm-block">
+            <span className="field-label">
+              运行模式与能力边界
+              <em className="field-note-inline">
+                {boundaries?.modeLabel || (localOnly ? '本机账户' : '平台账户')}
+              </em>
+            </span>
+            <div className="lm-body">
+              {/* 验收问题的一句话答案：审批记录在哪、算不算数。原样展示，不许改写。 */}
+              {boundaries?.sentence && (
+                <p className={`lm-sentence ${boundaries.degraded ? 'is-degraded' : ''}`}>
+                  {boundaries.sentence}
+                </p>
+              )}
+
+              {boundaries?.where && (
+                <div className="lm-row">
+                  <span className="lm-name">记录在哪</span>
+                  <span className="lm-value">{boundaries.where}</span>
+                </div>
+              )}
+              {boundaries?.counts && (
+                <div className="lm-row">
+                  <span className="lm-name">算不算数</span>
+                  <span className="lm-value">{boundaries.counts}</span>
+                </div>
+              )}
+
+              {/* 能力清单：**最受限的排在最前**（主进程已排好序）——
+                  用户第一眼看到的应该是「少了什么」，不是「一切正常」。 */}
+              <div className="lm-list" data-total={boundaries?.items.length ?? 0}>
+                {(boundaries?.items || []).map((it) => (
+                  <div className={`lm-item lm-${it.level}`} key={it.id} data-cap={it.id} data-level={it.level}>
+                    <span className={`lm-badge lm-badge-${it.level}`}>{it.levelLabel}</span>
+                    <span className="lm-cap-name">{it.name}</span>
+                    <span className="lm-cap-note">{it.note}</span>
+                  </div>
+                ))}
+              </div>
+
+              <p className="lm-hint">
+                这张表由主进程统一声明（<code>app/local-mode.cjs</code>），界面不自己维护名单 ——
+                新增受模式影响的功能，只需在那里登记一次。<strong>降级</strong>表示能用但少了东西，
+                <strong>不可用</strong>表示这件事的权威在服务端，本机没有权威副本。
+              </p>
             </div>
           </div>
 

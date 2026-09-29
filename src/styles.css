@@ -3817,3 +3817,51 @@ button.runtime-card { cursor: pointer; }
 }
 
 .dm-actions { display: flex; justify-content: flex-start; margin-top: 2px; }
+
+/* ------------------------------------------------------------
+ * 运行模式与能力边界（设置面板 / 降级空态）· lm-*
+ * ⚠️ 独立前缀是硬要求：`.tool-row` / `.ability-*` 会被自检的行数断言统计。
+ * 多用 flex 少用 grid：徽标、名字、说明三者高度不一，grid 默认 stretch 会拉高。
+ * ------------------------------------------------------------ */
+.lm-block .lm-body { display: flex; flex-direction: column; gap: 10px; }
+
+/* 那句「审批记录在哪、算不算数」是这一区的正主 —— 给它一个独立的块，
+   别混在普通说明里，混进去等于没说。 */
+.lm-sentence {
+  margin: 0; padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-3); border: 1px solid var(--border);
+  font-size: var(--fs-sm); line-height: 1.75; color: var(--text-1);
+}
+.lm-sentence.is-degraded {
+  background: var(--warn-soft, var(--panel-3));
+  border-color: var(--warn-border, var(--border));
+}
+
+.lm-row { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-sm); }
+.lm-name { flex: none; width: 72px; color: var(--text-3); }
+.lm-value { flex: 1 1 auto; min-width: 0; color: var(--text-1); line-height: 1.7; }
+
+.lm-list { display: flex; flex-direction: column; gap: 6px; }
+.lm-item {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 7px 9px; border-radius: var(--radius-sm);
+  background: var(--panel); border: 1px solid var(--border);
+}
+.lm-badge {
+  flex: none; min-width: 46px; padding: 1px 6px;
+  border-radius: 3px; text-align: center;
+  font-size: var(--fs-2xs); color: var(--text-3);
+  background: var(--panel-3); border: 1px solid var(--border);
+}
+.lm-badge-available { color: var(--ok); border-color: var(--ok-border, var(--border)); }
+.lm-badge-degraded { color: var(--warn, var(--accent)); border-color: var(--warn-border, var(--border)); }
+.lm-badge-unavailable { color: var(--danger); border-color: var(--danger-border); }
+.lm-cap-name { flex: none; font-size: var(--fs-sm); color: var(--text-1); font-weight: 500; }
+/* 说明另起一行（100% 基础宽度）：挤在名字右边会被压成竖排，看起来像坏了。 */
+.lm-cap-note { flex: 1 1 100%; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.65; }
+
+.lm-hint { margin: 0; font-size: var(--fs-xs); line-height: 1.7; color: var(--text-3); }
+
+/* 降级空态：骨架沿用 .workspace-empty，只补一行「连上就能用」的明路。 */
+.lm-empty-hint { margin: 0; font-size: var(--fs-xs); color: var(--text-3); }

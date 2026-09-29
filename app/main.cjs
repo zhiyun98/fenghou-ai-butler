@@ -93,6 +93,8 @@ const { checkForUpdate, shouldCheck } = require('./update-check.cjs')
 const { ConversationStore } = require('./conversations.cjs')
 const { searchConversations } = require('./conversation-search.cjs')
 const { toMarkdown, toJson, suggestFileName } = require('./conversation-export.cjs')
+/** 运行模式与能力边界：**「谁是权威」的唯一声明处**。界面不许自己再写一份名单。 */
+const { describe: describeMode } = require('./local-mode.cjs')
 const { splitChatContent, ensureVisibleContent } = require('./chat-content.cjs')
 const { AccountStore } = require('./accounts.cjs')
 const agentRuntimes = require('./agent-runtime/index.cjs')
@@ -4516,6 +4518,11 @@ ipcMain.handle('audit:reveal', () => {
   return { ok: true }
 })
 
+/* 运行模式与能力边界（只读）。
+ * 🔴 界面**不许**自己维护一份「本地模式少了什么」的名单 —— 那份名单迟早和这里分叉，
+ *    而分叉的结果就是用户看到的说法和代码实际的行为不一致。边界只有这一处声明。 */
+ipcMain.handle('mode:boundaries', () => describeMode(authStatusNow()))
+
 ipcMain.handle('tasks:runNow', (_e, id) => {
   requireUser()
   const task = localTaskStore.get(String(id || ''))
@@ -6977,6 +6984,92 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] audit_trail_cases=' + (auditFails.length === 0 ? 'pass' : 'FAIL(' + auditFails.length + ')'))
         for (const f of auditFails) console.error('[smoke]   ' + f)
 
+        // ---- 运行模式与能力边界（收口「谁是权威」）----
+        const lmFails = []
+        try {
+          const LM = require('./local-mode.cjs')
+          const LOCAL = { localOnly: true }
+          const PLATFORM = { localOnly: false }
+
+          // 模式判定：查不到一律按降级态
+          for (const bad of [null, undefined, '', 'x', 42, {}, { localOnly: null }]) {
+            if (LM.modeOf(bad) !== LM.MODE_LOCAL) lmFails.push('🔴 脏输入未判为本地（降级）模式：' + JSON.stringify(bad))
+          }
+          if (LM.modeOf(PLATFORM) !== LM.MODE_PLATFORM) lmFails.push('🔴 localOnly=false 未判为平台模式')
+
+          // 平台专属能力在本地不可用；定时任务/审批是降级不是可用
+          if (LM.levelOf(LOCAL, 'agents') !== LM.UNAVAILABLE) lmFails.push('🔴 本地模式下「我的智能体」应不可用')
+          if (LM.levelOf(LOCAL, 'workspaceBoard') !== LM.UNAVAILABLE) lmFails.push('🔴 本地模式下「平台工作区」应不可用')
+          if (LM.levelOf(LOCAL, 'scheduler') !== LM.DEGRADED) lmFails.push('🔴 本地定时任务应是降级，不是可用')
+          if (LM.levelOf(LOCAL, 'auditTrail') !== LM.DEGRADED) lmFails.push('🔴 本地审批与审计应是降级（仅本机留痕）')
+          if (LM.levelOf(LOCAL, 'chat') !== LM.AVAILABLE) lmFails.push('🔴 本机对话在本地模式应可用')
+
+          // 未知能力/视图查不到就放行 —— 别把新功能锁死
+          if (LM.levelOf(LOCAL, '不存在的东西') !== LM.AVAILABLE) lmFails.push('🔴 未知能力未放行')
+          if (LM.levelOfView(LOCAL, '未来新视图') !== LM.AVAILABLE) lmFails.push('🔴 未知视图未放行')
+
+          /* 🔴 收口断言一：方向不能反。
+             出现「本地可用、服务端反而不可用」的能力，等于宣布本机是权威，
+             与 ADR-0001 第 11 行（服务端是权威源）直接冲突。 */
+          for (const item of LM.CAPABILITIES) {
+            if (item.local === LM.AVAILABLE && item.platform !== LM.AVAILABLE) {
+              lmFails.push('🔴 ' + item.id + '：本地可用但服务端不可用 —— 方向反了')
+            }
+          }
+          /* 🔴 收口断言二：服务端权威的事，本机不许自称完整可用。 */
+          for (const item of LM.CAPABILITIES) {
+            if (item.authority === 'server' && item.local === LM.AVAILABLE) {
+              lmFails.push('🔴 ' + item.id + '：服务端权威，本地却标了可用（假装等价）')
+            }
+          }
+
+          // 验收问题：一句话说清「审批记录在哪、算不算数」
+          const ls = LM.boundarySummary(LOCAL)
+          if (!/仅本机留痕/.test(ls.sentence) || !/不是平台审计/.test(ls.sentence)) {
+            lmFails.push('🔴 本地模式没说清「仅本机留痕 ≠ 平台审计」')
+          }
+          if (!ls.where || !ls.counts) lmFails.push('🔴 没回答「记录在哪 / 算不算数」')
+          if (ls.degraded !== true) lmFails.push('🔴 本地模式未标为降级态')
+          if (LM.boundarySummary(PLATFORM).degraded !== false) lmFails.push('🔴 平台模式被标成了降级态')
+
+          // describe 恒返回结构完整对象
+          const d = LM.describe(LOCAL)
+          if (!Array.isArray(d.items) || d.items.length === 0) lmFails.push('🔴 describe 返回空清单')
+          if (!d.items.some((i) => i.level === LM.UNAVAILABLE)) lmFails.push('🔴 本地模式没有任何「不可用」项，降级态形同虚设')
+          if (!d.items.every((i) => i.name && i.note && i.levelLabel)) lmFails.push('🔴 清单里有缺字段的项')
+
+          // 清单排序：最受限的排最前
+          const rank = { [LM.UNAVAILABLE]: 0, [LM.DEGRADED]: 1, [LM.AVAILABLE]: 2 }
+          for (let i = 1; i < d.items.length; i++) {
+            if (rank[d.items[i - 1].level] > rank[d.items[i].level]) lmFails.push('🔴 清单未按受限程度排序')
+          }
+
+          /* 🔴 单一来源断言：能力表必须贴着界面现实。
+             表里登记了 view 的每一项，`src/App.tsx` 里必须真有这个工作区视图 ——
+             否则表会悄悄漂移到描述一个不存在的界面上。 */
+          const appSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.tsx'), 'utf8')
+          for (const item of LM.CAPABILITIES) {
+            if (!item.view) continue
+            if (!appSrc.includes("workspaceView === '" + item.view + "'")) {
+              lmFails.push('🔴 能力表登记了视图 ' + item.view + '，但 App.tsx 里没有这个工作区视图（表漂移了）')
+            }
+          }
+          /* 🔴 界面不许再自己维护一份「本地模式哪些视图不可用」的硬编码名单 ——
+             那就是「谁是权威」的第二个真相来源。 */
+          if (/\['agents',\s*'workspace'\]\.includes\(workspaceView\)/.test(appSrc)) {
+            lmFails.push('🔴 App.tsx 里又出现了硬编码的降级视图名单 —— 判断必须走 local-mode.cjs 的能力表')
+          }
+          /* 本模块只做声明，不许碰 fs / 不发 IPC。 */
+          const lmSrc = fs.readFileSync(path.join(__dirname, 'local-mode.cjs'), 'utf8')
+          if (/(^|[^.\w])fs\s*\./.test(lmSrc) || /ipcMain|ipcRenderer|require\('electron'\)/.test(lmSrc)) {
+            lmFails.push('🔴 local-mode.cjs 掺进了 fs 或 IPC —— 它必须是纯声明')
+          }
+        } catch (e) {
+          lmFails.push('EVAL_ERROR ' + e.message)
+        }
+        console.log('[smoke] local_mode_cases=' + (lmFails.length === 0 ? 'pass' : 'FAIL(' + lmFails.length + ')'))
+        for (const f of lmFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -7004,6 +7097,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['update_check_cases', updateFails.length === 0],
           ['conv_search_export_cases', seFails.length === 0],
           ['audit_trail_cases', auditFails.length === 0],
+          ['local_mode_cases', lmFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
           ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
@@ -7479,6 +7573,53 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )
+
+            /* 运行模式与能力边界（lm-*）在深色下的对比度实测。
+               ⚠️ 同样的逻辑：浅色下正常、深色下最容易糊。必须实测，且**测不到就失败**。 */
+            const lmDark = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 ${OPEN_SETTINGS_JS}
+                 document.documentElement.setAttribute('data-theme', 'dark')
+                 await sleep(420)
+                 const block = document.querySelector('.lm-block')
+                 if (block) block.scrollIntoView({ block: 'center' })
+                 await sleep(300)
+                 const sentence = document.querySelector('.lm-sentence')
+                 const badge = document.querySelector('.lm-badge-unavailable')
+                 const value = document.querySelector('.lm-value')
+                 return {
+                   theme: document.documentElement.dataset.theme,
+                   blockBg: block ? getComputedStyle(block).backgroundColor : '',
+                   sentenceFg: sentence ? getComputedStyle(sentence).color : '',
+                   badgeBg: badge ? getComputedStyle(badge).backgroundColor : '',
+                   badgeFg: badge ? getComputedStyle(badge).color : '',
+                   valueFg: value ? getComputedStyle(value).color : '',
+                 }
+               })()`,
+            )
+            console.log('[shot] local-mode dark=' + JSON.stringify(lmDark))
+            await capture('01h-local-mode-dark')
+            /* 🔴 量不到 = 没做检查；测到同色 = 看不见。 */
+            if (!lmDark || !lmDark.blockBg || !lmDark.sentenceFg || !lmDark.badgeBg || !lmDark.badgeFg) {
+              shotProblems.push('深色对比度探针没测到本地模式区块（面板没打开？）—— 这项检查等于没做')
+            } else {
+              if (lmDark.blockBg === lmDark.sentenceFg) {
+                shotProblems.push('深色下本地模式说明文字与底色同色（' + lmDark.blockBg + '）—— 看不清')
+              }
+              if (lmDark.badgeBg === lmDark.badgeFg) {
+                shotProblems.push('深色下「不可用」徽标底色与文字同色（' + lmDark.badgeBg + '）—— 看不清')
+              }
+              if (!shotProblems.some((p) => p.includes('本地模式'))) {
+                console.log('[shot] local-mode dark 对比度检查=pass（sentence fg=' + lmDark.sentenceFg + ' / badge fg=' + lmDark.badgeFg + '）')
+              }
+            }
+            // 浅色下补一张完整截图（lm-block 在设置面板里）
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
+            await new Promise((r) => setTimeout(r, 320))
+            await capture('01i-local-mode')
 
             // 会话「⋯」菜单：本次新增的交互，单独截一张
             await w.webContents.executeJavaScript(

@@ -231,6 +231,8 @@ const api = {
   approvalsDecide: (ids, decision) => ipcRenderer.invoke('approvals:decide', ids, decision),
   auditTail: (n) => ipcRenderer.invoke('audit:tail', n),
   auditReveal: () => ipcRenderer.invoke('audit:reveal'),
+  /** 运行模式与能力边界（只读）：本地模式少了什么，只有主进程那份声明说了算。 */
+  modeBoundaries: () => ipcRenderer.invoke('mode:boundaries'),
 
   /* ---------------- 对话（流式） ---------------- */
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
