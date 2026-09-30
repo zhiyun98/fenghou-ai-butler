@@ -1,5 +1,6 @@
 package com.fenghou.platform.auth;
 
+import com.fenghou.platform.agent.BuiltinAgentSeeder;
 import com.fenghou.platform.common.ApiException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -23,9 +24,12 @@ public class AuthService {
     private final PasswordEncoder passwords;
     private final TokenService tokens;
     private final LoginRateLimiter loginRateLimiter;
+    private final BuiltinAgentSeeder builtinAgents;
 
-    public AuthService(JdbcTemplate jdbc, PasswordEncoder passwords, TokenService tokens, LoginRateLimiter loginRateLimiter) {
+    public AuthService(JdbcTemplate jdbc, PasswordEncoder passwords, TokenService tokens, LoginRateLimiter loginRateLimiter,
+            BuiltinAgentSeeder builtinAgents) {
         this.jdbc = jdbc; this.passwords = passwords; this.tokens = tokens; this.loginRateLimiter = loginRateLimiter;
+        this.builtinAgents = builtinAgents;
     }
 
     @Transactional
@@ -43,6 +47,10 @@ public class AuthService {
         } catch (DataIntegrityViolationException duplicate) {
             throw new ApiException(HttpStatus.CONFLICT, "USERNAME_EXISTS", "用户名已存在");
         }
+        // 播种内置智能体。放在 try 之外、同一条事务内：用户名冲突时不该建出孤儿资产，
+        // 而播种本身失败会让注册整体回滚 —— 一个「注册成功但一个智能体都没有」的
+        // 账户在界面上是空壳，比注册失败更难排查。
+        builtinAgents.seed(tenantId, userId);
         audit(tenantId, userId, "AUTH_REGISTER", "SUCCESS");
         return issue(userId, tenantId, normalized, displayName.trim(), "OWNER");
     }
@@ -90,6 +98,9 @@ public class AuthService {
                     tenantId, displayName + "的空间", "ACTIVE", now, now);
             jdbc.update("INSERT INTO tenant_member(id,tenant_id,user_id,status,created_at,role) VALUES (?,?,?,?,?,?)",
                     UUID.randomUUID(), tenantId, userId, "ACTIVE", now, "OWNER");
+            // 小程序首次登录自动建的个人空间同样要有内置智能体 ——
+            // 「手机端看到的团队全是空成员」正是这条缝造成的最早症状。
+            builtinAgents.seed(tenantId, userId);
             audit(tenantId, userId, "MINIAPP_REGISTER", "SUCCESS");
             return issue(userId, tenantId, username, displayName, "OWNER");
         }

@@ -124,13 +124,34 @@ public class TeamController {
     /**
      * 收敛成员：去重（保序）→ 数量校验 → 解析到真实智能体。
      *
+     * <p>成员标识接受**两种形态**：
+     * <ul>
+     *   <li>智能体的 UUID（服务端主键，自建智能体与内置智能体都用它）；</li>
+     *   <li>内置标识字符串（{@code general} / {@code docs} / {@code writer} /
+     *       {@code review} / {@code minutes}）—— 桌面端界面用的是这套短 id，
+     *       让服务端自己解析，比让桌面端先查一遍映射再传 UUID 更不容易失配。</li>
+     * </ul>
+     *
      * ⚠️ **解析不到的成员整体拒绝，不做静默剔除。** 这是刻意的：
      * 剔除后跑起来的团队和用户以为的团队不是同一支，而用户拿到的是
      * 一份看起来很正常的汇总结论 —— 错得无声无息。
      */
-    private List<MemberInput> resolveMembers(UUID tenant, List<UUID> requested) {
+    private List<MemberInput> resolveMembers(UUID tenant, List<String> requested) {
+        // 去重必须在**解析之后**做：`general` 与它对应的 UUID 是同一个智能体，
+        // 只在字符串层面去重会漏掉这种「同一人两种写法」，让同一个智能体占两个名额。
         LinkedHashSet<UUID> unique = new LinkedHashSet<>();
-        for (UUID id : requested) if (id != null) unique.add(id);
+        List<String> missing = new ArrayList<>();
+        for (String raw : requested) {
+            String token = raw == null ? "" : raw.trim();
+            if (token.isEmpty()) continue;
+            UUID agentId = resolveOne(tenant, token);
+            if (agentId == null) { missing.add(token); continue; }
+            unique.add(agentId);
+        }
+        if (!missing.isEmpty()) {
+            throw new ApiException(HttpStatus.CONFLICT, "TEAM_MEMBER_UNRESOLVED",
+                    "这些成员在本租户下不存在或已归档：" + String.join(", ", missing));
+        }
         if (unique.size() < MIN_MEMBERS) {
             throw new ApiException(HttpStatus.CONFLICT, "TEAM_MEMBERS_TOO_FEW",
                     "联合会话至少需要 " + MIN_MEMBERS + " 名成员（去重后只有 " + unique.size() + " 名）");
@@ -140,19 +161,31 @@ public class TeamController {
                     "联合会话最多 " + MAX_MEMBERS + " 名成员（去重后有 " + unique.size() + " 名）");
         }
         List<MemberInput> members = new ArrayList<>();
-        List<String> missing = new ArrayList<>();
         int position = 0;
-        for (UUID agentId : unique) {
-            List<String> names = jdbc.query("SELECT name FROM agent_asset WHERE id=? AND tenant_id=? AND status<>'ARCHIVED'",
-                    (rs, row) -> rs.getString("name"), agentId, tenant);
-            if (names.isEmpty()) { missing.add(agentId.toString()); continue; }
-            members.add(new MemberInput(agentId, position++));
-        }
-        if (!missing.isEmpty()) {
-            throw new ApiException(HttpStatus.CONFLICT, "TEAM_MEMBER_UNRESOLVED",
-                    "这些成员在本租户下不存在或已归档：" + String.join(", ", missing));
-        }
+        for (UUID agentId : unique) members.add(new MemberInput(agentId, position++));
         return members;
+    }
+
+    /**
+     * 把一个成员标识解析成租户内的智能体 UUID；解析不到返回 null。
+     *
+     * <p>先按 UUID 试、再按内置 key 试。**顺序不能反** —— 内置 key 是短字符串，
+     * 永远不可能被解析成合法 UUID，但一个形如 UUID 的字符串若恰好也是某个 key，
+     * 按 UUID 优先才符合直觉（调用方给了 UUID 就意味着它指的是那个 id）。
+     */
+    private UUID resolveOne(UUID tenant, String token) {
+        UUID asUuid = null;
+        try { asUuid = UUID.fromString(token); } catch (IllegalArgumentException notUuid) { asUuid = null; }
+        if (asUuid != null) {
+            Integer hit = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM agent_asset WHERE id=? AND tenant_id=? AND status<>'ARCHIVED'",
+                    Integer.class, asUuid, tenant);
+            return hit != null && hit > 0 ? asUuid : null;
+        }
+        List<UUID> byKey = jdbc.query(
+                "SELECT id FROM agent_asset WHERE tenant_id=? AND builtin_key=? AND status<>'ARCHIVED'",
+                (rs, row) -> rs.getObject("id", UUID.class), tenant, token);
+        return byKey.isEmpty() ? null : byKey.get(0);
     }
 
     private void insertMembers(UUID tenant, UUID teamId, List<MemberInput> members) {
@@ -163,8 +196,11 @@ public class TeamController {
     }
 
     private List<MemberView> membersOf(UUID tenant, UUID teamId) {
-        return jdbc.query("SELECT m.agent_id,a.name,m.position FROM team_member m JOIN agent_asset a ON a.id=m.agent_id WHERE m.tenant_id=? AND m.team_id=? ORDER BY m.position",
-                (rs, row) -> new MemberView(rs.getObject("agent_id", UUID.class), rs.getString("name"), rs.getInt("position")), tenant, teamId);
+        // builtin_key 一并带出来：桌面端要拿它把服务端 UUID 映射回界面上的内置智能体
+        // （general/docs/…）。没有它，界面上只能显示一串 UUID。
+        return jdbc.query("SELECT m.agent_id,a.name,a.builtin_key,m.position FROM team_member m JOIN agent_asset a ON a.id=m.agent_id WHERE m.tenant_id=? AND m.team_id=? ORDER BY m.position",
+                (rs, row) -> new MemberView(rs.getObject("agent_id", UUID.class), rs.getString("name"),
+                        rs.getString("builtin_key"), rs.getInt("position")), tenant, teamId);
     }
 
     private TeamView detail(UUID tenant, UUID id) {
@@ -213,10 +249,16 @@ public class TeamController {
 
     private record MemberInput(UUID agentId, int position) {}
 
+    /**
+     * 成员标识是**字符串**而不是 UUID：内置智能体允许用短 key（{@code general} 等）引用，
+     * 桌面端界面正是用这套 id。长度上限按 UUID（36）留足余量即可，
+     * 真正的合法性由 {@link #resolveMembers} 解析时判定 ——
+     * 在参数校验层做「是不是 UUID」的格式检查会把内置 key 一并挡掉。
+     */
     public record SaveTeamRequest(@NotBlank @Size(max = 40) String name, @Size(max = 200) String description,
             @Size(max = 16) String strategy, Integer tokenBudget,
-            @NotNull @Size(min = 1, max = 16) List<@NotNull UUID> members) {}
-    public record MemberView(UUID agentId, String agentName, int position) {}
+            @NotNull @Size(min = 1, max = 16) List<@NotBlank @Size(max = 40) String> members) {}
+    public record MemberView(UUID agentId, String agentName, String builtinKey, int position) {}
     public record TeamView(UUID id, UUID ownerUserId, String name, String description, String strategy,
             int tokenBudget, String status, List<MemberView> members, OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
 }

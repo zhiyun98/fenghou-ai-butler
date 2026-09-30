@@ -43,6 +43,24 @@ export type Team = {
   updatedAt?: number
 }
 
+/**
+ * 团队同步状态快照（对应 `app/team-sync.cjs` 的 describeSync）。
+ *
+ * 🔴 `canEdit` 是**离线只读**这条决策在界面上的唯一依据：
+ *    为 false 时必须把编辑/新建/删除置灰，并把 `editHint` **原样显示** ——
+ *    只置灰不解释，用户会反复点、以为界面卡了。
+ *    ⚠️ 界面置灰只是提示：真正的守卫在 `app/teams.cjs`（save/remove 直接拒绝）。
+ */
+export type TeamSyncSnapshot = {
+  status: 'synced' | 'cached' | 'unavailable'
+  label: string
+  canEdit: boolean
+  editHint: string
+  cachedAt: number
+  error: string
+  teams?: Team[]
+}
+
 type Estimate = {
   estimated: number
   members: number
@@ -138,6 +156,17 @@ export function TeamPanel({
   const [busy, setBusy] = useState(false)
   /** 预设模板 —— 解决「面对空白页不知道该选哪几个人」 */
   const [presets, setPresets] = useState<TeamPreset[]>([])
+  /**
+   * 同步状态（离线只读的依据）。
+   *
+   * 🔴 初值刻意是 `canEdit:false`：面板刚打开、还没和服务端核对过之前，
+   *    不能让编辑按钮先亮着再变灰 —— 用户可能已经点下去了。
+   *    「先禁用、同步成功后再放开」比反过来安全得多。
+   */
+  const [sync, setSync] = useState<TeamSyncSnapshot>({
+    status: 'unavailable', label: '正在同步', canEdit: false,
+    editHint: '正在与服务端核对团队定义…', cachedAt: 0, error: '',
+  })
 
   const usableAgents = useMemo(() => agents.filter((a) => a.ready), [agents])
 
@@ -147,9 +176,17 @@ export function TeamPanel({
       return
     }
     try {
-      const res = (await api.teamList()) as { ok?: boolean; teams?: Team[] }
+      // 先拉服务端（权威）刷新缓存，再读 —— 顺序反了会先渲染一份过期列表，
+      // 用户看到的瞬间内容与最终内容不一致。
+      // 同步失败**不是错误**：离线是正常工况，缓存就是为它准备的。
+      if (api.teamSync) {
+        const synced = (await api.teamSync()) as { sync?: TeamSyncSnapshot }
+        if (synced?.sync) setSync(synced.sync)
+      }
+      const res = (await api.teamList()) as { ok?: boolean; teams?: Team[]; sync?: TeamSyncSnapshot }
       const list = Array.isArray(res?.teams) ? res.teams : []
       setTeams(list)
+      if (res?.sync) setSync(res.sync)
       if (list.length > 0 && !activeId) selectTeam(list[0])
     } catch (e) {
       setNotice('读取团队失败：' + String((e as Error)?.message || e))
@@ -267,6 +304,12 @@ export function TeamPanel({
 
   const save = async () => {
     if (!api?.teamSave) return
+    // 离线守卫（与主进程同一判据）：置灰只是提示，这里再挡一道，
+    // 免得快捷键 / 回车提交绕过按钮的 disabled。
+    if (!sync.canEdit) {
+      setNotice(sync.editHint || '当前不能修改团队')
+      return
+    }
     setBusy(true)
     setNotice('')
     try {
@@ -276,7 +319,8 @@ export function TeamPanel({
         members: draftMembers,
         tokenBudget: draftBudget,
         strategy: draftStrategy,
-      })) as { ok?: boolean; message?: string; team?: Team }
+      })) as { ok?: boolean; message?: string; team?: Team; sync?: TeamSyncSnapshot }
+      if (res?.sync) setSync(res.sync)
       if (res?.ok && res.team) {
         setTeams((prev) => {
           const others = prev.filter((t) => t.id !== res.team!.id)
@@ -295,8 +339,13 @@ export function TeamPanel({
 
   const remove = async (id: string) => {
     if (!api?.teamRemove) return
+    if (!sync.canEdit) {
+      setNotice(sync.editHint || '当前不能删除团队')
+      return
+    }
     try {
-      const res = (await api.teamRemove(id)) as { ok?: boolean; message?: string }
+      const res = (await api.teamRemove(id)) as { ok?: boolean; message?: string; sync?: TeamSyncSnapshot }
+      if (res?.sync) setSync(res.sync)
       if (res?.ok) {
         setTeams((prev) => prev.filter((t) => t.id !== id))
         if (activeId === id) startNew()
@@ -405,6 +454,19 @@ export function TeamPanel({
         </span>
       </div>
 
+      {/* 同步状态条：团队定义的权威在服务端，这里如实说明本机这份是缓存还是刚核对过。
+          🔴 不能改时必须把**原因**显示出来 —— 只把按钮置灰，用户会反复点、
+          以为界面卡了。这条提示就是「离线只读」这个决策对用户可见的那一面。 */}
+      <div className={`tm-sync tm-sync-${sync.status}`}>
+        <span className="tm-sync-label">{sync.label}</span>
+        <span className="tm-sync-text">
+          {sync.canEdit
+            ? '团队定义以服务端为准，本机只是缓存。'
+            : sync.editHint}
+        </span>
+        {sync.error ? <span className="tm-sync-error">{sync.error}</span> : null}
+      </div>
+
       {notice && <div className="tm-notice">{notice}</div>}
 
       {/* ---------- 左：模板 + 我的团队 ---------- */}
@@ -438,7 +500,14 @@ export function TeamPanel({
 
           <div className="tm-side-head">
             <span>我的团队（{teams.length}）</span>
-            <button className="link-btn" onClick={startNew}>新建</button>
+            <button
+              className="link-btn"
+              disabled={!sync.canEdit}
+              title={sync.canEdit ? '新建团队' : sync.editHint}
+              onClick={startNew}
+            >
+              新建
+            </button>
           </div>
           {teams.length === 0 ? (
             <div className="tm-empty-sm">还没有团队。选两三个智能体，给它起个名字。</div>
@@ -454,7 +523,8 @@ export function TeamPanel({
                   </button>
                   <button
                     className="icon-btn plain tm-team-del"
-                    title="删除团队"
+                    title={sync.canEdit ? '删除团队' : sync.editHint}
+                    disabled={!sync.canEdit}
                     onClick={() => void remove(team.id)}
                   >
                     <IconTrash size={13} />
@@ -584,7 +654,12 @@ export function TeamPanel({
           </div>
 
           <div className="tm-foot">
-            <button className="ghost-btn" onClick={() => void save()} disabled={busy}>
+            <button
+              className="ghost-btn"
+              onClick={() => void save()}
+              disabled={busy || !sync.canEdit}
+              title={sync.canEdit ? '' : sync.editHint}
+            >
               {editing ? '保存修改' : '保存为新团队'}
             </button>
             <button className="send-btn" onClick={() => void run()} disabled={!canRun}>

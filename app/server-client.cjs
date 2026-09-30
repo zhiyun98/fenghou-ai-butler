@@ -145,6 +145,21 @@ class FenghouServerClient {
   approvals(status = 'PENDING', limit = 50) {
     return this.request(`/api/v1/approvals?status=${encodeURIComponent(status)}&limit=${encodeURIComponent(limit)}`)
   }
+  /* ---------------- 团队定义（联合会话） ----------------
+     ⚠️ 这几个方法**读写的是团队配置**，不执行任何东西。
+     成员用内置短 id（general/docs/…）或 UUID 都可以，服务端两侧都认。
+     真正的编排仍在本机 `agent-runtime/orchestrator.cjs`。 */
+  teams() { return this.request('/api/v1/teams') }
+  team(teamId) { return this.request(`/api/v1/teams/${encodeURIComponent(teamId)}`) }
+  createTeam(payload) { return this.post('/api/v1/teams', payload) }
+  updateTeam(teamId, payload) {
+    return this.request(`/api/v1/teams/${encodeURIComponent(teamId)}`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+  }
+  archiveTeam(teamId) {
+    return this.request(`/api/v1/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' })
+  }
   decideApproval(approvalId, decision, note) {
     return this.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, { decision, note })
   }

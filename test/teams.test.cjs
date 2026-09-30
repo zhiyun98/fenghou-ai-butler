@@ -50,11 +50,20 @@ function makeRunner(overrides = {}) {
   return runMember
 }
 
-/** 临时目录里的 TeamStore —— 不碰用户真实数据 */
-function tempStore() {
+/**
+ * 临时目录里的 TeamStore —— 不碰用户真实数据。
+ *
+ * ⚠️ 默认把状态置为**已同步**：本轮起 `save`/`remove` 有离线守卫，
+ *    而「能编辑团队」在真实流程里**只可能发生在已同步之后**
+ *    （离线时界面是置灰的）。所以默认已同步才是这些用例的真实前提。
+ *    离线守卫本身在下面 `离线` 那一组里单独验。
+ */
+function tempStore({ synced = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-team-'))
   const file = path.join(dir, 'teams.json')
-  return new TeamStore({ getPath: () => file })
+  const store = new TeamStore({ getPath: () => file })
+  if (synced) store.applyServerTeams([])
+  return store
 }
 
 const TWO = [
@@ -507,4 +516,140 @@ test('空问题不会让编排崩（要么拒绝、要么返回空结果，不�
 test('成员对象脏数据（缺 id/prompt）不会让 buildMemberMessages 抛', () => {
   assert.doesNotThrow(() => buildMemberMessages({ member: {}, input: '问题', context: null }))
   assert.doesNotThrow(() => buildMemberMessages({ member: null, input: '', context: null }))
+})
+
+/* ================================================================== *
+ * 十、🔴 本机只读缓存：离线一律不能改
+ *
+ * 本轮（2026-09-30）把团队**定义**的权威上收到服务端，本机降为缓存。
+ * 这里守的就是那条决策：**没有冲突就没有冲突解决** ——
+ * 离线时禁止改团队，因此本机永远不会有「服务端不知道的团队」。
+ * 这一组的每一条都是「别为了让界面好用而放开」的实例。
+ * ================================================================== */
+
+test('🔴 未同步时 save 被拒绝，且给出原因', () => {
+  const store = tempStore({ synced: false })
+  assert.equal(store.syncStatus, 'unavailable')
+  const result = store.save({ name: '离线建的队', members: [{ id: 'a' }, { id: 'b' }] })
+  assert.equal(result.ok, false)
+  assert.ok(result.message, '拒绝必须说明原因，不能只是静默失败')
+  assert.equal(store.list().length, 0, '被拒绝的保存不能留下任何痕迹')
+})
+
+test('🔴 未同步时 remove 也被拒绝（不能靠「先离线删掉」绕过）', () => {
+  const store = tempStore()
+  const saved = store.save({ name: '要删的队', members: [{ id: 'a' }, { id: 'b' }] })
+  assert.equal(saved.ok, true)
+
+  store.syncStatus = 'cached' // 掉线
+  const removed = store.remove(saved.team.id)
+  assert.equal(removed.ok, false)
+  assert.ok(removed.message)
+  assert.equal(store.list().length, 1, '掉线时删不掉，团队必须还在')
+})
+
+test('🔴 同步失败保留缓存内容（那正是缓存存在的意义）', () => {
+  const store = tempStore()
+  store.save({ name: '已有的队', members: [{ id: 'a' }, { id: 'b' }] })
+  store.markSyncFailed(new Error('连接平台超时'))
+
+  assert.equal(store.syncStatus, 'cached', '有内容 ⇒ 降级为离线缓存，不是不可用')
+  assert.equal(store.list().length, 1, '同步失败不该清空已有缓存')
+  assert.ok(store.syncSnapshot().error.includes('连接平台超时'))
+})
+
+test('一点缓存都没有时，同步失败才是 unavailable', () => {
+  const store = tempStore()
+  store.markSyncFailed(new Error('连不上'))
+  assert.equal(store.syncStatus, 'unavailable')
+})
+
+test('🔴 applyServerTeams 是**整体替换**，不是合并', () => {
+  const store = tempStore()
+  store.save({ name: '本机旧队', members: [{ id: 'a' }, { id: 'b' }] })
+
+  // 服务端返回的列表里没有「本机旧队」——它必须消失，
+  // 而不是被「合并」保留下来（那会造出服务端不知道的团队，又变两份权威）
+  store.applyServerTeams([{
+    id: 'srv-1', name: '服务端的队', description: '', strategy: 'chair', tokenBudget: 60000,
+    members: [{ agentId: 'x', agentName: '通用助理', builtinKey: 'general', position: 0 }],
+    createdAt: '2026-09-30T00:00:00Z', updatedAt: '2026-09-30T01:00:00Z',
+  }])
+
+  const teams = store.list()
+  assert.equal(teams.length, 1)
+  assert.equal(teams[0].name, '服务端的队')
+  assert.equal(store.syncStatus, 'synced')
+})
+
+test('applyServerTeams 后内置成员用短 id（界面才认得出成员名）', () => {
+  const store = tempStore()
+  store.applyServerTeams([{
+    id: 'srv-1', name: '内置队', description: '', strategy: 'chair', tokenBudget: 60000,
+    members: [
+      { agentId: 'uuid-1', agentName: '通用助理', builtinKey: 'general', position: 0 },
+      { agentId: 'uuid-2', agentName: '资料助手', builtinKey: 'docs', position: 1 },
+    ],
+    createdAt: '2026-09-30T00:00:00Z', updatedAt: '2026-09-30T01:00:00Z',
+  }])
+  const team = store.get('srv-1')
+  assert.deepEqual(team.members.map((m) => m.id), ['general', 'docs'])
+})
+
+test('🔴 启动读到缓存 ⇒ 状态是 cached（不是 synced），此时不能改', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-team-persist-'))
+  const file = path.join(dir, 'teams.json')
+
+  const first = new TeamStore({ getPath: () => file })
+  first.applyServerTeams([{
+    id: 'srv-1', name: '持久化的队', description: '', strategy: 'chair', tokenBudget: 60000,
+    members: [
+      { agentId: 'x', agentName: '通用助手', builtinKey: 'general', position: 0 },
+      { agentId: 'y', agentName: '资料助手', builtinKey: 'docs', position: 1 },
+    ],
+    createdAt: '2026-09-30T00:00:00Z', updatedAt: '2026-09-30T01:00:00Z',
+  }])
+
+  // 模拟重启：新实例读同一份文件
+  const second = new TeamStore({ getPath: () => file })
+  second.load()
+  assert.equal(second.list().length, 1, '缓存内容要读回来')
+  assert.equal(second.syncStatus, 'cached', '启动后还没和服务端核对过，不能自称已同步')
+  assert.equal(second.canEdit().ok, false, '没核对过就不许改 —— 同事可能已经改过服务端')
+})
+
+test('切换账户（clear）后同步状态复位，不能沿用上一账户的「已同步」', () => {
+  const store = tempStore()
+  assert.equal(store.canEdit().ok, true)
+  store.clear()
+  assert.equal(store.syncStatus, 'unavailable')
+  assert.equal(store.canEdit().ok, false, '换了账户就是一次全新的同步，不能沿用旧状态')
+})
+
+test('syncSnapshot 结构恒完整，可直接给界面渲染', () => {
+  const store = tempStore({ synced: false })
+  const snap = store.syncSnapshot()
+  for (const key of ['status', 'label', 'canEdit', 'editHint', 'cachedAt', 'error', 'teams']) {
+    assert.ok(key in snap, '缺字段 ' + key + ' 会让界面取到 undefined')
+  }
+  assert.equal(typeof snap.canEdit, 'boolean')
+  assert.ok(snap.editHint.length > 0, '不能改时必须说明原因')
+})
+
+test('🔴 服务端来的单成员团队**不被静默丢弃**（读缓存不能用保存时的约束）', () => {
+  // 保存路径要求 ≥2 成员（那是草稿校验）；但缓存里放的是服务端权威数据。
+  // 拿保存时的约束去过滤它，会让一条结构合法的记录凭空消失、且没有任何提示 ——
+  // 用户看到团队少了几个，却无从知道为什么。这条钉住「读缓存放宽到 1」。
+  const store = tempStore()
+  store.applyServerTeams([{
+    id: 'srv-single', name: '服务端来的单人队', description: '', strategy: 'chair', tokenBudget: 60000,
+    members: [{ agentId: 'x', agentName: '通用助手', builtinKey: 'general', position: 0 }],
+    createdAt: '2026-09-30T00:00:00Z', updatedAt: '2026-09-30T01:00:00Z',
+  }])
+  assert.equal(store.list().length, 1, '成员少的服务端团队要显示出来，不能替用户删掉')
+
+  // 对照：**保存**路径仍然严格拒绝单成员团队（草稿校验没被放宽）
+  const strict = tempStore()
+  const rejected = strict.save({ name: '单人队', members: [{ id: 'a' }] })
+  assert.equal(rejected.ok, false, '保存路径的 ≥2 成员校验不许因为读缓存放宽而被带走')
 })

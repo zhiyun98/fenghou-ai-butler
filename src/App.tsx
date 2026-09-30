@@ -17,7 +17,7 @@ import { InboxPanel } from './InboxPanel'
 import { RoleProfilePanel } from './RoleProfilePanel'
 import { RoleToolsPanel } from './RoleToolsPanel'
 import { SkillPanel } from './SkillPanel'
-import { TeamPanel } from './TeamPanel'
+import { TeamPanel, type TeamSyncSnapshot } from './TeamPanel'
 import { TeamRunPanel } from './TeamRunPanel'
 import { ComposerContext, ModelPicker } from './ComposerContext'
 import { RobotCompanion } from './RobotCompanion'
@@ -672,10 +672,15 @@ interface FenghouApi {
   /* 联合会话（多智能体并行）：团队定义 + 成本预估 + 运行。
      🔴 两件事必须成立：
        ① 成本是「乘数级」—— N 个成员 ≈ N 倍 token，所以 teamEstimate 是**开跑前的闸**；
-       ② 成员调工具照样走审批门，TOOL_SUSPENDED 原样回给界面，不吞不绕。 */
-  teamList: () => Promise<{ ok: boolean; teams: unknown[] }>
-  teamSave: (team: Record<string, unknown>) => Promise<{ ok: boolean; team?: unknown; message?: string }>
-  teamRemove: (id: string) => Promise<{ ok: boolean; message?: string }>
+       ② 成员调工具照样走审批门，TOOL_SUSPENDED 原样回给界面，不吞不绕。
+     🔴 团队定义的**权威在服务端**：本机只是只读缓存。
+       `sync.canEdit` 为 false（离线 / 没连上）时编辑按钮要置灰并说明原因，
+       且 teamSave/teamRemove 会被主进程直接拒绝（界面置灰只是提示）。 */
+  teamList: () => Promise<{ ok: boolean; teams: unknown[]; sync?: TeamSyncSnapshot }>
+  /** 从服务端拉团队定义、刷新缓存。**失败不抛**，用 sync.status 表达离线性。 */
+  teamSync: () => Promise<{ ok: boolean; count?: number; message?: string; sync?: TeamSyncSnapshot }>
+  teamSave: (team: Record<string, unknown>) => Promise<{ ok: boolean; team?: unknown; message?: string; sync?: TeamSyncSnapshot }>
+  teamRemove: (id: string) => Promise<{ ok: boolean; message?: string; sync?: TeamSyncSnapshot }>
   /* 预设团队模板：🔴 **只读**，不会替用户创建任何团队 ——
      采用模板必须由用户点一下，再走 teamSave。 */
   teamPresets: (input?: {

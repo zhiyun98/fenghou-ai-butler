@@ -4572,21 +4572,101 @@ ipcMain.handle('inbox:remove', (_e, ids) => {
 
 /* ---------------- 团队定义（联合会话） ----------------
    ⚠️ 这几个只会读写**配置**，不跑模型、不调工具。
-   真正执行在 team:run，而成员调工具仍走授权 → 审批两道门。 */
+   真正执行在 team:run，而成员调工具仍走授权 → 审批两道门。
+
+   🔴 权威在服务端（`/api/v1/teams`）。本机是**只读缓存**：
+     · 同步：`team:sync` 拉服务端列表 → 整体替换缓存；
+     · 写：`team:save` / `team:remove` **先写服务端、成功后才更新缓存**；
+     · 离线：`store.save/remove` 里的守卫直接拒绝（不只靠界面置灰）。
+   顺序不能反 —— 先写缓存再写服务端，服务端一旦失败，
+   缓存里就留下一个服务端不知道的团队，下次同步被替换掉时用户一头雾水。 */
 
 ipcMain.handle('team:list', () => {
   requireUser()
-  return { ok: true, teams: teamStore.list() }
+  // 连同步状态一起返回：界面要据此决定编辑按钮能不能点、以及为什么不能点。
+  return { ok: true, teams: teamStore.list(), sync: teamStore.syncSnapshot() }
 })
 
-ipcMain.handle('team:save', (_e, payload) => {
+/**
+ * 从服务端同步团队定义。
+ *
+ * ⚠️ 失败时**不抛**，而是返回 `ok:false` + 同步状态：
+ *    离线是正常工况（缓存就是为它准备的），抛错会让界面把它渲染成崩溃。
+ */
+ipcMain.handle('team:sync', async () => {
   requireUser()
-  return teamStore.save(payload)
+  try {
+    return await withPlatformSession(async () => {
+      const response = await platformClient.teams()
+      const remote = (response && response.data) || []
+      const result = teamStore.applyServerTeams(remote)
+      return { ok: true, ...result, sync: teamStore.syncSnapshot() }
+    })
+  } catch (error) {
+    const failure = teamStore.markSyncFailed(error)
+    return { ok: false, message: failure.message, sync: teamStore.syncSnapshot() }
+  }
 })
 
-ipcMain.handle('team:remove', (_e, id) => {
+ipcMain.handle('team:save', async (_e, payload) => {
   requireUser()
-  return teamStore.remove(id)
+  // 离线守卫前置：省掉一次注定失败的往返，也保证错误信息是「离线不能改」
+  // 而不是服务端那句「尚未登录风候平台」（后者会让用户以为是自己没登录）。
+  const guard = teamStore.canEdit()
+  if (!guard.ok) return { ok: false, message: guard.message }
+
+  const src = payload && typeof payload === 'object' ? payload : {}
+  const body = {
+    name: String(src.name || '').trim(),
+    description: String(src.desc == null ? '' : src.desc).trim(),
+    strategy: src.strategy === 'none' ? 'none' : 'chair',
+    tokenBudget: Number(src.tokenBudget) || undefined,
+    // 成员直接用本机的 id：内置智能体是 general/docs/… 这类短 key，
+    // 服务端两侧都认（TeamController.resolveOne），不必在这里换成 UUID。
+    members: (Array.isArray(src.members) ? src.members : [])
+      .map((m) => String((m && m.id) || m || '').trim())
+      .filter(Boolean),
+  }
+  if (body.tokenBudget === undefined) delete body.tokenBudget
+
+  try {
+    return await withPlatformSession(async () => {
+      // 有 id 走更新，没有走新建 —— id 由服务端生成，本机不自己编。
+      const response = src.id
+        ? await platformClient.updateTeam(String(src.id), body)
+        : await platformClient.createTeam(body)
+      // 写完立刻整体刷新缓存：避免本地这份与其它端看到的产生偏差。
+      const list = await platformClient.teams()
+      teamStore.applyServerTeams((list && list.data) || [])
+      const saved = response && response.data ? response.data : null
+      return {
+        ok: true,
+        team: saved ? teamStore.get(String(saved.id)) : null,
+        sync: teamStore.syncSnapshot(),
+      }
+    })
+  } catch (error) {
+    return { ok: false, message: String((error && error.message) || '保存团队失败') }
+  }
+})
+
+ipcMain.handle('team:remove', async (_e, id) => {
+  requireUser()
+  const guard = teamStore.canEdit()
+  if (!guard.ok) return { ok: false, message: guard.message }
+  const key = String(id || '').trim()
+  if (!key) return { ok: false, message: '缺少团队 id' }
+
+  try {
+    return await withPlatformSession(async () => {
+      await platformClient.archiveTeam(key)
+      const list = await platformClient.teams()
+      teamStore.applyServerTeams((list && list.data) || [])
+      return { ok: true, sync: teamStore.syncSnapshot() }
+    })
+  } catch (error) {
+    return { ok: false, message: String((error && error.message) || '删除团队失败') }
+  }
 })
 
 /**
@@ -6623,6 +6703,57 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] team_cases=' + (teamFails.length === 0 ? 'pass' : 'FAIL(' + teamFails.length + ')'))
         for (const f of teamFails) console.error('[smoke]   ' + f)
 
+        /* 团队**同步**冒烟（本轮新增：定义权威上收服务端、本机降为只读缓存）。
+           钉三条最要紧的：
+             ① 🔴 没同步过时 `save` 必须被拒 —— 这是「离线只读」这条决策的全部实现，
+                放开了就等于本机又能造出服务端不知道的团队，退回两份权威；
+             ② 同步失败时**保留缓存内容**（那正是缓存存在的意义）；
+             ③ 从服务端拿到的内置成员要用**短 key**（general/docs/…）当 id ——
+                换成 UUID 的话界面就认不出成员名了。 */
+        const teamSyncFails = []
+        {
+          const T = require('./team-sync.cjs')
+          // ① 离线守卫：只认 synced
+          if (T.canEdit({ synced: T.SYNCED }).ok !== true) {
+            teamSyncFails.push('🔴 已同步状态下竟然不能编辑团队')
+          }
+          if (T.canEdit({ synced: T.CACHED }).ok !== false || T.canEdit({ synced: T.UNAVAILABLE }).ok !== false) {
+            teamSyncFails.push('🔴 离线/未同步时竟然允许编辑团队（本机只读缓存这条决策失效）')
+          }
+          // ② 离线时**必须**给出原因（只置灰不解释，用户会以为界面卡了）
+          const hint = T.canEdit({ synced: T.CACHED }).message
+          if (!hint || !hint.length) teamSyncFails.push('🔴 不能编辑时没有给出原因')
+          // 脏输入不能抛（它要在渲染期被调用）
+          try { T.canEdit(null); T.describeSync(null) } catch (e) {
+            teamSyncFails.push('🔴 canEdit/describeSync 对空输入抛错：' + e.message)
+          }
+          // ③ 内置成员用短 key
+          const mapped = T.toLocalTeam({
+            id: 'probe', name: '探针队', strategy: 'chair', tokenBudget: 60000,
+            members: [{ agentId: 'uuid-x', agentName: '通用助理', builtinKey: 'general', position: 0 }],
+          })
+          if (!mapped || mapped.members[0].id !== 'general') {
+            teamSyncFails.push('🔴 内置成员没有映射回短 key（界面会认不出成员名），实际=' +
+              (mapped && mapped.members[0] && mapped.members[0].id))
+          }
+          // store 侧：新建的 store 未同步 ⇒ 存不进去
+          const probeStore = new TeamStore({ getPath: () => require('node:path').join(app.getPath('temp'), 'fh-smoke-teams-' + Date.now() + '.json') })
+          const rejected = probeStore.save({ name: '离线自检队', members: [{ id: 'a' }, { id: 'b' }] })
+          if (rejected.ok !== false) {
+            teamSyncFails.push('🔴 未同步的 store 竟然能保存团队（离线只读守卫没生效）')
+          }
+          // 同步失败要保留缓存
+          probeStore.applyServerTeams([{ id: 's1', name: '缓存队', strategy: 'chair', tokenBudget: 60000,
+            members: [{ agentId: 'u1', agentName: '通用助理', builtinKey: 'general', position: 0 },
+                      { agentId: 'u2', agentName: '资料助手', builtinKey: 'docs', position: 1 }] }])
+          probeStore.markSyncFailed(new Error('探针故意失败'))
+          if (probeStore.syncStatus !== T.CACHED || probeStore.list().length !== 1) {
+            teamSyncFails.push('🔴 同步失败后没有保留缓存内容（离线就看不到团队了）')
+          }
+        }
+        console.log('[smoke] team_sync_cases=' + (teamSyncFails.length === 0 ? 'pass' : 'FAIL(' + teamSyncFails.length + ')'))
+        for (const f of teamSyncFails) console.error('[smoke]   ' + f)
+
         /* 预设团队模板冒烟。只钉两条最关键的地基：
              ① 🔴 模板转出的定义**必须没有 id** —— 带上 preset id 的话，
                 用户改一次就会覆盖模板本体（模板是常量，不该有「被改过」的状态）；
@@ -7243,6 +7374,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['industry_role_cases', industryRoleFails.length === 0],
           ['skill_pack_cases', skillFails.length === 0],
           ['team_cases', teamFails.length === 0],
+          ['team_sync_cases', teamSyncFails.length === 0],
           ['team_preset_cases', presetFails.length === 0],
           ['team_run_cases', runFails.length === 0],
           ['session_context_cases', sessionFails.length === 0],

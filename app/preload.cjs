@@ -192,8 +192,14 @@ const api = {
 
   /* ---------------- 团队定义与联合会话 ----------------
      ⚠️ teamList/teamSave/teamRemove/teamEstimate 只读写**配置**，不跑模型。
-     teamRun 才会真正执行，而成员调工具走的仍是同一条审批链路。 */
+     teamRun 才会真正执行，而成员调工具走的仍是同一条审批链路。
+
+     🔴 团队定义的权威在服务端：teamList 返回的 `sync.canEdit` 为 false 时
+     （离线缓存 / 没连上），teamSave / teamRemove 会被**主进程直接拒绝** ——
+     界面置灰只是提示，真正的守卫在 store 里。 */
   teamList: () => ipcRenderer.invoke('team:list'),
+  /** 从服务端拉团队定义、刷新本机缓存。返回带 sync 状态，失败不抛。 */
+  teamSync: () => ipcRenderer.invoke('team:sync'),
   teamSave: (payload) => ipcRenderer.invoke('team:save', payload),
   teamRemove: (id) => ipcRenderer.invoke('team:remove', id),
   /** 预设团队模板：🔴 **只读**，不会替用户创建任何团队。

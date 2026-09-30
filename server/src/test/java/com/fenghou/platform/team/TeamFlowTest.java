@@ -219,6 +219,91 @@ class TeamFlowTest {
                 "token_budget 越界必须被表结构拦住 —— 否则「不设上限」在库里是合法的");
     }
 
+    /**
+     * 🔴 桌面端界面用的是内置标识（general/docs/…）而不是 UUID ——
+     * 服务端必须直接认这套短 id，否则「团队定义上收服务端」在真实链路里走不通
+     * （桌面端要么先查一遍映射、要么团队建不起来）。
+     */
+    @Test
+    void acceptsBuiltinKeysAsMemberReferences() throws Exception {
+        String token = register("team-builtin-keys");
+
+        mockMvc.perform(post("/api/v1/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"内置组队\",\"description\":\"用短 id 引用\",\"members\":[\"general\",\"docs\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.members.length()").value(2))
+                .andExpect(jsonPath("$.data.members[0].agentName").value("通用助理"))
+                .andExpect(jsonPath("$.data.members[0].builtinKey").value("general"))
+                .andExpect(jsonPath("$.data.members[1].agentName").value("资料助手"))
+                .andExpect(jsonPath("$.data.members[1].builtinKey").value("docs"));
+    }
+
+    /**
+     * 🔴 「同一个人两种写法」必须只占一个名额。
+     *
+     * <p>只在字符串层面去重会漏掉这种情形：`general` 与它对应的 UUID
+     * 是同一个智能体，但字面量不同。漏掉的话，用户传 `[general, <general的UUID>]`
+     * 会得到一个「两名成员」的团队 —— 实际是同一个智能体说两遍，
+     * 白花钱、还挤掉了本该在场的第二个人。这条正是把去重放在**解析之后**的理由。
+     */
+    @Test
+    void deduplicatesBuiltinKeyAndItsUuidAsTheSameAgent() throws Exception {
+        String token = register("team-builtin-mix");
+        String generalUuid = builtinUuid(token, "general");
+        String docs = builtinUuid(token, "docs");
+
+        // general 的短 id + general 的 UUID ⇒ 去重后只剩 1 名 ⇒ 单人团队，该拒
+        mockMvc.perform(post("/api/v1/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"同一人\",\"description\":\"\",\"members\":[\"general\",\"" + generalUuid + "\"]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TEAM_MEMBERS_TOO_FEW"));
+
+        // 加上真正不同的第二个成员之后，应该刚好 2 名（而不是 3 名）
+        mockMvc.perform(post("/api/v1/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"两人\",\"description\":\"\",\"members\":[\"general\",\"" + generalUuid + "\",\"" + docs + "\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.members.length()").value(2));
+    }
+
+    /** 内置短 id 与自建 UUID 可以混用 —— 真实场景里用户就是混着组的队。 */
+    @Test
+    void mixesBuiltinKeysWithOwnAgents() throws Exception {
+        String token = register("team-builtin-mixed");
+        String mine = agent(token, "我的法务");
+
+        mockMvc.perform(post("/api/v1/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"混合团队\",\"description\":\"\",\"members\":[\"general\",\"" + mine + "\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.members.length()").value(2))
+                // 自建智能体没有内置标识 ⇒ builtinKey 必须为 null，不能编一个出来
+                .andExpect(jsonPath("$.data.members[1].builtinKey").doesNotExist());
+    }
+
+    /** 不存在的内置 key 要如实点名拒绝，而不是当成 UUID 解析失败悄悄跳过。 */
+    @Test
+    void rejectsUnknownBuiltinKeyByName() throws Exception {
+        String token = register("team-builtin-bad");
+        mockMvc.perform(post("/api/v1/teams").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"坏引用\",\"description\":\"\",\"members\":[\"general\",\"no-such-builtin\"]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TEAM_MEMBER_UNRESOLVED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("no-such-builtin")));
+    }
+
+    private String builtinUuid(String token, String key) throws Exception {
+        String body = mockMvc.perform(get("/api/v1/agents").header("Authorization", bearer(token)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        for (JsonNode node : json.readTree(body).path("data")) {
+            if (key.equals(node.path("builtinKey").asText(null))) return node.path("id").asText();
+        }
+        throw new IllegalStateException("没找到内置智能体：" + key);
+    }
+
     private String agent(String token, String name) throws Exception {
         String body = mockMvc.perform(post("/api/v1/agents").header("Authorization", bearer(token))
                         .contentType(MediaType.APPLICATION_JSON)

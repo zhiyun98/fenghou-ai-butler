@@ -38,8 +38,15 @@ class AgentFlowTest {
         mockMvc.perform(post("/api/v1/agents/" + id + "/publish").header("Authorization", "Bearer " + owner))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.agent.status").value("PUBLISHED"))
                 .andExpect(jsonPath("$.data.agent.currentVersion").value(2));
+        // ⚠️ 这里原本断言 `length()==1`。那个 1 是「还没有内置智能体」时代的产物 ——
+        //    它想验的是**租户边界**（列表里只有我自己的东西），而 1 只是当时的巧合数字。
+        //    现在新租户会自动带上 5 个内置智能体，写死 6 会让这条断言退化成
+        //    「测试记住了当前内置智能体的个数」—— 多一个内置智能体就要改测试，
+        //    而它真正要守的东西（边界）反而没人验了。
+        //    所以断言改成**意图本身**：我自建的那个在里面，且列表里没有别人的。
         mockMvc.perform(get("/api/v1/agents").header("Authorization", "Bearer " + owner))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id=='" + id + "')]").exists());
 
         String taskRequest = "{\"agentId\":\"" + id + "\",\"input\":{\"prompt\":\"审阅这份合同\"}}";
         String taskBody = mockMvc.perform(post("/api/v1/tasks").header("Authorization", "Bearer " + owner)

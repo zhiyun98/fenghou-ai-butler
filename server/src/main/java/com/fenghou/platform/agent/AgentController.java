@@ -38,7 +38,7 @@ public class AgentController {
 
     @GetMapping
     ApiResponse<List<AgentView>> list(@AuthenticationPrincipal Jwt jwt) {
-        return ApiResponse.ok(jdbc.query("SELECT id,owner_user_id,name,description,status,current_version,created_at,updated_at FROM agent_asset WHERE tenant_id=? AND status<>'ARCHIVED' ORDER BY updated_at DESC",
+        return ApiResponse.ok(jdbc.query("SELECT id,owner_user_id,name,description,status,current_version,builtin_key,created_at,updated_at FROM agent_asset WHERE tenant_id=? AND status<>'ARCHIVED' ORDER BY updated_at DESC",
                 (rs, row) -> view(rs), tenant(jwt)));
     }
 
@@ -110,7 +110,7 @@ public class AgentController {
 
     private AgentDetail detail(UUID tenant, UUID id) {
         try {
-            AgentView asset = jdbc.queryForObject("SELECT id,owner_user_id,name,description,status,current_version,created_at,updated_at FROM agent_asset WHERE tenant_id=? AND id=? AND status<>'ARCHIVED'",
+            AgentView asset = jdbc.queryForObject("SELECT id,owner_user_id,name,description,status,current_version,builtin_key,created_at,updated_at FROM agent_asset WHERE tenant_id=? AND id=? AND status<>'ARCHIVED'",
                     (rs, row) -> view(rs), tenant, id);
             VersionView version = jdbc.queryForObject("SELECT version_no,system_prompt,model_config_json,tool_grants_json,knowledge_bindings_json,created_at FROM agent_version WHERE tenant_id=? AND agent_id=? ORDER BY version_no DESC FETCH FIRST 1 ROW ONLY",
                     (rs, row) -> new VersionView(rs.getInt("version_no"), rs.getString("system_prompt"),
@@ -133,7 +133,8 @@ public class AgentController {
     private AgentView view(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new AgentView(rs.getObject("id", UUID.class), rs.getObject("owner_user_id", UUID.class),
                 rs.getString("name"), rs.getString("description"), rs.getString("status"),
-                (Integer) rs.getObject("current_version"), rs.getObject("created_at", OffsetDateTime.class),
+                (Integer) rs.getObject("current_version"), rs.getString("builtin_key"),
+                rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class));
     }
     private String encode(Object value) { try { return json.writeValueAsString(value); } catch (JsonProcessingException e) { throw new IllegalArgumentException(e); } }
@@ -148,8 +149,16 @@ public class AgentController {
     public record SaveAgentRequest(@NotBlank @Size(max=120) String name, @NotNull @Size(max=500) String description,
             @NotBlank @Size(max=20000) String systemPrompt, @NotNull Map<String,Object> modelConfig,
             @NotNull List<@Size(max=120) String> toolGrants, @NotNull List<@Size(max=160) String> knowledgeBindings) {}
+    /**
+     * 智能体视图。
+     *
+     * <p>{@code builtinKey} 是**内置智能体**的稳定标识（general/docs/writer/review/minutes），
+     * 用户自建的智能体为 null。桌面端靠它把本机的 {@code general} 解析成服务端的 UUID ——
+     * 这是「团队定义在服务端、成员引用也在服务端」能成立的关键：
+     * 没有它，桌面端拿到的一串 UUID 无法与界面上的 5 个内置智能体对上号。
+     */
     public record AgentView(UUID id, UUID ownerUserId, String name, String description, String status,
-            Integer currentVersion, OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
+            Integer currentVersion, String builtinKey, OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
     public record VersionView(int version, String systemPrompt, JsonNode modelConfig, JsonNode toolGrants,
             JsonNode knowledgeBindings, OffsetDateTime createdAt) {}
     public record AgentDetail(AgentView agent, VersionView latestVersion) {}
