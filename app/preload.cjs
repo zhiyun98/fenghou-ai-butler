@@ -190,6 +190,21 @@ const api = {
   /** 全部技能（不受角色过滤） */
   skillsAll: () => ipcRenderer.invoke('skills:all'),
 
+  /* ---------------- 外部角色库（agency-agents-zh，MIT）
+     ⚠️ 全是**只读**接口。刻意没有「启用这个角色要用的工具」——
+     外部角色的工具声明一律被剥掉，扩权只能用户自己走「能力中心」。
+
+     🔴 界面必须显示 `source`（仓库 / 提交 / 许可证）——
+     那是 MIT 的署名义务，不是可选装饰。 */
+  /** 角色库状态：条目数、分类数、上游来源。未同步时 ready=false，不抛错 */
+  roleLibraryStats: () => ipcRenderer.invoke('roleLibrary:stats'),
+  /** 分类清单（带中文名与条目数） */
+  roleLibraryCategories: () => ipcRenderer.invoke('roleLibrary:categories'),
+  /** 检索：{category, query, limit, offset} */
+  roleLibraryList: (opts) => ipcRenderer.invoke('roleLibrary:list', opts),
+  /** 单条详情（含正文与署名）。未知 id 回 ok:false，不返回 undefined */
+  roleLibraryDetail: (id) => ipcRenderer.invoke('roleLibrary:detail', id),
+
   /* ---------------- 团队定义与联合会话 ----------------
      ⚠️ teamList/teamSave/teamRemove/teamEstimate 只读写**配置**，不跑模型。
      teamRun 才会真正执行，而成员调工具走的仍是同一条审批链路。

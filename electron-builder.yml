@@ -24,6 +24,11 @@ directories:
 files:
   - app/**/*
   - dist/**/*
+  # 🔴 外部开源角色库（262 个角色卡 + LICENSE + UPSTREAM.md + manifest.json）。
+  #    这个列表是**白名单**：不加这一行，安装包里的角色库就是空的，
+  #    而失败方式极其安静 —— 应用照常启动，只是「角色库」页显示「还没有同步到本机」，
+  #    用户会以为是自己没跑导入脚本。冒烟里有一条断言盯着这行（role_library_cases）。
+  - vendor/**/*
   - package.json
   - "!**/*.map"
   - "!**/*.ts"

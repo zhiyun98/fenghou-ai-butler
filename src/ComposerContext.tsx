@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  IconAlert,
   IconBook,
   IconCheck,
   IconChevronDown,
@@ -51,6 +52,19 @@ export interface ComposerContextProps {
   loading?: boolean
   /** 角色加载失败时的兜底文案 */
   roleFallback?: boolean
+  /**
+   * 本次会话从「角色库」挑的外部角色（null = 用注册时选的行业角色）。
+   *
+   * 🔴 它只改人格，**不带任何工具权限** —— 界面上要说清楚，
+   *    否则用户会以为「选了这个专家角色，它就真的能发小红书」。
+   */
+  libraryRole?: { id: string; name: string } | null
+  /** 挑的角色已不在角色库里（上游更新后下线）—— 要如实提示，不能装作没事 */
+  libraryRoleMissing?: boolean
+  /** 打开「角色库」去挑一个 */
+  onOpenLibrary?: () => void
+  /** 取消本次会话角色，回到行业角色 */
+  onClearLibraryRole?: () => void
 }
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -72,6 +86,10 @@ export function ComposerContext({
   preview,
   loading,
   roleFallback,
+  libraryRole,
+  libraryRoleMissing,
+  onOpenLibrary,
+  onClearLibraryRole,
 }: ComposerContextProps) {
   const [open, setOpen] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
@@ -117,15 +135,26 @@ export function ComposerContext({
   }
 
   const count = selectedIds.length
-  /* 「会不会真的进上下文」= 开关开着 **且** 勾了东西。
-   * 两个条件都要看 —— 只看开关会让用户以为勾了但没开也算生效。 */
-  const active = enabled && count > 0
+  /* 「会不会真的进上下文」= 开关开着 **且** 至少有一次显式选择。
+   * 🔴 判据必须与装配器一致（session-context 约束①）：
+   *    勾了技能算一次显式选择，在角色库里**挑了一个角色**也算。
+   *    行业角色不算 —— 它是注册时的身份，不是「这次要不要带」的意愿。
+   *    两边判据不一致就会出现「界面说带了、实际没带」或反过来。 */
+  const hasLibraryRole = Boolean(libraryRole)
+  const active = enabled && (count > 0 || hasLibraryRole)
 
   const badgeText = !enabled
     ? '未开启'
-    : count === 0
+    : count === 0 && !hasLibraryRole
       ? '未勾选'
-      : `已带 ${count} 项`
+      : hasLibraryRole && count === 0
+        ? '已带角色'
+        : count > 0 && hasLibraryRole
+          ? `已带角色 +${count}`
+          : `已带 ${count} 项`
+
+  /** 触发器上显示谁 —— 挑了外部角色就显示它，免得用户以为没选上 */
+  const triggerLabel = libraryRole?.name || role.assistant?.name || role.role || '当前角色'
 
   return (
     <div className="cc-wrap" ref={wrapRef}>
@@ -138,7 +167,7 @@ export function ComposerContext({
           title="选择本次对话要带上的角色与能力"
         >
           <IconSparkles size={12} />
-          <span className="cc-trigger-role">{role.assistant?.name || role.role || '当前角色'}</span>
+          <span className="cc-trigger-role">{triggerLabel}</span>
           <span className={`cc-trigger-count ${active ? 'on' : ''}`}>{badgeText}</span>
           <IconChevronDown size={12} className={`cc-caret ${open ? 'up' : ''}`} />
         </button>
@@ -174,6 +203,41 @@ export function ComposerContext({
               <IconX size={12} />
             </button>
           </div>
+
+          {/* 本次会话的角色 —— 可以来自「角色库」里的外部专家。
+              🔴 这一块的存在本身就是一句声明：选了它只改**人格**，
+                 不代表这个专家能干什么（工具该授权还得授权）。 */}
+          <div className={`cc-librole ${libraryRole ? 'on' : ''}`}>
+            <div className="cc-librole-main">
+              <span className="cc-librole-label">本次会话角色</span>
+              {libraryRole ? (
+                <span className="cc-librole-name">{libraryRole.name}</span>
+              ) : (
+                <span className="cc-librole-name muted">跟随注册时选的行业角色</span>
+              )}
+            </div>
+            <div className="cc-librole-actions">
+              {onOpenLibrary && (
+                <button type="button" className="cc-librole-btn" onClick={onOpenLibrary}>
+                  {libraryRole ? '换一个' : '去角色库挑'}
+                </button>
+              )}
+              {libraryRole && onClearLibraryRole && (
+                <button type="button" className="cc-librole-btn" onClick={onClearLibraryRole}>
+                  取消
+                </button>
+              )}
+            </div>
+          </div>
+          {libraryRoleMissing && (
+            <p className="cc-librole-warn">
+              <IconAlert size={12} />
+              <span>
+                挑的这个角色<strong>已不在角色库里</strong>（上游更新后可能下线了），
+                本次<strong>不会</strong>带上它 —— 请重新挑一个。
+              </span>
+            </p>
+          )}
 
           {/* 🔴 这句是给人看的免责声明，不是客套：
               它明确区分「勾选 = 告诉模型按什么套路配合」与「授权 = 能不能动文件」。

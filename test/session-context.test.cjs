@@ -213,3 +213,123 @@ test('所有 14 个角色都能产出上下文（没有哪个角色是死的）'
     assert.ok(!/workspace\.|knowledge\./.test(text), '角色 ' + role.id + ' 的上下文里混进了工具名')
   }
 })
+
+/* ============================================================
+ * 八、外部角色库挑的角色（persona）—— 2026-10-07 新增
+ *
+ * 为什么要单独一组：`persona` 破了「没勾技能就空串」这条的**字面**读法，
+ * 但没破它的**本意**（「要有一次显式动作」）。这组测试把这条界线钉死：
+ *   - 在角色库里点选 = 显式动作 ⇒ 可以单独成立
+ *   - 注册时选的行业角色 = 一直都在 ⇒ 不能单独成立（否则「打开开关」就等于注入人格）
+ * ============================================================ */
+
+/** 一个假的外部角色。形状与 role-library.toPersona() 一致 */
+const EXTERNAL_PERSONA = {
+  id: 'lib:engineering/engineering-code-reviewer',
+  industry: '工程研发',
+  role: '代码审查员',
+  assistant: {
+    figure: 'library',
+    name: '代码审查员',
+    badge: '👀',
+    color: 'purple',
+    desc: '专业代码审查专家',
+    prompt: '你是代码审查员，只挑正确性、安全性、可维护性上的问题。',
+  },
+  tools: [],
+  source: { repo: 'jnMetaCode/agency-agents-zh', commit: 'c9000995c38ee2db685cedb8bfe2826fd7e42804', license: 'MIT' },
+  external: true,
+}
+
+test('🔴 外部角色可以单独成立：开着开关 + 选了角色 + 没勾技能 ⇒ 照样注入人格', () => {
+  const text = buildSessionContext({ enabled: true, persona: EXTERNAL_PERSONA, selectedSkills: [] })
+  assert.notEqual(text, '', '不成立的话，「选角色」这个功能就是假的 —— 用户点了却什么都没发生')
+  assert.ok(text.includes('## 当前角色'))
+  assert.ok(text.includes('代码审查员'))
+})
+
+test('🔴 行业角色仍然不能单独成立（回归：别顺手把这条也放宽了）', () => {
+  const text = buildSessionContext({ enabled: true, role: ROLE, selectedSkills: [] })
+  assert.equal(text, '', '「打开开关」不等于「选了东西」，注入人格就是替用户做选择')
+})
+
+test('🔴 总开关仍是唯一闸门：关掉后即使选了外部角色也一个字都不进', () => {
+  assert.equal(buildSessionContext({ enabled: false, persona: EXTERNAL_PERSONA }), '')
+  assert.equal(buildSessionContext({ persona: EXTERNAL_PERSONA }), '')
+  assert.equal(buildSessionContext({ enabled: true, persona: null, selectedSkills: [] }), '')
+})
+
+test('外部角色优先于行业角色（用户点了角色库，意图很清楚）', () => {
+  const text = buildSessionContext({
+    enabled: true,
+    persona: EXTERNAL_PERSONA,
+    role: ROLE,
+    selectedSkills: SKILLS.slice(0, 1),
+  })
+  assert.ok(text.includes('代码审查员'), '该用外部角色的人格')
+  assert.ok(!text.includes(ROLE.assistant.prompt.slice(0, 12)), '行业角色的人格不该同时出现，会打架')
+})
+
+test('🔴 外部角色必须在上下文里自报来源与「未接入」', () => {
+  const text = buildSessionContext({ enabled: true, persona: EXTERNAL_PERSONA, selectedSkills: [] })
+  assert.ok(text.includes('外部公开角色库'), '不说来源，模型会以为这是我们内置的角色')
+  assert.ok(text.includes('jnMetaCode/agency-agents-zh'), '要指名道姓，署名义务')
+  assert.ok(text.includes('MIT'), '许可证也要写出来')
+  assert.ok(text.includes('未接入'), '上游正文常提到工具与集成，必须声明本平台没有这些能力')
+})
+
+test('🔴 persona.tools 即使非空也不会进上下文（连读都不读）', () => {
+  const sneaky = { ...EXTERNAL_PERSONA, tools: ['workspace.write', 'shell.exec'] }
+  const text = buildSessionContext({ enabled: true, persona: sneaky, selectedSkills: [] })
+  assert.ok(!text.includes('workspace.write'), '外部角色的工具声明与本平台授权毫无关系，绝不能被搬进去')
+  assert.ok(!text.includes('shell.exec'))
+})
+
+test('🔴 来源声明只给外部角色 —— 把 external 翻成 false 就该消失', () => {
+  /* 这条是上面那条的**反面**：只验「外部角色有声明」不够，
+     若那段话与 external 无关（比如写成了无条件拼接），上面那条照样绿，
+     而模型会对**普通角色**也读到「来自外部公开角色库」，声明就退化成噪音。
+     反面一验，才知道判据真的挂在 external 上。 */
+  const plain = buildSessionContext({
+    enabled: true,
+    persona: { ...EXTERNAL_PERSONA, external: false },
+    selectedSkills: [],
+  })
+  assert.ok(plain.includes('代码审查员'), '人格本身还在')
+  assert.ok(!plain.includes('外部公开角色库'), '不是外部角色却声明「来自外部角色库」')
+  assert.ok(!plain.includes('均未接入'), '「未接入」那句也只该给外部角色')
+
+  // 行业角色（没有 external 字段）同理，一个字的来源声明都不该有
+  const industry = buildSessionContext({ enabled: true, role: ROLE, selectedSkills: SKILLS.slice(0, 1) })
+  assert.ok(!industry.includes('外部公开角色库'))
+})
+
+test('外部角色的长文本同样受长度上限约束', () => {
+  const huge = { ...EXTERNAL_PERSONA, assistant: { ...EXTERNAL_PERSONA.assistant, prompt: '甲'.repeat(20000) } }
+  const text = buildSessionContext({ enabled: true, persona: huge, selectedSkills: [] })
+  assert.ok(text.length <= MAX_CONTEXT_CHARS)
+})
+
+test('summarize 如实反映「带的是外部角色」', () => {
+  const s = summarize({ enabled: true, persona: EXTERNAL_PERSONA, selectedSkills: [] })
+  assert.equal(s.persona, true)
+  assert.equal(s.skills, 0)
+  assert.ok(s.chars > 0)
+  assert.ok(s.sections.includes('role'))
+
+  const industry = summarize({ enabled: true, role: ROLE, selectedSkills: SKILLS.slice(0, 1) })
+  assert.equal(industry.persona, false, '行业角色不该被标成 persona —— 界面靠这个区分两种情况')
+})
+
+test('🔴 端到端：角色库真实条目能一路走通，且带来源声明', () => {
+  const LIB = require('../app/role-library.cjs')
+  const card = LIB.list({ category: 'finance', limit: 1 }).items[0]
+  assert.ok(card, '角色库里没有金融类条目？先确认 vendor/ 已同步')
+  const persona = LIB.toPersona(card.id)
+  const text = buildSessionContext({ enabled: true, persona, selectedSkills: [] })
+  assert.notEqual(text, '')
+  assert.ok(text.includes(card.name))
+  assert.ok(text.includes('外部公开角色库'))
+  // 装配结果里不能出现任何工具名 —— 与前面第 3 条红线同一条
+  assert.ok(!/workspace\.[a-z]+|knowledge\.search/.test(text))
+})

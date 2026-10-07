@@ -260,6 +260,53 @@
 
 ---
 
+## 随附的非 npm 内容
+
+以下内容**不来自 npm 依赖树**，而是随本软件一同分发的开源资料副本。
+它们同样受「保留版权声明与许可证原文」的义务约束，故一并列出。
+
+| 项 | 值 |
+| --- | --- |
+| 内容 | 中文专家角色资料（Markdown 角色卡） |
+| 来源仓库 | jnMetaCode/agency-agents-zh |
+| 项目主页 | https://github.com/jnMetaCode/agency-agents-zh |
+| 固定提交 | `c9000995c38ee2db685cedb8bfe2826fd7e42804` |
+| 提交日期 | 2026-10-05T13:05:29Z |
+| 许可证 | MIT |
+| 版权 | Copyright (c) 2025 Michael Sitarzewski (original English version)；Copyright (c) 2026 jnMetaCode (Chinese translation and localization) |
+| 条目数 | 262 |
+
+每个文件的 sha256 记录在 `vendor/agency-agents-zh/manifest.json`，可用于核对分发出的内容是否被改动过。
+
+### jnMetaCode/agency-agents-zh 许可证原文
+
+```
+MIT License
+
+Copyright (c) 2025 Michael Sitarzewski (original English version)
+Copyright (c) 2026 jnMetaCode (Chinese translation and localization)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
 ## 许可证原文
 
 ### @dimforge/rapier3d-compat 0.12.0

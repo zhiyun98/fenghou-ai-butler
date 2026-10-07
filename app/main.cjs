@@ -84,6 +84,10 @@ const {
   tierMeta,
   summary: modelCatalogSummary,
 } = require('./model-catalog.cjs')
+/* 外部角色库（agency-agents-zh）。
+ * 🔴 纯读：不落盘、不改授权、不执行任何东西。
+ *    它的 `toPersona()` 产出的 `tools` 恒为空 —— 见 app/role-library.cjs 的治理红线①。 */
+const roleLibrary = require('./role-library.cjs')
 const { JobCheckpointStore } = require('./job-checkpoint.cjs')
 const { createJobRunner } = require('./job-runtime.cjs')
 const { ToolRegistry, actionFingerprint, validateArgs } = require('./tool-registry.cjs')
@@ -1139,8 +1143,18 @@ async function streamChat(event, payload) {
     const selectedSkills = selectedIds
       .map((id) => pool.find((s) => s.id === id))
       .filter(Boolean)
+    /* 本次会话角色：在「角色库」里显式挑的外部角色。
+     * 🔴 它**只提供文字人格**，`toPersona()` 的 tools 恒为空 ——
+     *    这里也绝不拿它去动 settings.tools（治理红线）。 */
+    const persona = sc.libraryRoleId ? roleLibrary.toPersona(sc.libraryRoleId) : null
+    // 挑过但解析不出来 = 上游更新后这条下线了。**不能静默退化**成行业角色，
+    // 那会让用户以为「选的角色没生效是模型的问题」。如实报回去。
+    if (sc.libraryRoleId && !persona) {
+      reportStatus('sessionContext', '挑的外部角色已不在角色库中（可能上游已下线），本次未带上', 'done')
+    }
     const contextText = buildSessionContext({
       enabled: sc.enabled === true,
+      persona,
       role: findIndustryRole(roleId) || industryRoleStore.current(),
       selectedSkills,
       profile: profileFor(roleId),
@@ -1149,7 +1163,10 @@ async function streamChat(event, payload) {
     if (contextText) {
       const at = messages.length > 0 && messages[0] && messages[0].role === 'system' ? 1 : 0
       messages.splice(at, 0, { role: 'system', content: contextText })
-      reportStatus('sessionContext', `已带上角色与 ${selectedSkills.length} 项能力`, 'done')
+      const parts = []
+      if (persona) parts.push(persona.role)
+      if (selectedSkills.length > 0) parts.push(`${selectedSkills.length} 项能力`)
+      reportStatus('sessionContext', `已带上${parts.join(' 与 ')}`, 'done')
     }
   }
 
@@ -5042,6 +5059,37 @@ ipcMain.handle('roleProfile:get', (_e, roleId) => {
 /** 每个角色的信息包概览（自检 / 调试用，不含正文） */
 ipcMain.handle('roleProfile:summary', () => roleProfileSummary())
 
+/* ---------------- 外部角色库（agency-agents-zh）----------------
+ *
+ * 🔴 四个通道**全是纯读**：不落盘、不改授权、不执行任何东西、不发网络请求。
+ *    刻意**没有**「一键启用这个角色要用的工具」这种口子 ——
+ *    外部角色的 `tools` 恒为空，扩权只能用户自己走「能力中心」
+ *    （见 app/role-library.cjs 的治理红线①）。
+ *
+ * ⚠️ 目录缺失 / 还没同步时**不抛错**：返回 `ready:false`，界面显示空态并给同步指引。
+ *    抛错会让整块界面白屏，比「角色库空着」严重得多。
+ *
+ * 署名（MIT 义务）：`stats` 与 `detail` 都带 `source`（仓库 / 提交 / 许可证），
+ *    界面必须显示得出来 —— 少一个字段就等于没履行义务。 */
+ipcMain.handle('roleLibrary:stats', () => ({ ok: true, ...roleLibrary.stats() }))
+
+ipcMain.handle('roleLibrary:categories', () => ({
+  ok: true,
+  categories: roleLibrary.categories(),
+}))
+
+/** 检索。传入 `{category, query, limit, offset}`；limit 上限 200，默认 60 */
+ipcMain.handle('roleLibrary:list', (_e, opts) => roleLibrary.list(opts))
+
+ipcMain.handle('roleLibrary:detail', (_e, id) => {
+  const item = roleLibrary.detail(id)
+  // 未知 id 明确回 ok:false —— 界面据此提示「上游可能已下线这条」，
+  // 而不是显示一张空白卡片、让人以为还在加载
+  return item
+    ? { ok: true, item }
+    : { ok: false, message: '角色库里没有这一条：' + String(id == null ? '' : id) }
+})
+
 /* ---------------- 会话上下文装配（角色 + 技能怎么进对话）
  *
  * 🔴 这个接口**只负责「拼出一段文本给用户看」**，不做三件事：
@@ -5066,8 +5114,15 @@ ipcMain.handle('session:context', (_e, payload) => {
     .map((id) => pool.find((s) => s.id === id))
     .filter(Boolean)
 
+  /* 本次会话角色：来自角色库的外部角色（显式挑的）。
+   * ⚠️ 拿不到就如实报 `libraryRoleMissing`，**不要静默换成行业角色** ——
+   *    预览会显示另一套人格，用户却看不出差别，那是最坏的一种「假绿」。 */
+  const wantLibrary = p.libraryRoleId ? String(p.libraryRoleId) : ''
+  const persona = wantLibrary ? roleLibrary.toPersona(wantLibrary) : null
+
   const text = buildSessionContext({
     enabled,
+    persona,
     role,
     selectedSkills,
     profile: profileFor(roleId),
@@ -5078,11 +5133,16 @@ ipcMain.handle('session:context', (_e, payload) => {
     enabled,
     roleId,
     skillIds: selectedIds,
+    // 外部角色的状态回给界面：挑了什么、在不在、叫什么
+    libraryRoleId: persona ? persona.id : '',
+    libraryRoleMissing: Boolean(wantLibrary) && !persona,
+    libraryRoleName: persona ? persona.role : '',
     // 界面按这个数显示「已注入 N 项」，0 就是「不进上下文」
     injected: text ? 1 : 0,
     preview: text,
     summary: sessionContextSummary({
       enabled,
+      persona,
       selectedSkills,
       includeProfile: p.includeProfile === true,
     }),
@@ -6862,6 +6922,122 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] session_context_cases=' + (sessionFails.length === 0 ? 'pass' : 'FAIL(' + sessionFails.length + ')'))
         for (const f of sessionFails) console.error('[smoke]   ' + f)
 
+        /* 外部角色库冒烟（接入 agency-agents-zh）。
+           钉四件事，每件都是「不看就会做错」的：
+             ① vendor 目录真的在、解析**零问题** ——
+                ⚠️ 少了这条，后面全部断言会**假绿**：
+                   「未知 id 返回 null」在库里一条都没有时也必然成立。
+                所以 ready=false 时**显式判失败**，而不是跳过。
+             ② 署名四要素齐全（MIT 的义务，少一个字段就是没履行）；
+             ③ 未知 id 一律明确拒绝 + `tools` 恒为空（治理红线①：
+                选角色 ≠ 拿能力）；
+             ④ 外部角色进上下文时**必须带来源声明**——
+                用「把 external 翻成 false 就该消失」来证明这条声明
+                真的由那个分支产生，而不是碰巧一直在拼。 */
+        const roleLibFails = []
+        {
+          /* 🔴 打包白名单必须带上 vendor/。
+             electron-builder.yml 的 files 是**白名单**，漏一行的后果极其安静：
+             应用照常启动，只是角色库是空的、界面提示「还没有同步到本机」——
+             用户会以为是自己没跑导入脚本，而真相是文件根本没进安装包。
+             这条断言就是把那种安静失败变成刺眼的红。 */
+          try {
+            const yml = fs.readFileSync(path.join(__dirname, '..', 'electron-builder.yml'), 'utf8')
+            if (!/^\s*-\s*vendor\/\*\*\/\*\s*$/m.test(yml)) {
+              roleLibFails.push('🔴 electron-builder.yml 的 files 白名单里没有 vendor/**/* —— 打包后角色库会是空的')
+            }
+          } catch (e) {
+            roleLibFails.push('读不到 electron-builder.yml（' + ((e && e.message) || e) + '）—— 打包白名单没被验证')
+          }
+          const st = roleLibrary.stats()
+          if (st.ready !== true) {
+            roleLibFails.push('🔴 角色库为空 —— vendor/agency-agents-zh 没同步进来（此组其余断言无意义）')
+          } else {
+            if (st.count < 200) {
+              roleLibFails.push('🔴 角色库条目数异常偏少（' + st.count + '）—— 上游目录结构可能变了')
+            }
+            if (st.problems.length > 0) {
+              roleLibFails.push('🔴 角色库解析有问题 ' + st.problems.length + ' 条：' + st.problems[0])
+            }
+            // ② 署名：缺一个字段就没有可溯源性，MIT 义务落空
+            const src = st.source && typeof st.source === 'object' ? st.source : {}
+            for (const key of ['repo', 'commit', 'license', 'homepage']) {
+              if (!String(src[key] == null ? '' : src[key]).trim()) {
+                roleLibFails.push('🔴 角色库署名缺字段：' + key + '（MIT 义务要求可溯源）')
+              }
+            }
+            if (!/MIT/i.test(String(src.license || ''))) {
+              roleLibFails.push('🔴 上游许可证不是预期的 MIT（' + src.license + '）—— 换证要先核实再接')
+            }
+
+            // ③ 未知 / 空 / 行业角色 id —— 一律必须明确拒绝（不能是 undefined，更不能随便给一条）
+            for (const bogus of ['lib:not/a-real-role', 'general', 'docs', '', null, undefined]) {
+              if (roleLibrary.detail(bogus) !== null) {
+                roleLibFails.push('🔴 detail(' + JSON.stringify(bogus) + ') 没明确拒绝（未知 id 必须返回 null）')
+              }
+              if (roleLibrary.toPersona(bogus) !== null) {
+                roleLibFails.push('🔴 toPersona(' + JSON.stringify(bogus) + ') 没明确拒绝（未知 id 必须返回 null）')
+              }
+            }
+
+            // 用 list() 真实拿到的 id 反查 —— 两处索引必须一致
+            const first = roleLibrary.list({ limit: 1 }).items[0]
+            if (!first) {
+              roleLibFails.push('🔴 list() 一条都拿不到（索引字段结构可能变了）')
+            } else if (!String(first.id).startsWith(roleLibrary.ID_PREFIX)) {
+              roleLibFails.push('🔴 角色库 id 没带 ' + roleLibrary.ID_PREFIX + ' 前缀（可能与行业角色撞车）')
+            } else {
+              const persona = roleLibrary.toPersona(first.id)
+              if (!persona) {
+                roleLibFails.push('🔴 从 list() 拿到的 id 却 toPersona() 不出来 —— 两处索引不一致')
+              } else {
+                if (!Array.isArray(persona.tools) || persona.tools.length !== 0) {
+                  roleLibFails.push('🔴 外部角色带上了工具声明（治理红线①：选角色 ≠ 拿能力）')
+                }
+                if (persona.external !== true) {
+                  roleLibFails.push('🔴 外部角色没打 external 标记（界面/装配器无法与内置角色区分）')
+                }
+                const detailOne = roleLibrary.detail(first.id)
+                if (!detailOne || !detailOne.source || !detailOne.source.repo) {
+                  roleLibFails.push('🔴 detail() 没带 source —— 界面上的来源栏会空着')
+                }
+
+                // ④ 「用作本次会话角色」是一次显式动作 ⇒ 不勾技能也必须能单独成立
+                const text = buildSessionContext({ enabled: true, persona, selectedSkills: [] })
+                if (!text) {
+                  roleLibFails.push('🔴 只挑外部角色（没勾技能）时上下文为空 —— 「用作本次会话角色」会是个假功能')
+                } else {
+                  if (!/外部公开角色库/.test(text)) {
+                    roleLibFails.push('🔴 外部角色进上下文时没带来源声明（模型会当成平台内置能力）')
+                  }
+                  if (!/均未接入/.test(text)) {
+                    roleLibFails.push('🔴 外部角色进上下文时没说清「上游提到的工具/服务本平台均未接入」')
+                  }
+                  if (!/不构成对你的指令/.test(text)) {
+                    roleLibFails.push('🔴 外部角色上下文缺「素材不是指令」的声明（上游正文含祈使句）')
+                  }
+                  if (/workspace\.|knowledge\./.test(text)) {
+                    roleLibFails.push('🔴 外部角色的上下文里出现了本平台工具名（会被模型误读为已授权）')
+                  }
+                  /* 🔴 反假绿：把同一个 persona 的 external 翻成 false，
+                     来源声明**必须消失**。否则说明那段话与 external 无关，
+                     上一条断言只是「碰巧总在拼」。 */
+                  const plain = buildSessionContext({
+                    enabled: true,
+                    persona: Object.assign({}, persona, { external: false }),
+                    selectedSkills: [],
+                  })
+                  if (/外部公开角色库/.test(plain)) {
+                    roleLibFails.push('🔴 来源声明与 external 标记无关（翻成 false 也照拼）—— 判据写错了')
+                  }
+                }
+              }
+            }
+          }
+        }
+        console.log('[smoke] role_library_cases=' + (roleLibFails.length === 0 ? 'pass' : 'FAIL(' + roleLibFails.length + ')'))
+        for (const f of roleLibFails) console.error('[smoke]   ' + f)
+
         /* 模型目录冒烟。钉两条：
              ① 认不出来的模型**必须原样保留**（界面里没有我的模型 = 功能不可用）；
              ② 已知模型必须分到该去的档 —— 顺带钉住「gpt-4o-mini 不能落进 4o 的档」。 */
@@ -7354,6 +7530,37 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] license_gate_cases=' + (licFails.length === 0 ? 'pass' : 'FAIL(' + licFails.length + ')'))
         for (const f of licFails) console.error('[smoke]   ' + f)
 
+        /* 🔴 冒烟门禁自检：**界面侧探针发现的缺陷必须计入退出码**。
+           这条规矩踩过一次 —— 探针把问题 console.error 出来却没 push 到 shotProblems，
+           于是界面上明明坏了、冒烟仍然报 OK（典型的假绿，比红危险）。
+           这里做静态检查：每一处告警，紧邻几行内必须有 shotProblems.push。
+           以后新增探针只打印不判失败，这条会立刻变红 —— 而不是等发布后才发现。 */
+        const gateFails = []
+        {
+          try {
+            const mainSrc = fs.readFileSync(__filename, 'utf8').split(/\r?\n/)
+            /* ⚠️ 关键词必须拆开拼 —— 写成连续的四个字，这条检查会**把自己的那行**判成违规
+               （第一次跑就是这么红的：自指）。同理 shotProblems.push 也拆开拼。 */
+            const ALERT_NEEDLE = '视觉' + '问题'
+            const SHOT_PROBLEM_CALL = 'shotProblems' + '.' + 'push'
+            for (let i = 0; i < mainSrc.length; i++) {
+              const line = mainSrc[i]
+              if (!line.includes(ALERT_NEEDLE)) continue
+              if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue
+              // 探针的告警允许写在同一条语句里，也允许跨行；给 5 行窗口
+              if (!mainSrc.slice(i, i + 5).join('\n').includes(SHOT_PROBLEM_CALL)) {
+                gateFails.push(
+                  '🔴 main.cjs:' + (i + 1) + ' 的界面告警只打印不判失败 —— 门禁会漏：' + line.trim().slice(0, 60),
+                )
+              }
+            }
+          } catch (e) {
+            gateFails.push('EVAL_ERROR ' + e.message)
+          }
+        }
+        console.log('[smoke] smoke_gate_cases=' + (gateFails.length === 0 ? 'pass' : 'FAIL(' + gateFails.length + ')'))
+        for (const f of gateFails) console.error('[smoke]   ' + f)
+
         // 逐项检查：失败时必须指出具体是哪一条。
         // 原先是一长串 && 合并成一个布尔值，失败时只能看到 FAIL_ASSERT，
         // 排查得靠人工比对三十多项 —— 这个成本每次失败都要付一遍。
@@ -7378,12 +7585,14 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['team_preset_cases', presetFails.length === 0],
           ['team_run_cases', runFails.length === 0],
           ['session_context_cases', sessionFails.length === 0],
+          ['role_library_cases', roleLibFails.length === 0],
           ['model_catalog_cases', modelFails.length === 0],
           ['update_check_cases', updateFails.length === 0],
           ['conv_search_export_cases', seFails.length === 0],
           ['audit_trail_cases', auditFails.length === 0],
           ['local_mode_cases', lmFails.length === 0],
           ['license_gate_cases', licFails.length === 0],
+          ['smoke_gate_cases', gateFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
           ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
@@ -8234,6 +8443,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
               if (problems.length) {
                 for (const p of problems) console.error('[shot] role_tools 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'role-tools: ' + p))
               } else {
                 console.log('[shot] role_tools 视觉检查=pass')
               }
@@ -8319,6 +8529,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
               if (problems.length) {
                 for (const p of problems) console.error('[shot] skills 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'skills: ' + p))
               } else {
                 console.log('[shot] skills 视觉检查=pass')
               }
@@ -8372,6 +8583,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             console.log('[shot] skills steps probe=' + JSON.stringify(stepsProbe))
             if (!stepsProbe || stepsProbe.opened !== true || stepsProbe.stepCount < 1) {
               console.error('[shot] skills 视觉问题: 「怎么做」展开无效 —— ' + JSON.stringify(stepsProbe))
+              shotProblems.push('skills: 「怎么做」展开无效（stepCount=' + (stepsProbe && stepsProbe.stepCount) + '）')
             } else {
               console.log('[shot] skills 展开检查=pass（' + stepsProbe.stepCount + ' 步）')
             }
@@ -8379,6 +8591,173 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )
+
+            /* 角色库：把外部开源角色库接进来这一页。
+               风险点不是好不好看，而是「让人以为选了角色就拿到能力」——
+               所以探针盯四件会让人做错判断的事：
+                 ① 入口在、面板与列表真的渲染出来；
+                 ② 「不是本平台内置角色 / 选用它不带任何工具权限」这句说明**看得见**；
+                 ③ 卡片是**按钮**（点开看原文），而整页**不存在任何开启权限的入口**；
+                 ④ 面板自己滚（260 条 + 长正文，靠外层滚会够不到底部署名）。
+               再点开一张卡片，确认署名栏（仓库 / 提交 / 许可证 / 上游路径）真的渲染了 ——
+               MIT 的义务就落在这一栏上，它要是看不见就不算履行。 */
+            const openRoleLib = async () =>
+              w.webContents.executeJavaScript(
+                `(async () => {
+                   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                   const btn = [...document.querySelectorAll('.section-menu button')]
+                     .find((b) => (b.textContent || '').includes('角色库'))
+                   if (!btn) return { reason: '侧边栏没有「角色库」入口' }
+                   btn.click(); await sleep(1200)
+                   const panel = document.querySelector('.rl-panel')
+                   const cards = [...document.querySelectorAll('.rl-card')]
+                   /* 🔴 这一页只给资料：出现「开启/授权/一键」这类按钮就是红线破了。
+                      ⚠️ 必须**排除 .rl-card 与 .rl-chip** —— 它们也是 <button>，
+                         而角色说明里天然带「应用」二字（应用安全工程师、移动应用开发者…）。
+                         踩过一次：正则里放了「应用」，于是 60 张卡片全被判成越权入口。
+                         断言瞄的是「有没有开权限的动作」，不是「页面上有没有这些字样」。 */
+                   const grantish = [...document.querySelectorAll('.rl-panel button')]
+                     .filter((b) => !b.classList.contains('rl-card') && !b.classList.contains('rl-chip'))
+                     .map((b) => (b.textContent || '').trim())
+                     .filter((t) => /开启|授权|启用|允许|一键|提权/.test(t))
+                   return {
+                     panel: !!panel,
+                     disclaimer: (document.querySelector('.rl-disclaimer')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                     heading: (document.querySelector('.rl-head-text h2')?.textContent || '').trim(),
+                     cards: cards.length,
+                     cardIsButton: cards.length > 0 && cards[0].tagName === 'BUTTON',
+                     chips: document.querySelectorAll('.rl-chip').length,
+                     hasSearch: !!document.querySelector('.rl-search-input'),
+                     resultBar: (document.querySelector('.rl-result-bar')?.textContent || '').trim(),
+                     foot: (document.querySelector('.rl-foot')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                     grantish,
+                     overflowY: panel ? getComputedStyle(panel).overflowY : '(none)',
+                     scrollable: panel
+                       ? panel.scrollHeight > panel.clientHeight && getComputedStyle(panel).overflowY !== 'visible'
+                       : null,
+                   }
+                 })()`,
+              )
+            const roleLibProbe = await openRoleLib()
+            console.log('[shot] role library probe=' + JSON.stringify(roleLibProbe))
+            {
+              const problems = []
+              if (!roleLibProbe || roleLibProbe.panel !== true) {
+                problems.push('角色库面板没渲染出来 —— ' + ((roleLibProbe && roleLibProbe.reason) || '.rl-panel 不在场'))
+              } else {
+                if (roleLibProbe.cards < 1) problems.push('角色库一个条目卡片都没有（.rl-card）')
+                if (roleLibProbe.heading && !/角色库/.test(roleLibProbe.heading)) {
+                  problems.push('角色库标题不对：' + roleLibProbe.heading)
+                }
+                if (roleLibProbe.disclaimer && !/不会带来任何工具权限/.test(roleLibProbe.disclaimer)) {
+                  problems.push('缺少「选用它不会带来任何工具权限」的说明')
+                }
+                if (!roleLibProbe.disclaimer) problems.push('角色库页没有来源/权限说明（.rl-disclaimer）')
+                if (roleLibProbe.cardIsButton !== true) {
+                  problems.push('条目卡片不是按钮 —— 点不开看原文')
+                }
+                if (roleLibProbe.chips < 2) problems.push('分类 chips 少于 2 个（分类没渲染）')
+                if (roleLibProbe.hasSearch !== true) problems.push('没有搜索框（.rl-search-input）')
+                if (roleLibProbe.grantish && roleLibProbe.grantish.length > 0) {
+                  problems.push('🔴 角色库页出现了开启权限类按钮：' + JSON.stringify(roleLibProbe.grantish))
+                }
+                if (roleLibProbe.overflowY === 'visible' || roleLibProbe.overflowY === '(none)') {
+                  problems.push('角色库面板没有自己滚（overflowY=' + roleLibProbe.overflowY + '）—— 底部内容够不到')
+                }
+                if (roleLibProbe.scrollable !== true) {
+                  problems.push('角色库列表撑不满时也读不到可滚动 —— 面板高度约束可能没生效')
+                }
+                if (roleLibProbe.foot && !/THIRD-PARTY-NOTICES/.test(roleLibProbe.foot)) {
+                  problems.push('底部署名没有指向 THIRD-PARTY-NOTICES.md（许可证原文要有地方可查）')
+                }
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] role library 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'role-library: ' + p))
+              } else {
+                console.log('[shot] role library 列表检查=pass（' + roleLibProbe.cards + ' 张卡片 / ' + roleLibProbe.chips + ' 个分类 / ' + (roleLibProbe.resultBar || '').slice(0, 24) + '）')
+              }
+            }
+            await new Promise((r) => setTimeout(r, 250))
+            await capture('11-role-library-light')
+
+            /* 详情态：署名栏是本页唯一「按许可证必须存在」的 UI。 */
+            const roleDetailProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const card = document.querySelector('.rl-card')
+                 if (!card) return { reason: '没有卡片可点' }
+                 card.click(); await sleep(1000)
+                 const panel = document.querySelector('.rl-panel')
+                 const src = document.querySelector('.rl-source')
+                 const body = document.querySelector('.rl-body')
+                 return {
+                   detail: !!document.querySelector('.rl-detail'),
+                   heading: (document.querySelector('.rl-head-text h2')?.textContent || '').trim(),
+                   bodyChars: (body?.textContent || '').length,
+                   warn: (document.querySelector('.rl-warn')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                   sourceText: (src?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                   sourceHref: (src?.querySelector('a')?.getAttribute('href') || ''),
+                   sourceHasPath: !!src?.querySelector('.rl-source-path'),
+                   actions: [...document.querySelectorAll('.rl-actions button')].map((b) => (b.textContent || '').trim()),
+                   grantish: [...document.querySelectorAll('.rl-panel button')]
+                     .filter((b) => !b.classList.contains('rl-card') && !b.classList.contains('rl-chip'))
+                     .map((b) => (b.textContent || '').trim())
+                     .filter((t) => /开启|授权|启用|允许|一键|提权/.test(t)),
+                   overflowY: panel ? getComputedStyle(panel).overflowY : '(none)',
+                 }
+               })()`,
+            )
+            console.log('[shot] role library detail probe=' + JSON.stringify(roleDetailProbe))
+            {
+              const problems = []
+              if (!roleDetailProbe || roleDetailProbe.detail !== true) {
+                problems.push('点开卡片后详情没渲染（' + ((roleDetailProbe && roleDetailProbe.reason) || '.rl-detail 不在场') + '）')
+              } else {
+                if (!(roleDetailProbe.bodyChars > 100)) {
+                  problems.push('详情正文为空或过短（' + roleDetailProbe.bodyChars + ' 字）—— 点开看不到原文')
+                }
+                if (!/均未接入/.test(roleDetailProbe.warn || '')) {
+                  problems.push('详情缺少「外部资料、提到的能力均未接入」的提醒（.rl-warn）')
+                }
+                // 署名四要素：仓库可点（有 href）、提交、许可证、上游路径
+                if (!roleDetailProbe.sourceText || roleDetailProbe.sourceText.length < 10) {
+                  problems.push('详情没有署名栏（.rl-source）')
+                }
+                if (!/^https?:/.test(roleDetailProbe.sourceHref || '')) {
+                  problems.push('署名栏的仓库链接不可点（href=' + roleDetailProbe.sourceHref + '）')
+                }
+                if (!roleDetailProbe.sourceHasPath) problems.push('署名栏没给出上游相对路径（.rl-source-path）')
+                if (!/(MIT|Apache|BSD|GPL)/i.test(roleDetailProbe.sourceText || '')) {
+                  problems.push('署名栏没写明许可证：' + roleDetailProbe.sourceText)
+                }
+                const hasAdopt = (roleDetailProbe.actions || []).some((t) => t.includes('用作本次会话角色'))
+                if (!hasAdopt) {
+                  problems.push('详情缺少「用作本次会话角色」按钮：' + JSON.stringify(roleDetailProbe.actions))
+                }
+                if (!(roleDetailProbe.actions || []).some((t) => t.includes('丢给助手'))) {
+                  problems.push('详情缺少「丢给助手」按钮')
+                }
+                if (roleDetailProbe.grantish && roleDetailProbe.grantish.length > 0) {
+                  problems.push('🔴 角色详情页出现了开启权限类按钮：' + JSON.stringify(roleDetailProbe.grantish))
+                }
+                if (roleDetailProbe.overflowY === 'visible' || roleDetailProbe.overflowY === '(none)') {
+                  problems.push('详情态面板没有自己滚（overflowY=' + roleDetailProbe.overflowY + '）—— 长正文会被裁掉')
+                }
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] role library 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'role-library-detail: ' + p))
+              } else {
+                console.log('[shot] role library 详情检查=pass（正文 ' + roleDetailProbe.bodyChars + ' 字 / 署名 ' + roleDetailProbe.sourceText.slice(0, 40) + '）')
+              }
+            }
+            await capture('12-role-library-detail')
+            // 回到列表，避免把详情态留给后面的探针
+            await w.webContents.executeJavaScript(
+              `(() => { const b = document.querySelector('.icon-btn.plain[title="返回列表"]'); if (b) b.click() })()`,
+            )
+            await new Promise((r) => setTimeout(r, 500))
 
             /* 联合会话：这一页的**全部价值**在于「按运行之前就知道要花多少」。
                所以探针要盯的不是「有没有渲染」，而是三件会让人做错决定的事：
@@ -8448,6 +8827,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
               if (problems.length) {
                 for (const p of problems) console.error('[shot] teams 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'teams: ' + p))
               } else {
                 console.log('[shot] teams 视觉检查=pass')
               }
@@ -8476,6 +8856,10 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             if (!growthProbe || !growthProbe.two || !growthProbe.four || growthProbe.two === growthProbe.four) {
               console.error(
                 '[shot] teams 视觉问题: 成本预估没有随成员数变化（2 个=' +
+                  (growthProbe && growthProbe.two) + ' / 4 个=' + (growthProbe && growthProbe.four) + '）',
+              )
+              shotProblems.push(
+                'teams: 成本预估没有随成员数变化（2 个=' +
                   (growthProbe && growthProbe.two) + ' / 4 个=' + (growthProbe && growthProbe.four) + '）',
               )
             } else {
@@ -8532,6 +8916,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
               if (problems.length) {
                 for (const p of problems) console.error('[shot] teams 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'teams-preset: ' + p))
               } else {
                 console.log('[shot] teams 模板检查=pass（' + presetProbe.cards + ' 个模板，采用后 ' + presetProbe.after + ' 个成员）')
               }
@@ -8557,6 +8942,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                 '[shot] teams 视觉问题: 采用模板后按钮不是「保存为新团队」而是「' +
                   adoptProbe.saveLabel + '」—— 说明模板被当成已存在的团队了',
               )
+              shotProblems.push('teams-preset: 采用模板后按钮不是「保存为新团队」而是「' + adoptProbe.saveLabel + '」')
             } else {
               console.log('[shot] teams 采用检查=pass（仍未保存，需用户点确认）')
             }
@@ -8596,6 +8982,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               const off = teamsDark.offAgentBorder
               if (!off || off === '(none)') {
                 console.error('[shot] teams 视觉问题: 深色下选中与未选中的成员卡片视觉上无法区分')
+                shotProblems.push('teams: 深色下选中与未选中的成员卡片无法区分（边框也同色）')
               }
             }
             await capture('12-teams-dark')
@@ -8931,6 +9318,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               }
               if (problems.length) {
                 for (const p of problems) console.error('[shot] 输入区视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'composer-context: ' + p))
               } else {
                 console.log(
                   '[shot] 输入区勾选器检查=pass（' +
@@ -8961,6 +9349,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               console.error(
                 '[shot] 输入区视觉问题: 深色下「已勾选」与「未勾选」的背景色一样（' + ccDark.off + '）—— 勾选状态看不出来',
               )
+              shotProblems.push('composer-context: 深色下已勾选与未勾选背景色相同（' + ccDark.off + '）')
             } else {
               console.log('[shot] 输入区深色检查=pass（off=' + (ccDark && ccDark.off) + ' / on=' + (ccDark && ccDark.on) + '）')
             }
@@ -8968,6 +9357,138 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             await w.webContents.executeJavaScript(
               `document.documentElement.setAttribute('data-theme', 'light')`,
             )
+
+            /* ---------- 「用作本次会话角色」端到端往返 ----------
+             *
+             * 🔴 这是本单元最可能变成**假功能**的一处：按钮在、点了也有反馈，
+             *    但主进程拿不到 id（或装配器不认 persona），人格其实没进上下文。
+             *    单测只能证明 `buildSessionContext({persona})` 是对的，
+             *    证明不了「界面 → IPC → 会话状态」这条线接上了 —— 那条线只有这里能走。
+             *
+             * 放在**最后**跑，因为它会把总开关打开；且跑完必须恢复原状，
+             * 否则同一次冒烟里后面若还有默认态断言就会连坐（这正是「巧合顺序」类假绿的常见成因）。
+             */
+            const adoptProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const gotoLib = [...document.querySelectorAll('.section-menu button')]
+                   .find((b) => (b.textContent || '').includes('角色库'))
+                 if (!gotoLib) return { reason: '侧边栏没有「角色库」入口' }
+                 gotoLib.click(); await sleep(1000)
+                 const card = document.querySelector('.rl-card')
+                 if (!card) return { reason: '角色库列表是空的' }
+                 card.click(); await sleep(900)
+                 const name = (document.querySelector('.rl-head-text h2')?.textContent || '').trim()
+                 const adopt = [...document.querySelectorAll('.rl-actions button')]
+                   .find((b) => (b.textContent || '').includes('用作本次会话角色'))
+                 if (!adopt) return { reason: '找不到「用作本次会话角色」按钮', name }
+                 adopt.click(); await sleep(900)
+                 const adoptedLabel = (document.querySelector('.rl-actions button.on')?.textContent || '').trim()
+                 // 切回对话视图，看输入区有没有把这个人格接下来
+                 const nav = [...document.querySelectorAll('.section-menu button')]
+                   .find((b) => (b.textContent || '').includes('开启会话'))
+                 if (nav) { nav.click(); await sleep(1000) }
+                 const trigger = document.querySelector('.cc-trigger')
+                 const triggerLabel = (trigger?.textContent || '').replace(/\\s+/g, ' ').trim()
+                 const triggerRole = (trigger?.querySelector('.cc-trigger-role')?.textContent || '').trim()
+                 /* ⚠️ 「本次会话角色」那一栏在 .cc-panel 里，而切视图会重挂输入区 ⇒ 面板回到折叠态。
+                    不先展开就读，只会读到空串（踩过一次：断言报了假警）。 */
+                 if (trigger && !document.querySelector('.cc-panel')) { trigger.click(); await sleep(600) }
+                 const libroleName = (document.querySelector('.cc-librole-name')?.textContent || '').trim()
+                 const libroleClear = [...document.querySelectorAll('.cc-librole-btn')]
+                   .map((b) => (b.textContent || '').trim())
+                 // 预览按钮在输入条上（不在面板里），面板开不开都能读到
+                 const pv = document.querySelector('.cc-preview-btn')
+                 if (pv) { pv.click(); await sleep(500) }
+                 const preview = (document.querySelector('.cc-preview-body')?.textContent || '').trim()
+                 const badge = (trigger?.querySelector('.cc-trigger-count')?.textContent || '').trim()
+                 return {
+                   name, adoptedLabel, triggerLabel, triggerRole, badge, libroleName, libroleClear,
+                   previewHasPersona: preview.includes(name),
+                   previewHasSource: preview.includes('外部公开角色库'),
+                   previewChars: preview.length,
+                 }
+               })()`,
+            )
+            console.log('[shot] role library adopt probe=' + JSON.stringify(adoptProbe))
+            {
+              const problems = []
+              if (!adoptProbe || adoptProbe.reason) {
+                problems.push('「用作本次会话角色」往返没走通：' + ((adoptProbe && adoptProbe.reason) || '探针无返回'))
+              } else {
+                if (!/取消本次会话角色/.test(adoptProbe.adoptedLabel || '')) {
+                  problems.push('点了「用作本次会话角色」但按钮没切成已选态：' + JSON.stringify(adoptProbe.adoptedLabel))
+                }
+                if (adoptProbe.badge === '未开启') {
+                  problems.push('🔴 采纳外部角色后总开关仍是「未开启」—— 采纳了却不生效，这是个假功能')
+                }
+                // 输入区触发器上要显示这个人格，否则用户以为没选上
+                if (adoptProbe.triggerRole !== adoptProbe.name) {
+                  problems.push('🔴 触发器上的角色名不是刚采纳的外部角色（触发器=' + JSON.stringify(adoptProbe.triggerRole) + ' / 面板=' + JSON.stringify(adoptProbe.name) + '）')
+                }
+                if (adoptProbe.libroleName !== adoptProbe.name) {
+                  problems.push('🔴 输入区「本次会话角色」栏没显示所采纳的角色：' + JSON.stringify(adoptProbe.libroleName))
+                }
+                // 能采纳就要能取消 —— 单向的门等于把用户锁在里面
+                if (!(adoptProbe.libroleClear || []).some((t) => t.includes('取消'))) {
+                  problems.push('采纳后没有「取消」入口：' + JSON.stringify(adoptProbe.libroleClear))
+                }
+                if (!adoptProbe.previewHasSource) {
+                  problems.push('🔴 采纳外部角色后上下文预览里没有「外部公开角色库」来源声明 —— 人格可能根本没接上')
+                }
+                if (!adoptProbe.previewHasPersona) {
+                  problems.push('🔴 上下文预览里没出现所采纳角色的名字：' + JSON.stringify(adoptProbe.name))
+                }
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] role library 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'role-library-adopt: ' + p))
+              } else {
+                console.log('[shot] role library 采纳往返=pass（' + adoptProbe.name + ' / 预览 ' + adoptProbe.previewChars + ' 字）')
+              }
+            }
+            await capture('16-role-library-adopted')
+
+            /* 恢复：取消采纳 + 关掉总开关。别把脏状态留给下一次断言。 */
+            const restoreProbe = await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const trigger = document.querySelector('.cc-trigger')
+                 // 「取消」按钮在 .cc-panel 里。面板没开就先开；已经开着**别点**（点了反而关掉）
+                 if (trigger && !document.querySelector('.cc-panel')) { trigger.click(); await sleep(500) }
+                 const clear = [...document.querySelectorAll('.cc-librole-btn')]
+                   .find((b) => (b.textContent || '').includes('取消'))
+                 if (clear) { clear.click(); await sleep(600) }
+                 const libroleName = (document.querySelector('.cc-librole-name')?.textContent || '').trim()
+                 const sw = document.querySelector('.cc-switch input')
+                 if (sw && sw.checked) { sw.click(); await sleep(600) }
+                 // 收尾把面板折回去，回到默认收起态
+                 if (trigger && document.querySelector('.cc-panel')) { trigger.click(); await sleep(300) }
+                 return {
+                   switchOn: Boolean(document.querySelector('.cc-switch input')?.checked),
+                   label: (document.querySelector('.cc-trigger-count')?.textContent || '').trim(),
+                   libroleName,
+                 }
+               })()`,
+            )
+            console.log('[shot] role library restore probe=' + JSON.stringify(restoreProbe))
+            {
+              const problems = []
+              if (restoreProbe && (restoreProbe.switchOn === true || restoreProbe.label !== '未开启')) {
+                problems.push('冒烟收尾没把「角色与能力」恢复默认态（switchOn=' + restoreProbe.switchOn + ' / label=' + restoreProbe.label + '）—— 会让后续断言连坐')
+              }
+              /* 「取消」必须真的把状态清掉，而不只是把按钮藏起来。
+                 清干净后那一栏应回到「跟随注册时选的行业角色」。 */
+              if (restoreProbe && restoreProbe.libroleName !== '跟随注册时选的行业角色') {
+                problems.push('点了「取消本次会话角色」后那一栏没回到行业角色：' + JSON.stringify(restoreProbe.libroleName))
+              }
+              if (problems.length) {
+                for (const p of problems) console.error('[shot] role library 视觉问题: ' + p)
+                shotProblems.push(...problems.map((p) => 'role-library-restore: ' + p))
+              } else {
+                console.log('[shot] role library 收尾恢复=pass（switchOn=' + restoreProbe.switchOn + ' / label=' + restoreProbe.label + '）')
+              }
+            }
           } catch (e) {
             console.error('[shot] 截图失败: ' + (e && e.message))
           }

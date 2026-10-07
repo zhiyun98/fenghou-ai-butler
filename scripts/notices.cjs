@@ -24,6 +24,8 @@ const gate = require('../app/license-gate.cjs')
 
 const root = path.resolve(__dirname, '..')
 const nodeModules = path.join(root, 'node_modules')
+/** 随附的非 npm 内容（开源角色库）。见 collectVendorContent 的说明。 */
+const VENDOR_DIR = path.join(root, 'vendor', 'agency-agents-zh')
 
 /* 用法：
  *   node scripts/notices.cjs           生成清单（总是退出 0）
@@ -164,6 +166,102 @@ const KNOWN_LICENSES = {
   },
 }
 
+/**
+ * 收集**随附的非 npm 内容**的署名信息。
+ *
+ * 🔴 为什么要单独一段：`vendor/` 下的内容不进 npm 依赖树，
+ *    上面那套「遍历 node_modules」的机制**永远看不见它**。
+ *    结果是：这一块会成为整个清单里唯一没有署名义务记录的资产 ——
+ *    而 MIT 恰恰要求「保留版权声明与许可证原文」。
+ *    实测踩到过：接完 262 个外部角色后 `notices:check` 照样绿，
+ *    因为它只看得见依赖，看不见随包分发的那 262 个文件。
+ *
+ * 本函数只做三件事：读 manifest 的四要素、核对 LICENSE 原文在不在、
+ * 把来源与许可证原文写成清单里的一节。**缺少任何一样都算阻断项**——
+ * 「文件忘了同步」和「许可证丢了」在分发时是同一种违约。
+ *
+ * @returns {{lines: string[], problems: string[]}}
+ */
+function collectVendorContent() {
+  const problems = []
+  /* 目录不存在 = 这个功能没随包发出去（如精简构建），不算问题。 */
+  if (!fs.existsSync(VENDOR_DIR)) return { lines: [], problems }
+
+  const lines = []
+  const manifestPath = path.join(VENDOR_DIR, 'manifest.json')
+  const licensePath = path.join(VENDOR_DIR, 'LICENSE')
+
+  let manifest = null
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  } catch (e) {
+    problems.push('vendor 角色库有目录但没有可解析的 manifest.json（' + ((e && e.message) || e) + '）')
+  }
+
+  let licenseText = ''
+  try {
+    licenseText = String(fs.readFileSync(licensePath, 'utf8') || '')
+  } catch {
+    problems.push('vendor 角色库缺 LICENSE 原文 —— MIT 要求的「保留许可证原文」没做到')
+  }
+
+  const m = manifest && typeof manifest === 'object' ? manifest : {}
+  const repo = String(m.repo || '')
+  const commit = String(m.commit || '')
+  const license = String(m.license || '')
+  const count = Number(m.count || 0)
+  const copyright = Array.isArray(m.licenseCopyright) ? m.licenseCopyright : []
+  const fileHashes = m.files && typeof m.files === 'object' ? Object.keys(m.files).length : 0
+
+  for (const [key, value] of [['repo', repo], ['commit', commit], ['license', license]]) {
+    if (!value) problems.push('vendor 角色库 manifest.json 缺字段：' + key + '（署名义务要求可溯源）')
+  }
+  if (count > 0 && fileHashes > 0 && fileHashes !== count) {
+    problems.push('vendor 角色库 manifest 里条目数（' + count + '）与文件哈希数（' + fileHashes + '）对不上')
+  }
+  if (licenseText && license && !new RegExp(license.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(licenseText)) {
+    problems.push('vendor 角色库的 LICENSE 原文里找不到声明的许可证「' + license + '」—— 可能放错了文件')
+  }
+
+  lines.push('---')
+  lines.push('')
+  lines.push('## 随附的非 npm 内容')
+  lines.push('')
+  lines.push('以下内容**不来自 npm 依赖树**，而是随本软件一同分发的开源资料副本。')
+  lines.push('它们同样受「保留版权声明与许可证原文」的义务约束，故一并列出。')
+  lines.push('')
+  lines.push('| 项 | 值 |')
+  lines.push('| --- | --- |')
+  lines.push('| 内容 | 中文专家角色资料（Markdown 角色卡） |')
+  if (repo) lines.push('| 来源仓库 | ' + repo + ' |')
+  if (m.homepage) lines.push('| 项目主页 | ' + m.homepage + ' |')
+  if (commit) lines.push('| 固定提交 | `' + commit + '` |')
+  if (m.date) lines.push('| 提交日期 | ' + m.date + ' |')
+  if (license) lines.push('| 许可证 | ' + license + ' |')
+  if (copyright.length > 0) lines.push('| 版权 | ' + copyright.join('；') + ' |')
+  if (count > 0) lines.push('| 条目数 | ' + count + ' |')
+  lines.push('')
+  if (fileHashes > 0) {
+    lines.push(
+      '每个文件的 sha256 记录在 `vendor/agency-agents-zh/manifest.json`，' +
+        '可用于核对分发出的内容是否被改动过。',
+    )
+    lines.push('')
+  }
+  lines.push('### ' + (repo || 'vendored') + ' 许可证原文')
+  lines.push('')
+  if (licenseText) {
+    lines.push('```')
+    lines.push(licenseText.trimEnd())
+    lines.push('```')
+  } else {
+    lines.push('（未找到 LICENSE 原文。）')
+  }
+  lines.push('')
+
+  return { lines, problems }
+}
+
 function main() {
   const deps = collectProductionDeps()
   /* 按「包名 版本」排序展示；同名的多副本（嵌套）都保留，各自署名。 */
@@ -248,6 +346,11 @@ function main() {
   out.push('共 ' + rows.length + ' 个组件。')
   out.push('')
 
+  /* 随附的非 npm 内容（vendored 开源角色库）——
+     它与依赖树无关，必须显式拼进来，否则会从署名清单里整块消失。 */
+  const vendor = collectVendorContent()
+  for (const line of vendor.lines) out.push(line)
+
   if (flagged.length > 0) {
     out.push('---')
     out.push('')
@@ -294,6 +397,17 @@ function main() {
 
   console.log('[notices] 已生成 ' + target)
   console.log('[notices] 组件总数：' + rows.length)
+  if (vendor.lines.length > 0) {
+    console.log('[notices] 随附的非 npm 内容：已写入（vendor 角色库）')
+  }
+
+  /* ------------- 随附内容的署名闸门 -------------
+     它不进依赖树，所以上面的 gate 覆盖不到 —— 这里单独判。
+     缺 manifest 四要素、缺 LICENSE 原文，都算阻断项：分发时那是同一种违约。 */
+  if (vendor.problems.length > 0) {
+    console.warn('[notices] ⚠ 随附的非 npm 内容署名不完整：')
+    for (const p of vendor.problems) console.warn('[notices]   - ' + p)
+  }
 
   /* ---------------- 合规闸门 ----------------
      此前这里只 console.warn，**退出码恒为 0** ——
@@ -328,7 +442,7 @@ function main() {
   }
 
   if (CHECK_MODE) {
-    const code = gate.exitCodeFor(report)
+    const code = Math.max(gate.exitCodeFor(report), vendor.problems.length > 0 ? 1 : 0)
     if (code !== 0) {
       console.error('[notices] 许可检查未通过（--check），退出码 ' + code)
     }
@@ -340,4 +454,4 @@ function main() {
    （require.main === module 是 Node 里判断「直接执行 vs 被引入」的标准做法） */
 if (require.main === module) main()
 
-module.exports = { collectProductionDeps, resolvePkgDir, readLicenseText, main }
+module.exports = { collectProductionDeps, resolvePkgDir, readLicenseText, collectVendorContent, main }

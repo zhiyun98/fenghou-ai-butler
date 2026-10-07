@@ -16,6 +16,13 @@ import { LocalTaskScheduler } from './LocalTaskScheduler'
 import { InboxPanel } from './InboxPanel'
 import { RoleProfilePanel } from './RoleProfilePanel'
 import { RoleToolsPanel } from './RoleToolsPanel'
+import {
+  RoleLibraryPanel,
+  type RoleLibraryStats,
+  type RoleLibraryCategory,
+  type RoleLibraryListResult,
+  type RoleLibraryDetail,
+} from './RoleLibraryPanel'
 import { SkillPanel } from './SkillPanel'
 import { TeamPanel, type TeamSyncSnapshot } from './TeamPanel'
 import { TeamRunPanel } from './TeamRunPanel'
@@ -492,10 +499,15 @@ export interface SessionContextResult {
   enabled: boolean
   roleId: string
   skillIds: string[]
+  /** 外部角色库里挑的角色。空串 = 没挑（用注册时选的行业角色） */
+  libraryRoleId: string
+  /** 挑过但解析不出来 —— 上游更新后这条下线了。界面要如实提示，不能装作没事 */
+  libraryRoleMissing: boolean
+  libraryRoleName: string
   /** 1 = 会被注入；0 = 不进上下文 */
   injected: number
   preview: string
-  summary: { enabled: boolean; skills: number; chars: number; sections: string[] }
+  summary: { enabled: boolean; persona?: boolean; skills: number; chars: number; sections: string[] }
 }
 
 /** 输入区里勾选的技能（就是 skill-packs 的 publicSkill 结果） */
@@ -715,6 +727,20 @@ interface FenghouApi {
   roleProfileGet: (roleId?: string) => Promise<unknown>
   roleProfileSummary: () => Promise<unknown>
 
+  /* 外部角色库（agency-agents-zh，MIT）。🔴 全是只读接口：
+     不落盘、不改授权、不执行任何东西。刻意没有「启用该角色所需工具」——
+     外部角色的工具声明在主进程就被剥掉了。 */
+  roleLibraryStats: () => Promise<RoleLibraryStats>
+  roleLibraryCategories: () => Promise<{ ok: boolean; categories: RoleLibraryCategory[] }>
+  roleLibraryList: (opts: {
+    category?: string
+    query?: string
+    limit?: number
+    offset?: number
+  }) => Promise<RoleLibraryListResult>
+  /** 未知 id 回 ok:false（不是返回 undefined）—— 界面据此提示「上游可能已下线」 */
+  roleLibraryDetail: (id: string) => Promise<{ ok: boolean; item?: RoleLibraryDetail; message?: string }>
+
   /* 模型目录：把 listModels 拉到的一串名字整理成「按用途分组 + 标能力 + 给推荐」。
      ⚠️ 纯整理，不发请求；认不出来的模型归「其它」档，不会丢。 */
   modelCatalog: (p: { models?: string[]; current?: string; task?: string }) => Promise<ModelCatalogResult>
@@ -729,6 +755,8 @@ interface FenghouApi {
     roleId?: string
     skillIds?: string[]
     includeProfile?: boolean
+    /** 外部角色库挑的角色 id。给了它就用它的人格（它可单独成立，不必勾技能） */
+    libraryRoleId?: string
   }) => Promise<SessionContextResult>
   normalizeSkillSelection: (raw: unknown) => Promise<{ ok: boolean; skillIds: string[] }>
 
@@ -756,7 +784,13 @@ interface FenghouApi {
     /** 本次请求使用的模型；不改写全局设置 */
     model?: string
     /** 角色 / 技能进上下文。**不带 = 一个字都不进**（默认不进是刻意的） */
-    sessionContext?: { enabled: boolean; roleId?: string; skillIds: string[]; includeProfile?: boolean }
+    sessionContext?: {
+      enabled: boolean
+      roleId?: string
+      skillIds: string[]
+      includeProfile?: boolean
+      libraryRoleId?: string
+    }
   }) => Promise<void>
   abortChat: (requestId: string) => void
   onChatChunk: (cb: (d: ChatChunk) => void) => () => void
@@ -1185,6 +1219,19 @@ export default function App() {
   const [sessionEnabled, setSessionEnabled] = useState(false)
   const [sessionSkillIds, setSessionSkillIds] = useState<string[]>([])
   const [sessionIncludeProfile, setSessionIncludeProfile] = useState(false)
+  /* 本次会话的角色 —— 来自「角色库」的外部专家角色。
+   *
+   * 🔴 它**只影响人格**：主进程拿到 id 后调 role-library.toPersona()，
+   *    那个函数产出的 `tools` 恒为空数组，且**绝不**碰 settings.tools。
+   *    所以「选了个角色」在授权层面是零影响 —— 这是刻意的。
+   *
+   * 生命周期与 sessionSkillIds 一致（App 级状态、不落盘）：
+   * 换账户时会跟着清（见 doLogout）。 */
+  const [sessionLibraryRoleId, setSessionLibraryRoleId] = useState<string | null>(null)
+  /** 角色的显示名。由主进程的装配结果回填 —— 以主进程为准，界面不自己编 */
+  const [sessionLibraryRoleName, setSessionLibraryRoleName] = useState('')
+  /** 挑的角色在当前角色库里找不到了（上游更新后下线）—— 界面要如实提示 */
+  const [sessionLibraryMissing, setSessionLibraryMissing] = useState(false)
   const [sessionPreview, setSessionPreview] = useState('')
   const [composerSkills, setComposerSkills] = useState<ComposerSkill[]>([])
   const [composerRole, setComposerRole] = useState<ComposerRole | null>(null)
@@ -1302,7 +1349,7 @@ export default function App() {
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
   const [taskCenterOpen, setTaskCenterOpen] = useState(false)
   const [capabilityCenterOpen, setCapabilityCenterOpen] = useState(false)
-  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills' | 'teams' | 'team-runs'>('chat')
+  const [workspaceView, setWorkspaceView] = useState<'chat' | 'agents' | 'workspace' | 'capabilities' | 'tasks' | 'knowledge' | 'inbox' | 'profile' | 'role-tools' | 'skills' | 'role-library' | 'teams' | 'team-runs'>('chat')
 
   /**
    * 收件箱待处置数 + 待批动作数（侧边栏角标）。
@@ -1619,9 +1666,12 @@ export default function App() {
   useEffect(() => {
     const api = window.fenghou
     if (!api || typeof api.sessionContext !== 'function') return
-    if (!sessionEnabled || sessionSkillIds.length === 0) {
-      // 关着 / 没勾 ⇒ 不注入。这里直接清空，不调用主进程（少一次往返）
+    /* 🔴 判据与主进程的装配器**必须一致**，否则会出现「界面说不带、实际带上了」。
+     *    装配器的规则是：开关关着 ⇒ 空串；开关开着但既没勾技能、也没挑外部角色 ⇒ 空串。
+     *    而**挑了外部角色可以单独成立** —— 所以这里不能只盯 sessionSkillIds。 */
+    if (!sessionEnabled || (sessionSkillIds.length === 0 && !sessionLibraryRoleId)) {
       setSessionPreview('')
+      setSessionLibraryMissing(false)
       return
     }
     let alive = true
@@ -1631,9 +1681,15 @@ export default function App() {
         roleId: composerRole?.id,
         skillIds: sessionSkillIds,
         includeProfile: sessionIncludeProfile,
+        libraryRoleId: sessionLibraryRoleId || undefined,
       })
       .then((r) => {
-        if (alive) setSessionPreview(r && r.ok ? r.preview : '')
+        if (!alive) return
+        setSessionPreview(r && r.ok ? r.preview : '')
+        // 挑的角色解析不出来就如实标出来，别让用户以为「选了但模型不听话」
+        setSessionLibraryMissing(Boolean(r && r.ok && r.libraryRoleMissing))
+        // 名字以主进程为准（界面不自己编一份，免得两处对不上）
+        setSessionLibraryRoleName(r && r.ok ? r.libraryRoleName || '' : '')
       })
       .catch(() => {
         if (alive) setSessionPreview('')
@@ -1641,7 +1697,7 @@ export default function App() {
     return () => {
       alive = false
     }
-  }, [sessionEnabled, sessionSkillIds, sessionIncludeProfile, composerRole?.id])
+  }, [sessionEnabled, sessionSkillIds, sessionIncludeProfile, sessionLibraryRoleId, composerRole?.id])
 
   /* 能力被关掉后，当前选中的模式如果变不可用，自动切回对话 ——
    * 避免卡片还亮着 active，实际点它却弹“未配置”。 */
@@ -1824,6 +1880,7 @@ export default function App() {
     profile: '行业速览',
     'role-tools': '角色工具集',
     skills: '角色技能包',
+    'role-library': '角色库',
     teams: '联合会话',
     'team-runs': '执行记录',
   }
@@ -1917,17 +1974,19 @@ export default function App() {
         query: text,
         model: selectedModel || settings?.model,
         /* 角色 / 技能进上下文。
-         * 🔴 关着或没勾选时**整个字段都不带** —— 主进程那边
-         *    buildSessionContext 也会再判一次，两道都拦得住。
+         * 🔴 关着、且「既没勾技能又没挑外部角色」时**整个字段都不带** ——
+         *    主进程那边 buildSessionContext 也会再判一次，两道都拦得住。
          *    前端不判、只靠后端，会让「明明没勾却带了」变成难查的问题；
-         *    后端不判、只靠前端，则任何绕过界面的调用都能注入。两边都要。 */
+         *    后端不判、只靠前端，则任何绕过界面的调用都能注入。两边都要。
+         * ⚠️ 判据必须与装配器一致：**挑了外部角色可以单独成立**（见 session-context 约束①）。 */
         sessionContext:
-          sessionEnabled && sessionSkillIds.length > 0
+          sessionEnabled && (sessionSkillIds.length > 0 || Boolean(sessionLibraryRoleId))
             ? {
                 enabled: true,
                 roleId: composerRole?.id,
                 skillIds: sessionSkillIds,
                 includeProfile: sessionIncludeProfile,
+                libraryRoleId: sessionLibraryRoleId || undefined,
               }
             : undefined,
       })
@@ -2572,6 +2631,12 @@ export default function App() {
     setNotice(null)
     setSettingsOpen(false)
     setChannelOpen(false)
+    /* 本次会话的角色也是「跟着用户走」的界面状态 —— 不清的话，
+     * 下一位用户打开输入区会看到上一位挑的外部角色还挂在那儿。 */
+    setSessionLibraryRoleId(null)
+    setSessionLibraryRoleName('')
+    setSessionLibraryMissing(false)
+    setSessionPreview('')
     setAuth(r.status)
   }
 
@@ -2694,6 +2759,16 @@ export default function App() {
             label="角色技能包"
             active={workspaceView === 'skills'}
             onClick={() => setWorkspaceView('skills')}
+          />
+          {/* 角色库：把外部开源角色库（agency-agents-zh，MIT）摊开。
+              与上面两项的区别：那两项是**我们为 14 个内置角色写的**，
+              这一项是**外部的 260 多个专家角色资料**。
+              🔴 选它只改人格，不带任何工具权限 —— 所以这一页没有「一键开权限」。 */}
+          <MenuItem
+            icon={<IconBook size={16} />}
+            label="角色库"
+            active={workspaceView === 'role-library'}
+            onClick={() => setWorkspaceView('role-library')}
           />
           {/* 联合会话：让几个不同人格的智能体并行看同一个问题。
               🔴 这是「一人公司」从「一个助手」跨到「一支队伍」的入口，
@@ -3344,6 +3419,33 @@ export default function App() {
               onOpenAbilities={() => setWorkspaceView('capabilities')}
             />
           )}
+          {/* 角色库：外部开源角色资料（260+ 个），只读浏览 + 可选作本次会话角色。
+              🔴 「丢给助手」走的仍是 onUseHint 那条通道：只填输入框、不发送、不覆盖草稿。
+              🔴 「用作本次会话角色」只写 sessionLibraryRoleId，**不触碰 settings.tools** ——
+                 外部角色的工具声明在主进程解析阶段就被剥掉了。 */}
+          {workspaceView === 'role-library' && (
+            <RoleLibraryPanel
+              onClose={() => setWorkspaceView('chat')}
+              adoptedId={sessionLibraryRoleId}
+              onAdopt={(id) => {
+                setSessionLibraryRoleId(id)
+                setSessionLibraryMissing(false)
+                /* 选了角色却让总开关关着，用户会以为「选了没生效」。
+                 * 这里顺手把开关打开 —— 但它只影响本次会话，且开关本身
+                 * 不会因为「没勾技能」而注入任何东西（装配器还会再判一次）。 */
+                if (id) setSessionEnabled(true)
+              }}
+              onUseHint={(text) => {
+                setWorkspaceView('chat')
+                if (input.trim()) {
+                  setInput((prev) => prev.replace(/\s*$/, '') + '\n\n' + text)
+                } else {
+                  setInput(text)
+                }
+                setNotice('已填入输入框，可先修改再发送。')
+              }}
+            />
+          )}
           {/* 联合会话：把 AGENTS 当成员池传下去。
               内置智能体的定义**只有渲染层知道**（主进程不认识），所以名单必须从这里传入，
               不能在主进程硬编一份 —— 那会出现「两份名单各自演化」。 */}
@@ -3476,6 +3578,17 @@ export default function App() {
                   preview={sessionPreview}
                   loading={composerSkillsLoading}
                   roleFallback={composerRoleFallback}
+                  libraryRole={
+                    sessionLibraryRoleId
+                      ? { id: sessionLibraryRoleId, name: sessionLibraryRoleName || '外部角色' }
+                      : null
+                  }
+                  libraryRoleMissing={sessionLibraryMissing}
+                  onOpenLibrary={() => setWorkspaceView('role-library')}
+                  onClearLibraryRole={() => {
+                    setSessionLibraryRoleId(null)
+                    setSessionLibraryMissing(false)
+                  }}
                 />
               </div>
             )}
@@ -3755,6 +3868,17 @@ export default function App() {
               preview={sessionPreview}
               loading={composerSkillsLoading}
               roleFallback={composerRoleFallback}
+              libraryRole={
+                sessionLibraryRoleId
+                  ? { id: sessionLibraryRoleId, name: sessionLibraryRoleName || '外部角色' }
+                  : null
+              }
+              libraryRoleMissing={sessionLibraryMissing}
+              onOpenLibrary={() => setWorkspaceView('role-library')}
+              onClearLibraryRole={() => {
+                setSessionLibraryRoleId(null)
+                setSessionLibraryMissing(false)
+              }}
             />
           )}
           <div className="composer-tools">
