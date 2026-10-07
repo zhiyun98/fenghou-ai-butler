@@ -1842,6 +1842,84 @@ function toRel(abs) {
  * 安全边界自检：路径越界与敏感文件必须被拦下。
  * 这段逻辑不依赖界面，可被 npm run smoke 直接验证 —— 安全相关的改动都必须过这里。
  */
+/* 静态源码门禁：查的是 main.cjs **自己的源码**，不起窗口、不碰渲染进程。
+   两条检查防的是同一类风险 —— **门禁自己悄悄失效**：
+     ① 探针只把问题打印出来、不 push 进 shotProblems ⇒ 界面上明明坏了，冒烟仍报 OK；
+     ② 注入串（模板字符串）被串内的反引号提前闭合 ⇒ 注入的代码被切成两半。
+   调用点必须在**第一次注入之前**，原因写在调用处。
+   返回失败描述数组，空数组＝通过。 */
+function staticSourceGates() {
+  const fails = []
+  try {
+    const mainSrc = fs.readFileSync(__filename, 'utf8').split(/\r?\n/)
+    /* ⚠️ 关键词必须拆开拼 —— 写成连续的四个字，这条检查会**把自己的那行**判成违规
+       （第一次跑就是这么红的：自指）。同理 shotProblems.push 也拆开拼。 */
+    const ALERT_NEEDLE = '视觉' + '问题'
+    const SHOT_PROBLEM_CALL = 'shotProblems' + '.' + 'push'
+    for (let i = 0; i < mainSrc.length; i++) {
+      const line = mainSrc[i]
+      if (!line.includes(ALERT_NEEDLE)) continue
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue
+      // 探针的告警允许写在同一条语句里，也允许跨行；给 5 行窗口
+      if (!mainSrc.slice(i, i + 5).join('\n').includes(SHOT_PROBLEM_CALL)) {
+        fails.push(
+          '🔴 main.cjs:' + (i + 1) + ' 的界面告警只打印不判失败 —— 门禁会漏：' + line.trim().slice(0, 60),
+        )
+      }
+    }
+  } catch (e) {
+    fails.push('EVAL_ERROR ' + e.message)
+  }
+
+  /* ---- 注入串自检：模板字符串不许被提前闭合 ----
+   * 主进程往渲染进程注入的代码整段住在**模板字符串**里（反引号包裹）。
+   * 串内部只要出现一个反引号，就会把它提前闭合。
+   *
+   * 🔴 为什么这条值得单独立一个检查：那次事故里反引号是**成对**出现的
+   *    （注释里顺手写了两个类名），于是闭合之后拼出来的仍旧是**合法表达式**
+   *    （字符串.属性 - 标识符），结果三件事同时发生：
+   *      ① node --check 不报错（语法确实是对的）；
+   *      ② 冒烟报的错是一个**跟这里毫无关系**的标识符「xxx is not defined」；
+   *      ③ 于是我花了一整轮去查那个标识符，改了名、插了日志，全白费。
+   *    判据不能靠「数反引号个数」——成对出现时个数是对的，得看**闭合点后面是什么**：
+   *    正常写法闭合后只能跟 `)` 或 `,`（`executeJavaScript(串)` / `executeJavaScript(串, opts)`）；
+   *    一旦跟的是别的（`.`、`-`、标识符……），就说明串被提前切断了。 */
+  try {
+    const src = fs.readFileSync(__filename, 'utf8')
+    const BT = String.fromCharCode(96)
+    const NEEDLE = 'executeJavaScript('
+    let at = 0
+    while ((at = src.indexOf(NEEDLE, at)) >= 0) {
+      at += NEEDLE.length
+      while (at < src.length && /\s/.test(src[at])) at++
+      if (src[at] !== BT) continue // 不是紧跟着模板串（比如传的是变量），跳过
+      let i = at + 1
+      let brace = 0
+      for (; i < src.length; i++) {
+        const ch = src[i]
+        if (ch === '\\') { i++; continue }
+        if (ch === '$' && src[i + 1] === '{') { brace++; i++; continue }
+        if (brace > 0 && ch === '{') { brace++; continue }
+        if (brace > 0 && ch === '}') { brace--; continue }
+        if (ch === BT && brace === 0) break
+      }
+      let j = i + 1
+      while (j < src.length && /\s/.test(src[j])) j++
+      if (src[j] !== ')' && src[j] !== ',') {
+        const line = src.slice(0, i).split('\n').length
+        fails.push(
+          '🔴 main.cjs:' + line +
+            ' 的注入串**提前闭合**了 —— 闭合反引号后面跟的是「' + src[j] +
+            '」而不是 `)` 或 `,`。串内部混进了反引号，多半是注释里顺手写了类名。',
+        )
+      }
+      at = i + 1
+    }
+  } catch (e) {
+    fails.push('EVAL_ERROR ' + e.message)
+  }
+  return fails
+}
 function selfTestGuards() {
   const fails = []
   const root = path.resolve('C:/fenghou-ws')
@@ -5612,6 +5690,9 @@ app.whenReady().then(async () => {
     /* 界面侧探针（截图段）发现的缺陷。提到这里声明是为了让**退出码**能感知到 ——
        只在截图段内部 console.error 的话，界面坏了冒烟仍报 OK。 */
     let shotProblems = []
+    /* 静态源码门禁的结果。声明在这里（而不是收尾报告块里）是为了让它在
+       **第一次注入之前**就能拿到值 —— 见 staticSourceGates 与调用处的注释。 */
+    let gateFails = []
     w.webContents.on('console-message', (_e, level, message, line, sourceId) => {
       if (level >= 2) {
         /* 三类是**可降级**的预期噪音，不算致命错误：
@@ -5651,6 +5732,20 @@ app.whenReady().then(async () => {
 
     w.webContents.once('did-finish-load', async () => {
       try {
+        /* ---- 静态源码门禁：必须跑在**第一次注入之前** ----
+         * 位置是有讲究的，这里踩过一次：这两条查的都是 main.cjs 自己的源码缺陷，
+         * 而它们要防的头号症状（注入串被提前闭合）会让**紧随其后的第一个注入就抛错**，
+         * 直接跳到最外层 catch 的 bail(1, 'EVAL_ERROR …')。收尾报告块在七千行开外，
+         * 永远轮不到执行 —— 于是出现最坏的一种情况：「守卫明明写着，却一次都没跑过」，
+         * 报出来的还是那个把人带偏的「xxx is not defined」。
+         * 放在这里，坏消息才会以正确的名字先出来。 */
+        gateFails = staticSourceGates()
+        if (gateFails.length > 0) {
+          console.log('[smoke] smoke_gate_cases=FAIL(' + gateFails.length + ')')
+          for (const f of gateFails) console.error('[smoke]   ' + f)
+          bail(1, 'STATIC_GATE 静态源码门禁未通过（逐条见上）')
+          return
+        }
         const info = await w.webContents.executeJavaScript(
           `(async () => {
              const q = (sel) => document.querySelector(sel)
@@ -5981,26 +6076,33 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
 
 
              // ---- 新建聊天页探针 ----
-             /* 落地页的形态**改过一次**，所以这里钉的不再是「五张卡片」而是新形态：
-             *   · 首屏只有：品牌头 + 输入框 + 一行角色 + 提示语；
-             *   · 那排能力卡片（默认四张「未配置」）**已收进输入框的小下拉** ⇒ 卡片数必须为 0，
+             /* 落地页的形态**改过两轮**，这里钉的是当前形态：
+             *   · 首屏只有：一行标题 + 一排能力胶囊 + 输入框 + 一行角色 + 脚注；
+             *   · 那排能力卡片（默认四张「未配置」）**已经不在了** ⇒ 卡片数必须为 0，
              *     否则说明「不展示无关信息」这条又退回去了；
-             *   · 角色与能力压成 .cc-bar 里**一个**按钮 —— 三件套不再回到首屏。
-             * ⚠️ 能力清单的内容没丢，只是换到展开后的菜单里验（见下面的能力菜单链路）。 */
+             *   · 能力改成了输入框**上方**的一排胶囊（.nc-chip），不是下拉菜单 ——
+             *     下拉那版把能力藏起来了，用户不知道还能生成图片和视频；
+             *   · 角色与能力压成 .cc-bar 里**一个**胶囊 —— 三件套不再回到首屏。
+             * ⚠️ 能力清单的内容没丢，换到胶囊上验（见下面的能力胶囊链路）。 */
              const newchatProbe = {
                rendered: 0,
                legacyCards: 0,
-               abilityTrigger: 0,
+               abilityChips: 0,
+               mark: 0,
                roleButtons: 0,
                inputBox: 0,
                footer: 0,
                kb: '',
+               textareaRatio: 0,
              }
              {
                const root = document.querySelector('.newchat')
                newchatProbe.rendered = root ? 1 : 0
                newchatProbe.legacyCards = document.querySelectorAll('.newchat-modes, .mode-card').length
-               newchatProbe.abilityTrigger = document.querySelectorAll('.am-trigger').length
+               newchatProbe.abilityChips = document.querySelectorAll('.nc-abilities .nc-chip').length
+               /* 「风」方块**不许回来**：它和标题里的「风候」是同一件事说两遍，
+                  还占掉首屏纵向 60px。这条是上一轮减法的可执行形式。 */
+               newchatProbe.mark = document.querySelectorAll('.newchat-mark').length
                newchatProbe.roleButtons = document.querySelectorAll('.cc-bar .cc-trigger').length
                newchatProbe.inputBox = document.querySelectorAll('.newchat-box').length
                // 空状态下底部 composer 必须隐藏 —— 避免出现两个输入框
@@ -6013,20 +6115,48 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                ).length
                // 检索开关的渲染与索引状态必须一致（见 newchat_kb_toggle）
                newchatProbe.kb = root ? root.getAttribute('data-kb') || '' : ''
+               /* 🔴 量一下 textarea 到底占了输入框多少宽度。
+                * 为什么专门量这个：.newchat-box 的样式**曾经被后面的 .composer-box
+                * 整段盖掉**（同特异性、后写的赢），align-items 被盖成 flex-end，
+                * textarea 于是缩回固有宽度、贴到右边 ——
+                * 「这么大一个输入框，只有右边一小条能打字」，而且**不报任何错**。
+                * 那个 bug 活了整整三轮，就是因为当时没有任何断言量「宽度」。
+                * 判据取 90%：留出输入框左右内边距的余量。
+                * ⚠️ 上面这几行**不许出现反引号**：这一段是住在模板字符串里的，
+                *    反引号会把它提前闭合，而且成对出现时拼出来的仍是合法语法，
+                *    node --check 查不出、报的错完全指不到这里（已踩过一次）。 */
+               {
+                 const ncBoxEl = document.querySelector('.newchat-box')
+                 const ncTaEl = ncBoxEl ? ncBoxEl.querySelector('textarea') : null
+                 if (ncBoxEl && ncTaEl) {
+                   const ncBoxW = ncBoxEl.getBoundingClientRect().width
+                   const ncTaW = ncTaEl.getBoundingClientRect().width
+                   newchatProbe.textareaRatio = ncBoxW ? Math.round((ncTaW / ncBoxW) * 100) : 0
+                 }
+               }
              }
 
-             // ---- 能力菜单两种状态链路 ----
-             // 1) 默认未配置：菜单里 5 项齐全，未配置项带 .off 标记与「未配置」小标，
+             // ---- 能力胶囊两种状态链路 ----
+             // 1) 默认未配置：「文生图」那颗胶囊带 .off（虚线 + 淡色）。
+             //    🔴 **不写「未配置」三个字** —— 那四个字（四张卡片各挂一个）正是
+             //       首屏看起来乱的主因；未配置的说明只放在 title 里。
              //    点它应打开设置面板（不切换、不填 input）—— 依赖初始 defaultAbilities 即可验证。
              // 2) 配置后能切换：先开 settings 面板，给 textToImage 启用 + provider + model，
              //    保存（SettingsPanel.onSaved 会让 App.setSettings 同步状态），
-             //    再从输入框里重新打开能力菜单点「文生图」—— 应切到该项并把模板填进 textarea。
+             //    再点「文生图」胶囊 —— 应切到该项并把模板填进 textarea。
              //
-             // ⚠️ 断言的**意图一条没变**，只是换了载体：卡片 → 菜单项。
+             // ⚠️ 断言的**意图一条没变**，只是换了载体：卡片 → 菜单项 → 胶囊。
              //    换载体时最容易犯的错是把旧断言删掉当作「已适配」——
              //    那样这两条链路就再也没人验，等于静默删除测试。所以选择器和文案都跟着改，覆盖面不降。
-             let cardOff = { offFlag: 0, opensSettings: 0, items: 0, labels: [], flagText: '' }
-             let cardPick = { activeBefore: '', activeAfter: '', inputAfter: '' }
+             let cardOff = { offFlag: 0, opensSettings: 0, items: 0, labels: [], hint: '', flagWords: 0 }
+             let cardPick = { activeBefore: '', activeAfter: '', inputAfter: '', nowReady: 0 }
+
+             /* 按可见文字取一颗胶囊：胶囊上除了文字没有别的稳定锚点
+              * （图标是 svg，class 是共用的）。 */
+             const chipByText = (t) =>
+               [...document.querySelectorAll('.nc-abilities .nc-chip')].find(
+                 (el) => (el.querySelector('.nc-chip-label')?.textContent || '').trim() === t,
+               )
 
              /* 工具：从左下角 dock 菜单打开设置面板。
               * 新版界面里没有「配置模型」卡片了，唯一的入口是 dock → 设置。 */
@@ -6052,45 +6182,33 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                await sleep(220)
              }
 
-             /* 能力菜单的开 / 关。
-              * ⚠️ 菜单是 portal 到 body 的（躲开滚动容器裁剪），所以用 document 查得到，
-              *    但它不在 .newchat 里 —— 别写成 .newchat .am-menu，那样永远查不到。 */
-             const openAbilityMenu = async () => {
-               if (document.querySelector('.am-menu')) return true
-               const t = document.querySelector('.am-trigger')
-               if (!t) return false
-               t.click()
-               await sleep(260)
-               return Boolean(document.querySelector('.am-menu'))
-             }
-             const closeAbilityMenu = async () => {
-               if (!document.querySelector('.am-menu')) return
-               // 走它自己注册的 Esc 通道关 —— 与真人按键是同一条路径
-               document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-               await sleep(180)
-             }
-
+             /* ⚠️ 胶囊是普通文档流里的元素，**没有** portal、也没有开合。
+              *    上一版的下拉菜单是 portal 到 body 的浮层，所以要「开菜单 / 关菜单」；
+              *    这版直接点就行 —— 少一套机制就少一类坑。 */
              try {
-               // 链路 1：未配置时点菜单里的「文生图」应打开设置面板（不切换、不填 input）
-               await openAbilityMenu()
-               const itemsAll = [...document.querySelectorAll('.am-item')]
-               cardOff.items = itemsAll.length
-               cardOff.labels = itemsAll.map((el) =>
-                 (el.querySelector('.am-item-name')?.textContent || '').trim(),
+               // 链路 1：未配置时点「文生图」胶囊应打开设置面板（不切换、不填 input）
+               const chipsAll = [...document.querySelectorAll('.nc-abilities .nc-chip')]
+               cardOff.items = chipsAll.length
+               cardOff.labels = chipsAll.map((el) =>
+                 (el.querySelector('.nc-chip-label')?.textContent || '').trim(),
                )
-               const t2iOff = itemsAll.find((el) => /文生图/.test(el.textContent || ''))
+               const t2iOff = chipByText('文生图')
                cardOff.offFlag = t2iOff && t2iOff.classList.contains('off') ? 1 : 0
-               cardOff.flagText = (t2iOff?.querySelector('.am-item-flag')?.textContent || '').trim()
+               cardOff.hint = (t2iOff?.getAttribute('title') || '').trim()
+               /* 🔴 反面断言：这一行里**不许出现**「未配置」三个字。
+                  角标（上一版 .am-item-flag 那种）正是被删掉的东西，
+                  删了又加回来是很容易发生的事 —— 这条盯着它。 */
+               cardOff.flagWords =
+                 (document.querySelector('.nc-abilities')?.textContent || '').split('未配置').length - 1
                if (t2iOff) {
                  t2iOff.click()
                  await sleep(420)
                  cardOff.opensSettings = document.querySelector('.panel') ? 1 : 0
-                 await closeAbilityMenu()
                  await closePanel()
                }
 
-               // 链路 2：走真实「打开设置 → 启用并填写 → 保存 → 关闭 → 从菜单点「文生图」」流程
-               const before = document.querySelector('.am-trigger-label')
+               // 链路 2：走真实「打开设置 → 启用并填写 → 保存 → 关闭 → 点「文生图」胶囊」流程
+               const before = document.querySelector('.nc-chip.on .nc-chip-label')
                cardPick.activeBefore = before ? (before.textContent || '').trim() : ''
 
                // 从 dock 菜单打开设置面板
@@ -6121,30 +6239,30 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                await closePanel()
                await sleep(220)
 
-               // 现在 settings 已被 React 重新接收，重新打开菜单点「文生图」—— 应切到该项 + 填模板
-               await openAbilityMenu()
-               const t2i = [...document.querySelectorAll('.am-item')].find((el) =>
-                 /文生图/.test(el.textContent || ''),
-               )
+               // 现在 settings 已被 React 重新接收，点「文生图」胶囊 —— 应切到该项 + 填模板
+               const t2i = chipByText('文生图')
+               // 配置完再点之前，「文生图」那颗胶囊**不该**还是 .off ——
+               // 否则说明设置存了但界面没跟着变（很隐蔽的一类 bug）
+               cardPick.nowReady = t2i && !t2i.classList.contains('off') ? 1 : 0
                if (t2i) {
                  t2i.click()
                  await sleep(320)
                }
-               const after = document.querySelector('.am-trigger-label')
+               const after = document.querySelector('.nc-chip.on .nc-chip-label')
                cardPick.activeAfter = after ? (after.textContent || '').trim() : ''
                const ta = document.querySelector('.newchat-textarea')
                cardPick.inputAfter = ta ? (ta.value || '') : ''
-               await closeAbilityMenu()
              } catch (e) {
                cardOff = {
                  offFlag: cardOff.offFlag,
                  opensSettings: cardOff.opensSettings,
                  items: cardOff.items,
                  labels: cardOff.labels,
-                 flagText: cardOff.flagText,
+                 hint: cardOff.hint,
+                 flagWords: cardOff.flagWords,
                  err: String(e).slice(0, 80),
                }
-               cardPick = { activeBefore: '', activeAfter: '', inputAfter: '', err: String(e).slice(0, 80) }
+               cardPick = { activeBefore: '', activeAfter: '', inputAfter: '', nowReady: 0, err: String(e).slice(0, 80) }
              }
 
              /* ---- 后续的「abilityProbe + abilityPersist」仍需 panel 已打开才能跑 ----
@@ -6628,14 +6746,18 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             info.newchatProbe.rendered +
             ' legacy_cards=' +
             info.newchatProbe.legacyCards +
-            ' ability_menu=' +
-            info.newchatProbe.abilityTrigger +
+            ' ability_chips=' +
+            info.newchatProbe.abilityChips +
+            ' mark=' +
+            info.newchatProbe.mark +
             ' role_buttons=' +
             info.newchatProbe.roleButtons +
             ' bar_strays=' +
             info.newchatProbe.barStrays +
             ' kb=' +
             info.newchatProbe.kb +
+            ' ta_ratio=' +
+            info.newchatProbe.textareaRatio +
             ' input_box=' +
             info.newchatProbe.inputBox +
             ' footer_hidden=' +
@@ -7604,34 +7726,9 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log('[smoke] license_gate_cases=' + (licFails.length === 0 ? 'pass' : 'FAIL(' + licFails.length + ')'))
         for (const f of licFails) console.error('[smoke]   ' + f)
 
-        /* 🔴 冒烟门禁自检：**界面侧探针发现的缺陷必须计入退出码**。
-           这条规矩踩过一次 —— 探针把问题 console.error 出来却没 push 到 shotProblems，
-           于是界面上明明坏了、冒烟仍然报 OK（典型的假绿，比红危险）。
-           这里做静态检查：每一处告警，紧邻几行内必须有 shotProblems.push。
-           以后新增探针只打印不判失败，这条会立刻变红 —— 而不是等发布后才发现。 */
-        const gateFails = []
-        {
-          try {
-            const mainSrc = fs.readFileSync(__filename, 'utf8').split(/\r?\n/)
-            /* ⚠️ 关键词必须拆开拼 —— 写成连续的四个字，这条检查会**把自己的那行**判成违规
-               （第一次跑就是这么红的：自指）。同理 shotProblems.push 也拆开拼。 */
-            const ALERT_NEEDLE = '视觉' + '问题'
-            const SHOT_PROBLEM_CALL = 'shotProblems' + '.' + 'push'
-            for (let i = 0; i < mainSrc.length; i++) {
-              const line = mainSrc[i]
-              if (!line.includes(ALERT_NEEDLE)) continue
-              if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue
-              // 探针的告警允许写在同一条语句里，也允许跨行；给 5 行窗口
-              if (!mainSrc.slice(i, i + 5).join('\n').includes(SHOT_PROBLEM_CALL)) {
-                gateFails.push(
-                  '🔴 main.cjs:' + (i + 1) + ' 的界面告警只打印不判失败 —— 门禁会漏：' + line.trim().slice(0, 60),
-                )
-              }
-            }
-          } catch (e) {
-            gateFails.push('EVAL_ERROR ' + e.message)
-          }
-        }
+        /* 静态源码门禁的两条检查已**前移**到第一次注入之前执行（见 staticSourceGates）。
+           能走到这一行就说明上面已经全过 —— 这里必定打印 pass；
+           保留打印只是为了让 smoke_gate_cases 的日志格式不漂移。 */
         console.log('[smoke] smoke_gate_cases=' + (gateFails.length === 0 ? 'pass' : 'FAIL(' + gateFails.length + ')'))
         for (const f of gateFails) console.error('[smoke]   ' + f)
 
@@ -7708,15 +7805,27 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           // 新建聊天页：必须渲染、大号输入框在位、底部 composer 隐藏
           ['newchat_rendered', info.newchatProbe.rendered === 1],
           /* 🔴 「不展示无关信息」这条约束的可执行形式：
-             那排能力卡片（默认四张「未配置」）不许回到首屏 —— 它已收进输入框的小下拉。
+             那排能力卡片（默认四张「未配置」）不许回到首屏。
              这条是防回归的，不是描述现状：谁要是把卡片加回来，它会立刻红。 */
           ['newchat_no_card_row', info.newchatProbe.legacyCards === 0],
-          ['newchat_ability_menu', info.newchatProbe.abilityTrigger === 1],
+          /* 「风」方块也不许回来 —— 它和标题里的「风候」是同一件事说两遍，
+             前两轮各删过一次。用计数钉住，别指望下次还有人记得。 */
+          ['newchat_no_mark', info.newchatProbe.mark === 0],
+          /* 能力改成输入框上方那排胶囊。这条同时是两个方向的守卫：
+             数量对不上说明清单丢项，为 0 说明那排整个没了。 */
+          ['newchat_ability_chips', info.newchatProbe.abilityChips === 5],
           /* 角色与能力压成**一个**按钮：`.cc-bar` 里只有 .cc-trigger，
              没有独立的总开关、也没有预览按钮（后两者都收进面板/按需出现）。 */
           ['newchat_role_one_button', info.newchatProbe.roleButtons === 1],
           ['newchat_role_bar_clean', info.newchatProbe.barStrays === 0],
           ['newchat_input_box', info.newchatProbe.inputBox === 1],
+          /* 🔴 输入框里那根 textarea 必须真的**占满**输入框的宽度。
+             `.newchat-box` 曾被后面的 `.composer-box` 整段盖掉（同特异性、后写的赢）：
+             align-items 变成 flex-end ⇒ textarea 缩回固有宽度贴到右边 ⇒
+             界面上看像「这么大一个输入框，只有右边一小条能打字」，**而且不报任何错**。
+             这个 bug 活了三轮，就是因为此前没有任何断言量「宽度」。
+             判据 90%：给输入框的左右内边距留余量。 */
+          ['newchat_textarea_full_width', info.newchatProbe.textareaRatio >= 90],
           // 空状态下底部 composer 必须隐藏 —— 否则会出现两个输入框
           ['newchat_hides_footer', info.newchatProbe.footer === 0],
           /* 检索开关：**只在索引已建时出现**，不出现「看得见却点不动」的中间态。
@@ -7725,7 +7834,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             'newchat_kb_toggle',
             (info.newchatProbe.kb === 'built') === (info.retrievalToggle === true),
           ],
-          // 能力菜单：5 项齐全（换载体了，但清单内容不能少）
+          // 能力胶囊：5 项齐全（换载体了，但清单内容不能少）
           ['newchat_ability_items', info.cardOff.items === 5],
           [
             'newchat_ability_labels',
@@ -7733,11 +7842,18 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
               info.cardOff.labels.includes(t),
             ),
           ],
-          // 能力菜单：未配置项带 .off 与「未配置」小标，点击应打开设置面板（不切换、不填 input）
+          /* 未配置项带 .off（虚线 + 淡色），点击应打开设置面板（不切换、不填 input）。
+             🔴 但「未配置」这三个字**不许写在一行里** —— 那四张卡片各挂一个角标，
+                正是首屏看起来乱的主因。提示只放在 title 里，所以这里分两条验：
+                一条验提示还在（hint），一条验字没回来（flagWords）。 */
           ['newchat_off_mark', info.cardOff.offFlag === 1],
-          ['newchat_off_label', info.cardOff.flagText === '未配置'],
+          ['newchat_off_hint', /尚未配置/.test(info.cardOff.hint || '')],
+          ['newchat_no_flag_words', info.cardOff.flagWords === 0],
           ['newchat_off_to_settings', info.cardOff.opensSettings === 1],
-          // 能力菜单：配置后点「文生图」应切到该项并把模板填进 textarea
+          /* 配置完再点之前，那颗胶囊**不该**还是 .off ——
+             否则说明设置存了但界面没跟着变（很隐蔽的一类 bug）。 */
+          ['newchat_chip_ready_after_save', info.cardPick.nowReady === 1],
+          // 能力胶囊：配置后点「文生图」应切到该项并把模板填进 textarea
           ['newchat_card_active', info.cardPick.activeAfter === '文生图'],
           ['newchat_card_filled', /请帮我生成一张图片/.test(info.cardPick.inputAfter || '')],
           // 多模态能力（预留）：四项齐全，启用开关能带出配置输入框
@@ -7971,6 +8087,37 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             const lightProbe = await themeProbe()
             console.log('[shot] light computed=' + JSON.stringify(lightProbe))
             await capture('01-light')
+
+            /* 落地页的深色版本。
+             * 整页现在只有**一张**卡片，深色下最容易出的问题就是「卡片和页面底色糊在一起」——
+             * 那样 --shadow-float 与 22px 圆角就全白做了。留一张图，肉眼可比。 */
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'dark')`,
+            )
+            await capture('01-dark')
+
+            /* 在**落地页**把角色胶囊展开。
+             * 与底部 composer 那份展开态不是一回事：两个容器高度差很多，
+             * 落地页可用高度更小，面板会不会把输入框挤出去只有这里看得出来。 */
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const t = document.querySelector('.newchat-context .cc-trigger')
+                 if (t) { t.click(); await sleep(520) }
+               })()`,
+            )
+            await capture('01n-role-panel-dark')
+            // 收起来，别把展开态带给后面的探针（面板在文档流里，会撑高整页）
+            await w.webContents.executeJavaScript(
+              `(async () => {
+                 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+                 const t = document.querySelector('.newchat-context .cc-trigger')
+                 if (t && document.querySelector('.cc-panel')) { t.click(); await sleep(400) }
+               })()`,
+            )
+            await w.webContents.executeJavaScript(
+              `document.documentElement.setAttribute('data-theme', 'light')`,
+            )
 
             // 设置面板：多模态能力区块。
             // 前面的清理步骤已把面板关掉，这里先重新打开（欢迎页的「配置模型」卡片）。
@@ -9623,6 +9770,12 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         app.exit(ok ? 0 : 1)
       } catch (err) {
         clearTimeout(timer)
+        /* 排错提示：这里只印 message，够用且不会很长。
+         * 需要行号时临时改成 String(err.stack) 打出来 —— 注入串内部的报错
+         * 会带上「文档 URL + 行号」，那是定位注入代码最快的路。
+         * ⚠️ 别用 node -e 拼这行：里面的 \\n 会被 shell 吃掉成真换行，
+         *    把单引号字符串劈成两行 ⇒ 整个 main.cjs 语法错 ⇒ electron 起不来、
+         *    冒烟卡死（实测踩过一次）。 */
         bail(1, 'EVAL_ERROR ' + err.message)
       }
     })

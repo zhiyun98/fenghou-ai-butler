@@ -49,6 +49,10 @@
   --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
   --shadow-md: 0 4px 14px rgba(16, 24, 40, 0.08);
   --shadow-lg: 0 18px 48px rgba(16, 24, 40, 0.16);
+  /* 落地页输入框用：比 sm 散得多、比 lg 收得多。
+     它要「浮起来」但**不能**投出弹层那种分量 —— 输入框是常驻主体，不是临时浮层。
+     深浅两套各给一份：浅色下用冷灰，深色下不能沿用（深底上的冷灰阴影等于没有）。 */
+  --shadow-float: 0 18px 44px -24px rgba(16, 24, 40, 0.28), 0 2px 6px rgba(16, 24, 40, 0.05);
 
   --radius-sm: 6px;
   --radius: 10px;
@@ -133,6 +137,8 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.36);
   --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.5);
+  /* 深色下阴影本来就弱，靠「更大更黑」补不回体积感 —— 再把范围拉大一点即可 */
+  --shadow-float: 0 20px 48px -24px rgba(0, 0, 0, 0.65);
 
   /* 深色下遮罩要更重：底层本来就暗，轻遮罩会让弹窗和背景糊在一起 */
   --overlay: rgba(0, 0, 0, 0.58);
@@ -234,6 +240,17 @@ body,
 .send-btn:disabled { opacity: 0.42; cursor: not-allowed; }
 .send-btn.sm { height: 28px; padding: 0 12px; font-size: var(--fs-sm); }
 .send-btn.block { width: 100%; }
+/* 圆形发送（落地页动作行用）：同一行里唯一的强色块，视线落点清楚。
+ * ⚠️ 这里**不重写** disabled 的样子 —— `.send-btn:disabled { opacity: .42 }`
+ *    是全局规矩（此前出过一次「按钮看着能点其实点不动」的 bug，见冒烟注释）。
+ *    给它单独开一套禁用样式就等于又分了一个叉。 */
+.send-btn.circle {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  gap: 0;
+  border-radius: 50%;
+}
 
 /* 危险主操作（停止、删除确认） */
 .send-btn.stop,
@@ -1286,188 +1303,140 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
+  /* 先写 center 兜底，再写 safe center 覆盖 —— 不认 safe 的浏览器会忽略第二行。
+   * 🔴 为什么非要 safe：角色面板展开后内容可能比容器高，普通 center 会让**顶部**
+   *    溢出到滚不到的地方（flex 居中的经典坑：overflow 只能滚下半截）。
+   *    safe center 在放不下时自动退化成 start，标题就还在。 */
   justify-content: center;
-  gap: 18px;
-  padding: 28px 22px 24px;
+  justify-content: safe center;
+  gap: 16px;
+  padding: 32px 22px 26px;
   overflow-y: auto;
 }
+/* 页头只剩一行字。
+ * 原来标题上面压着一个 52px 的「风」方块 —— 它和标题里的「风候」是**同一件事
+ * 说两遍**，还占掉首屏纵向将近 60px。去掉之后标题可以放大到 30px 并加重字重，
+ * 整页的重心从「logo」落回「输入框」，这一页本来就该是输入框说了算。 */
 .newchat-head {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-.newchat-mark {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  border-radius: 15px;
-  background: linear-gradient(135deg, var(--brand-from), var(--brand-to));
-  color: #fff;
-  font-size: var(--fs-4xl);
-  font-weight: 500;
-  box-shadow: 0 8px 24px rgba(47, 107, 255, 0.24);
   margin-bottom: 6px;
 }
 .newchat h1 {
   margin: 0;
-  font-size: var(--fs-3xl);
-  font-weight: 500;
-  letter-spacing: 2px;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 1px;
 }
-/* 输入框：落地页的主体。
- * **两行结构** —— 上行写内容，下行左边是「这次要做什么」、右边是模型与发送。
- * 原来是左右两栏，动作行里只有模型和发送还算干净；多一个能力下拉之后，
- * 三个控件会在右半边排队，所以改成上下两行 —— 中间空出来的那一段就是「大方」。 */
-.newchat-box {
-  flex-direction: column;
-  align-items: stretch;
+
+/* ---------------- 能力胶囊行（nc-*） ----------------
+ * 排在输入框**正上方**、与它同宽同左边距，视觉上是输入框的表头：
+ * 「先选做什么，再写要什么」。三版形态的取舍见 AbilityChips.tsx 文件头。
+ *
+ * 🔴 未配置的能力**不写「未配置」三个字**。那四个字（四张卡片各挂一个）
+ *    正是首屏看起来乱的主因；改用**虚线边框 + 淡色**表达「还没就绪」——
+ *    这是通用的视觉语汇，不用再占一个字。点下去照样打开设置面板，行为没改。 */
+.nc-abilities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   width: 100%;
   max-width: 780px;
-  margin: 0;
-  padding: 14px 14px 12px 16px;
 }
-.newchat-textarea {
-  /* 高度由 rows 配合 min-height 决定；显式给个下限，免得初次加载只有一行显得局促 */
-  min-height: 54px;
-  max-height: 200px;
-  font-size: var(--fs-base);
-  line-height: 1.6;
-}
-/* 动作行：能力靠左、模型与发送靠右，中间留白 */
-.newchat-box .composer-actions { justify-content: space-between; }
-.composer-actions-right { display: flex; align-items: center; gap: 8px; }
-
-/* 工具栏：与底部 composer-tools 行为一致，但放在输入框下方 */
-.newchat-tools {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  max-width: 780px;
-  margin: 0;
-  padding: 0 2px;
-}
-.newchat-tools-note {
-  font-size: var(--fs-2xs);
-  color: var(--text-3);
-}
-
-/* ---------------- 能力下拉（输入框里的「这次要做什么」） ----------------
- * 它取代了原来那排五张卡片（默认四张标着「未配置」）。
- * 视觉语言刻意与 `.composer-model` 对齐（同高 30px、同圆角 8px），
- * 这样动作行里两个控件看起来是**一套东西**，而不是各写各的拼在一起。 */
-.am-wrap { position: relative; flex: none; }
-.am-trigger {
+.nc-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 9px;
+  padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel-2);
+  border-radius: 999px;
+  background: var(--panel);
   color: var(--text-2);
   font: inherit;
   font-size: var(--fs-xs);
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
-.am-trigger:hover { border-color: var(--accent-border); color: var(--text); }
-.am-trigger.open { border-color: var(--accent); color: var(--text); }
-.am-trigger.off { color: var(--text-3); }
-.am-trigger-icon { display: inline-flex; flex: none; color: var(--accent); }
-.am-trigger.off .am-trigger-icon { color: var(--text-3); }
-.am-trigger-label { font-weight: 500; }
-.am-caret { flex: none; color: var(--text-3); transition: transform 0.16s ease; }
-.am-caret.up { transform: rotate(180deg); }
-
-/* 菜单由 portal 渲染到 body，top/left 是 JS 量好之后写进内联样式的。
- * 🔴 这里**不要**再写 top/left —— 写了也会被内联样式覆盖，只会误导下一个读它的人。
- * z-index 取 70：浮在输入区之上，但低于设置面板（80），
- * 免得菜单盖在刚打开的弹层上。 */
-.am-menu {
-  z-index: 70;
-  display: flex;
-  flex-direction: column;
-  width: 258px;
-  padding: 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--panel);
-  box-shadow: var(--shadow-lg);
+.nc-chip:hover { border-color: var(--accent-border); color: var(--text); }
+/* 选中态用**实底反白**，不放只靠换字色的路 ——
+ * 深浅两套主题里总有一套会让「换了个颜色」看着像「没选中」。 */
+.nc-chip.on {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
 }
-.am-menu-head {
-  padding: 5px 9px 7px;
+.nc-chip.on:hover { border-color: var(--accent-hover); background: var(--accent-hover); }
+.nc-chip-icon { display: inline-flex; flex: none; color: var(--accent); }
+.nc-chip.on .nc-chip-icon { color: #fff; }
+/* 🔴 图标在 ABILITY_CARDS 里是按**大卡片**的尺寸给的（18px），
+   直接塞进 30px 高的胶囊会顶满两侧留白。这里统一压到 14px ——
+   改布局不该回头去动那份数据，那是三个视图共用的。 */
+.nc-chip-icon svg { width: 14px; height: 14px; }
+.nc-chip-label { font-weight: 500; }
+/* 未配置：只要「淡」，不要「虚」。
+ * 一开始用的是虚线边框，试出来的观感是**更吵** —— 四颗虚线胶囊排一排，
+ * 视觉噪点比实线还多，整行看起来像四个坏掉的控件。
+ * 🔴 所以这里只压颜色（文字与图标退到 text-3），边框保持实线。
+ *    「还没就绪」的完整说明放在 title 里；点一下会直接跳设置，
+ *    那个动作本身就是比任何角标都清楚的反馈。 */
+.nc-chip.off { color: var(--text-3); }
+.nc-chip.off .nc-chip-icon { color: var(--text-3); }
+/* 输入框：落地页的主体，也是这一页**唯一**一张卡片。
+ * 圆角给到 22px、阴影换成专门的 --shadow-float（比全局 sm 大一圈、更散）——
+ * 它需要从页面上浮起来，让人一眼知道「字打在这里」。
+ * 结构仍是上下两行：上行写内容，下行左边是检索开关、右边是模型与发送。
+ *
+ * 🔴 选择器必须写成 `.composer-box.newchat-box`（**两个类**），不能只写 `.newchat-box`。
+ *    原因：`.composer-box` 在本文件**后面**才定义（第 1705 行 vs 这里 1387 行），
+ *    两者特异性相同（都是 0,1,0），后写的赢 —— 于是这里的 flex-direction 之外的
+ *    padding / border-radius / box-shadow / align-items **全被它盖掉，而且不报任何错**。
+ *    症状就是「改了样式，界面没变」。上一版正是这么踩的：
+ *    align-items 被盖成 flex-end ⇒ textarea 缩回它的固有宽度、贴到右边，
+ *    看起来像「这么大一个输入框，只有右边一小条能打字」。
+ *    写成两个类把特异性提到 0,2,0，谁先谁后都赢。 */
+.composer-box.newchat-box {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+  max-width: 780px;
+  margin: 0;
+  padding: 16px 16px 13px 18px;
+  border-radius: 22px;
+  box-shadow: var(--shadow-float);
+}
+/* 同理：`.composer-box textarea`（0,1,1）也压 `.newchat-textarea`（0,1,0）。
+   这里用「父类 + 自身类」提到 0,2,0 才盖得住。 */
+.composer-box.newchat-box textarea.newchat-textarea {
+  /* 高度由 rows 配合 min-height 决定；显式给个下限，免得初次加载只有一行显得局促。
+     落地页给得比底部输入框高一些 —— 这一页的输入框是**主体**，
+     它占的面积就是这个页面的分量感；底部那份是对话中的辅助条，不必撑。 */
+  min-height: 66px;
+  max-height: 200px;
+  font-size: var(--fs-base);
+  line-height: 1.6;
+}
+/* 动作行：检索开关靠左、模型与发送靠右，中间留白 */
+.newchat-box .composer-actions { justify-content: space-between; }
+.composer-actions-right { display: flex; align-items: center; gap: 8px; }
+
+/* 浏览器预览模式的说明：跟在检索开关**后面**（同一个 flex 行）。
+ * ⚠️ 别把它做成块级元素 —— 那会把动作行挤成两行，输入框凭空长高一截。 */
+.newchat-tools-note {
   font-size: var(--fs-2xs);
   color: var(--text-3);
-  letter-spacing: 0.5px;
+  white-space: nowrap;
 }
-.am-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 8px 9px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
-}
-.am-item:hover { background: var(--hover); }
-/* 选中态：边框 + 背景 + 名字变色三件套 —— 不靠单一颜色判别，深色下也看得出 */
-.am-item.on { border-color: var(--accent); background: var(--accent-soft); }
-.am-item.off { color: var(--text-2); }
-.am-item-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.am-item.off .am-item-icon { background: var(--panel-3); color: var(--text-3); }
-.am-item-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
-.am-item-name { font-size: var(--fs-sm); font-weight: 500; }
-.am-item.on .am-item-name { color: var(--accent); }
-.am-item-desc { font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.4; }
-.am-item-check { flex: none; color: var(--accent); }
-.am-item-flag {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--panel-3);
-  color: var(--text-3);
-  font-size: 10.5px;
-  font-style: normal;
-  letter-spacing: 0.5px;
-}
-.am-menu-foot {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  padding: 8px 9px 6px;
-  border: 0;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-3);
-  font: inherit;
-  font-size: var(--fs-xs);
-  text-align: left;
-  cursor: pointer;
-}
-.am-menu-foot:hover { color: var(--accent); }
+
+/* 能力下拉（.am-*）整块已删：
+ * 它被输入框上方那排能力胶囊（.nc-chip*）取代 —— 胶囊行是普通文档流，
+ * 不需要 portal，因此那一整套定位 / 外点关闭 / z-index 的代码一并去掉。
+ * ⚠️ 别因为「看着还能用」就把 .am-* 抄回来：死样式会让下一个读它的人
+ *    以为界面上还有一个能力下拉。 */
 
 /* ---------------- 消息 ---------------- */
 .msg-list {
@@ -1810,21 +1779,24 @@ body,
 .composer-model-badges {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 0;
   flex: none;
   overflow: hidden;
 }
+/* 没有色块之后，两个词会挨成「工具64K」—— 用中点隔开 */
+.cmb + .cmb::before { content: '·'; margin: 0 3px; }
+/* 能力徽标（「工具」= 支持工具调用、「64K」= 上下文长度）。
+ * 🔴 这里**不再给它们分色**。原来 .cmb-tools 是蓝底、.cmb-vision 是绿底，
+ *    在动作行里是除发送按钮之外第二显眼的东西 —— 可它只是「挑模型时的参考信息」。
+ *    分色还有一层误导：看着像「蓝色 = 这个模型更好」，其实它只说明「支持工具调用」。
+ *    改成纯文字：信息一个字没少，动作行里就只剩发送按钮一个强色块。 */
 .cmb {
-  padding: 0 4px;
-  border-radius: 4px;
+  padding: 0;
   font-size: var(--fs-2xs);
   line-height: 15px;
   white-space: nowrap;
-  background: var(--panel-3);
   color: var(--text-3);
 }
-.cmb-tools { background: var(--accent-soft); color: var(--accent); }
-.cmb-vision { background: var(--ok-soft); color: var(--ok); }
 .capability-panel { width: min(760px, calc(100vw - 32px)); }
 .runtime-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .runtime-card { position: relative; display: flex; flex-direction: column; gap: 7px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2); color: var(--text); text-align: left; }
@@ -1870,12 +1842,16 @@ button.runtime-card { cursor: pointer; }
 .team-preview p { margin: 7px 0 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
 @media (max-width: 680px) { .runtime-grid { grid-template-columns: 1fr; } }
 
+/* 免责声明：它是**脚注**，不是提示条。
+ * 内容必须存在（合规），但表现形式上不该跟输入框抢注意力 ——
+ * 所以不给它边框、底色、图标，只留一行最淡的小字。 */
 .composer-hint {
   max-width: 780px;
   margin: 7px auto 0;
   text-align: center;
   font-size: var(--fs-2xs);
   color: var(--text-3);
+  opacity: 0.8;
 }
 
 /* 已附加资料 */
@@ -3490,12 +3466,14 @@ button.runtime-card { cursor: pointer; }
 .cc-trigger-role { font-weight: 600; }
 .cc-trigger-count { font-size: var(--fs-2xs); color: var(--text-3); }
 .cc-trigger-count.on { color: var(--accent); }
-/* 「调整」两个字是这一行唯一的动词 —— 悬停时变色，明确告诉人「这里点得动」。
-   只剩一个按钮之后，「可点」这件事必须比过去更明确，不能靠用户去猜。 */
-.cc-trigger-act { color: var(--text-3); }
-.cc-trigger:hover .cc-trigger-act,
-.cc-trigger.open .cc-trigger-act { color: var(--accent); }
-.cc-caret { transition: transform .16s ease; }
+/* 🔴 「调整」两个字删掉之后，这一行唯一的动词提示就是末尾那个 ⌄。
+ *    所以它**必须**在悬停 / 展开时变色 —— 否则整条看起来只是一行静态文字，
+ *    用户不会想到「点它能把角色和技能改掉」，而它就是唯一的修改入口。
+ *    ⚠️ 既然让 caret 承担这个职责，就别再把「调整」加回来 —— 那是同一件事说两遍，
+ *       而且正是它让这一行显得挤。 */
+.cc-trigger:hover .cc-caret,
+.cc-trigger.open .cc-caret { color: var(--accent); }
+.cc-caret { transition: transform .16s ease, color .14s ease; }
 .cc-caret.up { transform: rotate(180deg); }
 
 /* 🔴 总开关（面板第一行）。

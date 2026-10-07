@@ -172,11 +172,15 @@ export function ComposerContext({
 
   return (
     <div className="cc-wrap" ref={wrapRef}>
-      {/* 🔴 这一行就是全部默认可见的内容：**一个**按钮。
-          原来的三件套（触发器 + 总开关 + 预览按钮）里，只有「现在是谁、这次带不带」
-          是用户随时要知道的 —— 它已经写在按钮上（角色名 + 徽标）。
-          总开关是**设置一次就不常改**的，挪进面板；预览按钮按需出现。
-          角色是注册时选的，这里只留一个「调整」入口就够了。 */}
+      {/* 🔴 这一行就是全部默认可见的内容：**一个**胶囊。
+          原来的三件套（触发器 + 总开关 + 预览按钮）收成了这一条，
+          但**没有**收掉任何信息：
+            · 「现在是谁」→ 角色名写在胶囊上；
+            · 「这次带不带」→ 状态徽标（未开启 / 已带 N 项）写在胶囊上；
+            · 「调整」这个词删了 —— 末尾那个 ⌄ 已经在说「点我能展开」，
+              再写两个字是同一件事说两遍，而它正是让这一行显得挤的原因。
+            · 总开关是**设置一次就不常改**的，挪进面板（仍是面板第一行）。
+            · 预览按钮按需出现（真的带了东西才显示）。 */}
       <div className="cc-bar">
         <button
           type="button"
@@ -188,7 +192,6 @@ export function ComposerContext({
           <IconSparkles size={12} />
           <span className="cc-trigger-role">{triggerLabel}</span>
           <span className={`cc-trigger-count ${active ? 'on' : ''}`}>{badgeText}</span>
-          <span className="cc-trigger-act">调整</span>
           <IconChevronDown size={12} className={`cc-caret ${open ? 'up' : ''}`} />
         </button>
 

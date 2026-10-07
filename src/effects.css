@@ -85,14 +85,16 @@
   opacity: 0.9;
   animation: fh-aurora 16s ease-in-out infinite alternate;
 }
-.newchat-mark {
-  animation: fh-breathe 5.5s ease-in-out infinite;
-}
 /* 落地页标题轻入场 */
 .newchat-head { animation: fh-card-in 0.5s ease both; }
-/* 能力下拉的菜单：短促一弹即可 —— 它是「点了就开」的控件，
-   0.55s 那种卡片入场放在这里会显得迟钝。 */
-.am-menu { animation: fh-card-in 0.18s ease both; }
+/* 能力胶囊行：一颗一颗依次亮起 ——
+   比整块一起出现更能说明「这是一排可以选的东西」。
+   延迟只给到第 5 颗（ABILITY_CARDS 一共 5 项），多出来的不会用到。 */
+.nc-chip { animation: fh-card-in 0.4s ease both; }
+.nc-chip:nth-child(2) { animation-delay: 0.05s; }
+.nc-chip:nth-child(3) { animation-delay: 0.1s; }
+.nc-chip:nth-child(4) { animation-delay: 0.15s; }
+.nc-chip:nth-child(5) { animation-delay: 0.2s; }
 
 /* ---------------- 消息气泡：逐条滑入 ---------------- */
 .msg { animation: fh-msg-in 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
@@ -122,7 +124,7 @@
 .send-btn:hover:not(:disabled) {
   box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 32%, transparent);
 }
-.icon-btn, .ghost-btn, .link-btn, .menu-item, .conv-item, .agent-item, .file-item, .am-trigger, .am-item, .ws-row, .pick-btn, .runtime-card {
+.icon-btn, .ghost-btn, .link-btn, .menu-item, .conv-item, .agent-item, .file-item, .nc-chip, .ws-row, .pick-btn, .runtime-card {
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease,
     box-shadow 0.14s ease, transform 0.14s ease;
 }

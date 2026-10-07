@@ -80,7 +80,44 @@
 | `.task-allow-tools` | 「允许调用工具」开关 |
 | `.dock-*` | 用户菜单 |
 
-## 六、验证方式
+## 六、🔴 同特异性规则会被「后写的」**整段盖掉**（不报任何错）
+
+CSS 里两条选择器**特异性相同**时，**后写的赢，而且是整条规则赢** ——
+不是「冲突的属性各取所需」，是**前一条里没被后一条重写的属性也一并作废**。
+
+**实测**（`.newchat-box` 输入框）：
+
+| | 选择器 | 特异性 | 位置 |
+|---|---|---|---|
+| 早 | `.newchat-box` | 0,1,0 | 第 1387 行 |
+| 晚 | `.composer-box` | 0,1,0 | 第 1705 行 |
+
+后者在后 ⇒ 前者的 `align-items / padding / border-radius / box-shadow / max-width`
+**全部失效**，`align-items` 变成 `.composer-box` 的 `flex-end`，
+textarea 于是缩回固有宽度、贴到右边 —— 界面上看是
+**「这么大一个输入框，只有右边一小条能打字」**。
+
+这个 bug **活了三轮**，因为：
+
+1. 不报错、不进控制台、TypeScript 也查不出（CSS 不属于它的管辖）；
+2. 「改了样式但界面没变」很容易被解释成「缓存」「没重启」「改错文件」——
+   于是每次都去改**别的地方**；
+3. 🔴 **根因是当时没有任何断言量「宽度」**。防回归断言漏掉的维度，
+   就是 bug 能长期潜伏的维度。
+
+**修法**：把选择器提到 0,2,0 —— `.composer-box.newchat-box`（两个类名写在同一个元素上）。
+里面那根 textarea 同理：`.composer-box textarea` 是 **0,1,1**，
+会压掉 `.newchat-textarea` 的 0,1,0，所以写成
+`.composer-box.newchat-box textarea.newchat-textarea`。
+
+**现在的守卫**：冒烟量 `.newchat-box` 与其 textarea 的 `getBoundingClientRect().width` 之比，
+断言 `newchat_textarea_full_width`（`>= 90%`）。反证过：把选择器退回 0,1,0，
+`ta_ratio` 从 95 掉到 **21**，这条立刻红。
+
+**通用教训**：改一个元素的样式「看起来没生效」时，**先去数特异性**，
+别先怀疑缓存。两条同特异性的规则写在不同地方，是这类 bug 的温床。
+
+## 七、验证方式
 
 ```bash
 # 必须先把源码构建进 dist，冒烟跑的是产物
