@@ -12,11 +12,19 @@ import {
 } from './icons'
 
 /* ============================================================
- * 输入区上方的「角色与能力」勾选器 + 升级版模型选择器
+ * 输入区的一句话「角色与能力」入口 + 升级版模型选择器
  *
- * 为什么放在输入区上方，而不是放进设置页：
+ * 为什么放在输入区旁边，而不是放进设置页：
  *   角色和技能**每次对话都可能不一样**（这次读合同、下次写文案）。
  *   埋进设置页会变成「配一次管一辈子」，与它们「按需取用」的性质相反。
+ *
+ * 🔴 **默认只占一行，一个按钮。**
+ *   它曾经是「触发器 + 总开关 + 预览按钮」三件套，下面还常年挂着可展开的勾选面板 ——
+ *   输入区被自己的配置项淹没了。现在的分工是：
+ *     · 按钮上写明**现在是谁、这次带不带**（角色名 + 徽标）—— 这是随时要知道的；
+ *     · 总开关、技能清单、行业提醒**收进面板** —— 那是偶尔才改的；
+ *     · 角色是注册时选的，这里只提供**修改入口**，不再重复展示一遍。
+ *   ⚠️ 换皮不换骨：总开关只是搬了位置，语义（勾选 ≠ 开关）与默认值一个字没改。
  *
  * 🔴 三条纪律（与 app/session-context.cjs 一一对应）
  *
@@ -153,36 +161,36 @@ export function ComposerContext({
           ? `已带角色 +${count}`
           : `已带 ${count} 项`
 
-  /** 触发器上显示谁 —— 挑了外部角色就显示它，免得用户以为没选上 */
-  const triggerLabel = libraryRole?.name || role.assistant?.name || role.role || '当前角色'
+  /** 这一行显示谁 —— 挑了外部角色就显示它，免得用户以为没选上。
+   *  否则显示「助手名 · 角色名」（例：小候 · 通用助理）。
+   *  ⚠️ 只显示助手名是不够的：用户在这一行要确认的是**角色**对不对 ——
+   *     「小候」是他给助手起的名字，注册时选的那个角色才是有信息量的那一半。 */
+  const triggerLabel =
+    libraryRole?.name ||
+    [role.assistant?.name, role.role].filter(Boolean).join(' · ') ||
+    '当前角色'
 
   return (
     <div className="cc-wrap" ref={wrapRef}>
+      {/* 🔴 这一行就是全部默认可见的内容：**一个**按钮。
+          原来的三件套（触发器 + 总开关 + 预览按钮）里，只有「现在是谁、这次带不带」
+          是用户随时要知道的 —— 它已经写在按钮上（角色名 + 徽标）。
+          总开关是**设置一次就不常改**的，挪进面板；预览按钮按需出现。
+          角色是注册时选的，这里只留一个「调整」入口就够了。 */}
       <div className="cc-bar">
         <button
           type="button"
           className={`cc-trigger ${active ? 'on' : ''} ${open ? 'open' : ''}`}
           onClick={() => setOpen((v) => !v)}
           disabled={loading}
-          title="选择本次对话要带上的角色与能力"
+          title="修改本次对话要带上的角色与能力"
         >
           <IconSparkles size={12} />
           <span className="cc-trigger-role">{triggerLabel}</span>
           <span className={`cc-trigger-count ${active ? 'on' : ''}`}>{badgeText}</span>
+          <span className="cc-trigger-act">调整</span>
           <IconChevronDown size={12} className={`cc-caret ${open ? 'up' : ''}`} />
         </button>
-
-        {/* 🔴 总开关独立于面板：用户可以先勾好一串，再决定这次带不带。
-            勾选**不会**因为开关关着而丢失 —— 下次打开接着用。 */}
-        <label className={`cc-switch ${loading ? 'off' : ''}`} title="关掉后角色与技能一个字都不进上下文">
-          <input
-            type="checkbox"
-            checked={enabled}
-            disabled={loading}
-            onChange={(e) => onEnabledChange(e.target.checked)}
-          />
-          <span>带上角色与能力</span>
-        </label>
 
         {active && preview && (
           <button type="button" className="cc-preview-btn" onClick={() => setShowPreview((v) => !v)}>
@@ -203,6 +211,26 @@ export function ComposerContext({
               <IconX size={12} />
             </button>
           </div>
+
+          {/* 🔴 总开关。它从外面那一行挪进来了 —— 但**语义一个字没变**：
+              勾选与开关是两件事，先勾好一串再决定这次带不带，勾选不会因为开关关着而丢失。
+              ⚠️ 它是「默认不进上下文」这条约束唯一的界面出口，
+                 所以必须显眼地摆在面板第一行，而不是塞进底部小字。 */}
+          <label
+            className={`cc-switch ${loading ? 'off' : ''} ${enabled ? 'on' : ''}`}
+            title="关掉后角色与技能一个字都不进上下文"
+          >
+            <input
+              type="checkbox"
+              checked={enabled}
+              disabled={loading}
+              onChange={(e) => onEnabledChange(e.target.checked)}
+            />
+            <span className="cc-switch-text">带上角色与能力</span>
+            <em className="cc-switch-note">
+              {enabled ? '会随消息一起送出' : '关着：下面勾了什么都不会送出'}
+            </em>
+          </label>
 
           {/* 本次会话的角色 —— 可以来自「角色库」里的外部专家。
               🔴 这一块的存在本身就是一句声明：选了它只改**人格**，

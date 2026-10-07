@@ -5981,27 +5981,51 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
 
 
              // ---- 新建聊天页探针 ----
-             // 启动后空会话应当渲染落地页：五个能力卡片 + 大号输入框 + 没有底部 composer。
-             const newchatProbe = { rendered: 0, cards: 0, labels: [], inputBox: 0, footer: 0 }
+             /* 落地页的形态**改过一次**，所以这里钉的不再是「五张卡片」而是新形态：
+             *   · 首屏只有：品牌头 + 输入框 + 一行角色 + 提示语；
+             *   · 那排能力卡片（默认四张「未配置」）**已收进输入框的小下拉** ⇒ 卡片数必须为 0，
+             *     否则说明「不展示无关信息」这条又退回去了；
+             *   · 角色与能力压成 .cc-bar 里**一个**按钮 —— 三件套不再回到首屏。
+             * ⚠️ 能力清单的内容没丢，只是换到展开后的菜单里验（见下面的能力菜单链路）。 */
+             const newchatProbe = {
+               rendered: 0,
+               legacyCards: 0,
+               abilityTrigger: 0,
+               roleButtons: 0,
+               inputBox: 0,
+               footer: 0,
+               kb: '',
+             }
              {
                const root = document.querySelector('.newchat')
                newchatProbe.rendered = root ? 1 : 0
-               newchatProbe.cards = document.querySelectorAll('.mode-card').length
-               newchatProbe.labels = [...document.querySelectorAll('.mode-card-text strong')].map(
-                 (el) => (el.textContent || '').trim(),
-               )
+               newchatProbe.legacyCards = document.querySelectorAll('.newchat-modes, .mode-card').length
+               newchatProbe.abilityTrigger = document.querySelectorAll('.am-trigger').length
+               newchatProbe.roleButtons = document.querySelectorAll('.cc-bar .cc-trigger').length
                newchatProbe.inputBox = document.querySelectorAll('.newchat-box').length
                // 空状态下底部 composer 必须隐藏 —— 避免出现两个输入框
                newchatProbe.footer = document.querySelectorAll('footer.composer').length
+               /* 折叠态下总开关**不该露在外面**（它已搬进面板）。
+                  这条与「默认不进上下文」是两件事，但都靠它兜住：
+                  若哪天有人把开关又摆回那一行，这条会红。 */
+               newchatProbe.barStrays = document.querySelectorAll(
+                 '.cc-bar .cc-switch, .cc-bar .cc-preview-btn',
+               ).length
+               // 检索开关的渲染与索引状态必须一致（见 newchat_kb_toggle）
+               newchatProbe.kb = root ? root.getAttribute('data-kb') || '' : ''
              }
 
-             // ---- 能力卡片两种状态链路 ----
-             // 1) 默认未配置：未配置的卡片应有 .off 标记与「未配置」角标，点击后会打开设置面板
-             //    —— 这条链路不需要 settings 状态被外部触发更新，依赖初始 defaultAbilities 即可验证。
+             // ---- 能力菜单两种状态链路 ----
+             // 1) 默认未配置：菜单里 5 项齐全，未配置项带 .off 标记与「未配置」小标，
+             //    点它应打开设置面板（不切换、不填 input）—— 依赖初始 defaultAbilities 即可验证。
              // 2) 配置后能切换：先开 settings 面板，给 textToImage 启用 + provider + model，
              //    保存（SettingsPanel.onSaved 会让 App.setSettings 同步状态），
-             //    关掉面板后再点「文生图」卡片 —— 应被切到 active 并把模板填进 textarea。
-             let cardOff = { offFlag: 0, opensSettings: 0 }
+             //    再从输入框里重新打开能力菜单点「文生图」—— 应切到该项并把模板填进 textarea。
+             //
+             // ⚠️ 断言的**意图一条没变**，只是换了载体：卡片 → 菜单项。
+             //    换载体时最容易犯的错是把旧断言删掉当作「已适配」——
+             //    那样这两条链路就再也没人验，等于静默删除测试。所以选择器和文案都跟着改，覆盖面不降。
+             let cardOff = { offFlag: 0, opensSettings: 0, items: 0, labels: [], flagText: '' }
              let cardPick = { activeBefore: '', activeAfter: '', inputAfter: '' }
 
              /* 工具：从左下角 dock 菜单打开设置面板。
@@ -6028,20 +6052,45 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                await sleep(220)
              }
 
+             /* 能力菜单的开 / 关。
+              * ⚠️ 菜单是 portal 到 body 的（躲开滚动容器裁剪），所以用 document 查得到，
+              *    但它不在 .newchat 里 —— 别写成 .newchat .am-menu，那样永远查不到。 */
+             const openAbilityMenu = async () => {
+               if (document.querySelector('.am-menu')) return true
+               const t = document.querySelector('.am-trigger')
+               if (!t) return false
+               t.click()
+               await sleep(260)
+               return Boolean(document.querySelector('.am-menu'))
+             }
+             const closeAbilityMenu = async () => {
+               if (!document.querySelector('.am-menu')) return
+               // 走它自己注册的 Esc 通道关 —— 与真人按键是同一条路径
+               document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+               await sleep(180)
+             }
+
              try {
-               // 链路 1：未配置时点击「文生图」应打开设置面板（不切换 active，不填 input）
-               const cardsAll = [...document.querySelectorAll('.mode-card')]
-               const t2iOff = cardsAll.find((el) => /文生图/.test(el.textContent || ''))
+               // 链路 1：未配置时点菜单里的「文生图」应打开设置面板（不切换、不填 input）
+               await openAbilityMenu()
+               const itemsAll = [...document.querySelectorAll('.am-item')]
+               cardOff.items = itemsAll.length
+               cardOff.labels = itemsAll.map((el) =>
+                 (el.querySelector('.am-item-name')?.textContent || '').trim(),
+               )
+               const t2iOff = itemsAll.find((el) => /文生图/.test(el.textContent || ''))
                cardOff.offFlag = t2iOff && t2iOff.classList.contains('off') ? 1 : 0
+               cardOff.flagText = (t2iOff?.querySelector('.am-item-flag')?.textContent || '').trim()
                if (t2iOff) {
                  t2iOff.click()
-                 await sleep(280)
+                 await sleep(420)
                  cardOff.opensSettings = document.querySelector('.panel') ? 1 : 0
+                 await closeAbilityMenu()
                  await closePanel()
                }
 
-               // 链路 2：走真实「打开设置 → 启用并填写 → 保存 → 关闭 → 点卡片」流程
-               const before = document.querySelector('.mode-card.active .mode-card-text strong')
+               // 链路 2：走真实「打开设置 → 启用并填写 → 保存 → 关闭 → 从菜单点「文生图」」流程
+               const before = document.querySelector('.am-trigger-label')
                cardPick.activeBefore = before ? (before.textContent || '').trim() : ''
 
                // 从 dock 菜单打开设置面板
@@ -6072,19 +6121,29 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                await closePanel()
                await sleep(220)
 
-               // 现在 settings 已被 React 重新接收，再点「文生图」卡片 —— 应切到 active + 填模板
-               const cardsNow = [...document.querySelectorAll('.mode-card')]
-               const t2i = cardsNow.find((el) => /文生图/.test(el.textContent || ''))
+               // 现在 settings 已被 React 重新接收，重新打开菜单点「文生图」—— 应切到该项 + 填模板
+               await openAbilityMenu()
+               const t2i = [...document.querySelectorAll('.am-item')].find((el) =>
+                 /文生图/.test(el.textContent || ''),
+               )
                if (t2i) {
                  t2i.click()
-                 await sleep(260)
+                 await sleep(320)
                }
-               const after = document.querySelector('.mode-card.active .mode-card-text strong')
+               const after = document.querySelector('.am-trigger-label')
                cardPick.activeAfter = after ? (after.textContent || '').trim() : ''
                const ta = document.querySelector('.newchat-textarea')
                cardPick.inputAfter = ta ? (ta.value || '') : ''
+               await closeAbilityMenu()
              } catch (e) {
-               cardOff = { offFlag: cardOff.offFlag, opensSettings: cardOff.opensSettings, err: String(e).slice(0, 80) }
+               cardOff = {
+                 offFlag: cardOff.offFlag,
+                 opensSettings: cardOff.opensSettings,
+                 items: cardOff.items,
+                 labels: cardOff.labels,
+                 flagText: cardOff.flagText,
+                 err: String(e).slice(0, 80),
+               }
                cardPick = { activeBefore: '', activeAfter: '', inputAfter: '', err: String(e).slice(0, 80) }
              }
 
@@ -6416,7 +6475,12 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                      在后面的 ccProbe 里走一遍，因为那才是它真正的用法。 */
                ccTrigger: Boolean(q('.cc-trigger')),
                ccDefaultLabel: (q('.cc-trigger-count')?.textContent || '').trim(),
-               ccDefaultSwitchOn: Boolean(q('.cc-switch input')?.checked),
+               /* ⚠️ 这里记的是「折叠态下总开关键盘看不看得见」，**不是** checked。
+                  它是搬进面板了，所以期望值是 false。
+                  千万别写成 Boolean(q('.cc-switch input')?.checked) —— 元素不在场时
+                  它恒为 false，断言照样绿，但那是在量一个不存在的东西（典型假绿）。
+                  「默认是关的」由 ccProbe 在**面板打开之后**验。 */
+               ccDefaultSwitchVisible: Boolean(q('.cc-switch input')),
                ccDefaultPanelOpen: Boolean(q('.cc-panel')),
                menuLabels,
                collapsibleCount,
@@ -6562,10 +6626,16 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
         console.log(
           '[smoke] newchat=' +
             info.newchatProbe.rendered +
-            ' cards=' +
-            info.newchatProbe.cards +
-            ' labels=' +
-            JSON.stringify(info.newchatProbe.labels) +
+            ' legacy_cards=' +
+            info.newchatProbe.legacyCards +
+            ' ability_menu=' +
+            info.newchatProbe.abilityTrigger +
+            ' role_buttons=' +
+            info.newchatProbe.roleButtons +
+            ' bar_strays=' +
+            info.newchatProbe.barStrays +
+            ' kb=' +
+            info.newchatProbe.kb +
             ' input_box=' +
             info.newchatProbe.inputBox +
             ' footer_hidden=' +
@@ -6578,7 +6648,11 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             info.cardPick.activeAfter +
             ' input="' +
             (info.cardPick.inputAfter || '').slice(0, 24) +
-            '" off=' +
+            '" items=' +
+            info.cardOff.items +
+            ' labels=' +
+            JSON.stringify(info.cardOff.labels) +
+            ' off=' +
             info.cardOff.offFlag +
             ' off_opens=' +
             info.cardOff.opensSettings,
@@ -7595,12 +7669,15 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['smoke_gate_cases', gateFails.length === 0],
           // 输入区的角色/能力勾选器：在，且**默认不进上下文**
           ['composer_context_present', info.ccTrigger === true],
-          ['composer_context_default_off', info.ccDefaultSwitchOn === false && info.ccDefaultLabel === '未开启'],
+          // 默认徽标必须是「未开启」—— 这是「默认不进上下文」在界面上的唯一证据
+          ['composer_context_default_off', info.ccDefaultLabel === '未开启'],
+          // 总开关已搬进面板：折叠态下它不该露在外面（露出来就是三件套又回来了）
+          ['composer_context_switch_hidden', info.ccDefaultSwitchVisible === false],
           ['composer_context_panel_closed', info.ccDefaultPanelOpen === false],
           ['workspace_channel', info.workspace === 'function'],
           ['retrieval_channel', info.retrieval === 'function'],
           ['sources_channel', info.sourcesChannel === 'function'],
-          ['retrieval_toggle', info.retrievalToggle === true],
+          // 检索开关的渲染时机改由 newchat_kb_toggle 统一判（开关 ⟺ 已建索引）
           ['channel_status', info.channelChannel === 'function'],
           ['write_status', info.writeChannel === 'function'],
           ['write_undo', info.writeChannel2 === 'function'],
@@ -7628,22 +7705,39 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
           ['batch_count_shown', /^已选 \d+$/.test(info.batchProbe.countText || '')],
           ['batch_exits', info.batchProbe.exited === 1],
           ['no_empty_hint', info.emptyHintText === ''],
-          // 新建聊天页：必须渲染、五个能力卡齐全、大号输入框在位、底部 composer 隐藏
+          // 新建聊天页：必须渲染、大号输入框在位、底部 composer 隐藏
           ['newchat_rendered', info.newchatProbe.rendered === 1],
-          ['newchat_five_cards', info.newchatProbe.cards === 5],
-          [
-            'newchat_labels',
-            ['对话', '文生图', '图生图', '文生视频', '图生视频'].every((t) =>
-              info.newchatProbe.labels.includes(t),
-            ),
-          ],
+          /* 🔴 「不展示无关信息」这条约束的可执行形式：
+             那排能力卡片（默认四张「未配置」）不许回到首屏 —— 它已收进输入框的小下拉。
+             这条是防回归的，不是描述现状：谁要是把卡片加回来，它会立刻红。 */
+          ['newchat_no_card_row', info.newchatProbe.legacyCards === 0],
+          ['newchat_ability_menu', info.newchatProbe.abilityTrigger === 1],
+          /* 角色与能力压成**一个**按钮：`.cc-bar` 里只有 .cc-trigger，
+             没有独立的总开关、也没有预览按钮（后两者都收进面板/按需出现）。 */
+          ['newchat_role_one_button', info.newchatProbe.roleButtons === 1],
+          ['newchat_role_bar_clean', info.newchatProbe.barStrays === 0],
           ['newchat_input_box', info.newchatProbe.inputBox === 1],
           // 空状态下底部 composer 必须隐藏 —— 否则会出现两个输入框
           ['newchat_hides_footer', info.newchatProbe.footer === 0],
-          // 能力卡片：未配置时打 .off 标记，点击应打开设置面板（不切换、不填 input）
+          /* 检索开关：**只在索引已建时出现**，不出现「看得见却点不动」的中间态。
+             判据用 data-kb（界面分支的同一个输入），不是猜。 */
+          [
+            'newchat_kb_toggle',
+            (info.newchatProbe.kb === 'built') === (info.retrievalToggle === true),
+          ],
+          // 能力菜单：5 项齐全（换载体了，但清单内容不能少）
+          ['newchat_ability_items', info.cardOff.items === 5],
+          [
+            'newchat_ability_labels',
+            ['对话', '文生图', '图生图', '文生视频', '图生视频'].every((t) =>
+              info.cardOff.labels.includes(t),
+            ),
+          ],
+          // 能力菜单：未配置项带 .off 与「未配置」小标，点击应打开设置面板（不切换、不填 input）
           ['newchat_off_mark', info.cardOff.offFlag === 1],
+          ['newchat_off_label', info.cardOff.flagText === '未配置'],
           ['newchat_off_to_settings', info.cardOff.opensSettings === 1],
-          // 能力卡片：配置后点击「文生图」应切到 active 并把模板填进 textarea
+          // 能力菜单：配置后点「文生图」应切到该项并把模板填进 textarea
           ['newchat_card_active', info.cardPick.activeAfter === '文生图'],
           ['newchat_card_filled', /请帮我生成一张图片/.test(info.cardPick.inputAfter || '')],
           // 多模态能力（预留）：四项齐全，启用开关能带出配置输入框
@@ -9237,6 +9331,10 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                  }
                  const initial = {
                    label: (trigger.querySelector('.cc-trigger-count')?.textContent || '').trim(),
+                   /* 折叠态：总开关**不该在场**（它已搬进面板）。
+                      记「在不在场」而不是记 checked —— 元素缺失时 checked 恒为 false，
+                      拿去断言就会变成「量了个不存在的东西还绿着」。 */
+                   switchVisible: Boolean(document.querySelector('.cc-switch input')),
                    switchOn: Boolean(document.querySelector('.cc-switch input')?.checked),
                    panelOpen: Boolean(document.querySelector('.cc-panel')),
                  }
@@ -9244,6 +9342,13 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                  await sleep(500)
                  const items = [...document.querySelectorAll('.cc-item')]
                  const panelOpen = Boolean(document.querySelector('.cc-panel'))
+                 /* 🔴 面板打开之后，总开关必须**在场且默认关闭**。
+                    这是「默认不进上下文」的正面证据 —— 上面那条折叠态的断言只能证明它没露在外面。 */
+                 const switchAfterOpen = {
+                   present: Boolean(document.querySelector('.cc-switch input')),
+                   on: Boolean(document.querySelector('.cc-switch input')?.checked),
+                   text: (document.querySelector('.cc-switch-text')?.textContent || '').trim(),
+                 }
                  const disclaimer = (document.querySelector('.cc-disclaimer')?.textContent || '').trim()
                  if (items.length === 0) return { found: true, initial, panelOpen, items: 0, disclaimer }
                  // 勾第一个
@@ -9268,6 +9373,7 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                  return {
                    found: true,
                    initial,
+                   switchAfterOpen,
                    panelOpen,
                    items: items.length,
                    disclaimer,
@@ -9290,8 +9396,17 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                 if (!ccProbe.disclaimer || !ccProbe.disclaimer.includes('不会开启任何工具权限')) {
                   problems.push('🔴 面板里缺「勾选不等于授权」的说明（用户会以为勾了就开了工具）')
                 }
-                // 🔴 默认态必须是「未开启」
-                if (ccProbe.initial && ccProbe.initial.switchOn) {
+                /* 🔴 「默认不进上下文」现在要靠两条合起来证：
+                   ① 折叠态下那一行**只有一个按钮**，总开关不露在外面；
+                   ② 面板打开之后，它必须在场且是关的。
+                   ⚠️ 少了 ② 就会变成假绿 —— 元素不在场时 checked 恒为 false，
+                      拿它当证据等于什么都没验。 */
+                if (ccProbe.initial && ccProbe.initial.switchVisible === true) {
+                  problems.push('🔴 总开关又摆回输入区那一行了 —— 那里应该只剩一个按钮（角色只留修改入口）')
+                }
+                if (!ccProbe.switchAfterOpen || ccProbe.switchAfterOpen.present !== true) {
+                  problems.push('🔴 面板里找不到总开关 —— 「默认不进上下文」失去了唯一的界面出口')
+                } else if (ccProbe.switchAfterOpen.on !== false) {
                   problems.push('🔴 总开关默认是打开的 —— 「默认不进上下文」破了')
                 }
                 if (ccProbe.initial && ccProbe.initial.label !== '未开启') {

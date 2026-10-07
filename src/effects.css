@@ -90,7 +90,9 @@
 }
 /* 落地页标题轻入场 */
 .newchat-head { animation: fh-card-in 0.5s ease both; }
-.newchat-modes { animation: fh-card-in 0.55s ease both; }
+/* 能力下拉的菜单：短促一弹即可 —— 它是「点了就开」的控件，
+   0.55s 那种卡片入场放在这里会显得迟钝。 */
+.am-menu { animation: fh-card-in 0.18s ease both; }
 
 /* ---------------- 消息气泡：逐条滑入 ---------------- */
 .msg { animation: fh-msg-in 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
@@ -107,7 +109,6 @@
 .product-menu .menu-item:nth-child(7) { animation-delay: 0.20s; }
 
 /* ---------------- 卡片 / 统计：入场 ---------------- */
-.mode-card { animation: fh-card-in 0.45s ease both; }
 .ws-stat { animation: fh-card-in 0.4s ease both; }
 .ws-stat:nth-child(2) { animation-delay: 0.05s; }
 .ws-stat:nth-child(3) { animation-delay: 0.1s; }
@@ -121,7 +122,7 @@
 .send-btn:hover:not(:disabled) {
   box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 32%, transparent);
 }
-.icon-btn, .ghost-btn, .link-btn, .menu-item, .conv-item, .agent-item, .file-item, .mode-card, .ws-row, .pick-btn, .runtime-card {
+.icon-btn, .ghost-btn, .link-btn, .menu-item, .conv-item, .agent-item, .file-item, .am-trigger, .am-item, .ws-row, .pick-btn, .runtime-card {
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease,
     box-shadow 0.14s ease, transform 0.14s ease;
 }
@@ -131,7 +132,6 @@
 .conv-item:hover,
 .agent-item:hover,
 .file-item:hover { transform: translateY(-1px); }
-.mode-card:hover { box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 18%, transparent); }
 
 /* 焦点环更柔和 */
 :focus-visible { transition: outline-offset 0.12s ease; }

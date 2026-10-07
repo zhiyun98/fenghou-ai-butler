@@ -27,6 +27,7 @@ import { SkillPanel } from './SkillPanel'
 import { TeamPanel, type TeamSyncSnapshot } from './TeamPanel'
 import { TeamRunPanel } from './TeamRunPanel'
 import { ComposerContext, ModelPicker } from './ComposerContext'
+import { AbilityMenu } from './AbilityMenu'
 import { RobotCompanion } from './RobotCompanion'
 import { SidebarSection, MenuItem } from './SidebarSection'
 import { PopMenu } from './PopMenu'
@@ -3474,39 +3475,15 @@ export default function App() {
         </div>}
 
         {workspaceView === 'chat' && (empty ? (
-          <div className="newchat">
+          <div className="newchat" data-kb={kb?.built ? 'built' : 'none'}>
+            {/* 🔴 落地页只留品牌 + 一句话，其余全部收进输入框。
+                那排能力卡片（默认四张「未配置」）曾横在输入框上方占掉首屏最贵的位置，
+                而绝大多数人打开这一页只是想打字 —— 能力已收进输入框的小下拉。
+                副标题「选择你需要做些什么，然后输入指令」也随之删掉：
+                它是在解释那排已经不在的卡片。 */}
             <div className="newchat-head">
               <div className="newchat-mark">风</div>
-              <h1>新建聊天</h1>
-              <p className="newchat-sub">选择你需要做些什么，然后输入指令</p>
-            </div>
-
-            <div className="newchat-modes">
-              {ABILITY_CARDS.map((card) => {
-                const ready = abilityReady(card.key, settings?.abilities)
-                const isActive = mode === card.key
-                return (
-                  <button
-                    key={card.key}
-                    type="button"
-                    className={`mode-card ${isActive ? 'active' : ''} ${ready ? '' : 'off'} mode-${card.group}`}
-                    onClick={() => pickMode(card)}
-                    title={
-                      ready
-                        ? card.hint
-                        : '该能力尚未配置，请先在「设置 → 多模态能力」中启用并填写模型'
-                    }
-                  >
-                    <span className="mode-card-icon">{card.icon}</span>
-                    <span className="mode-card-text">
-                      <strong>{card.label}</strong>
-                      <span>{card.hint}</span>
-                    </span>
-                    {isActive && <IconCheckDot size={14} className="mode-card-check" />}
-                    {!ready && <em className="mode-card-flag">未配置</em>}
-                  </button>
-                )
-              })}
+              <h1>有什么可以帮你？</h1>
             </div>
 
             {attached.length > 0 && (
@@ -3537,28 +3514,48 @@ export default function App() {
                 rows={2}
               />
               <div className="composer-actions">
-                <ModelPicker
-                  model={selectedModel || settings?.model || ''}
-                  models={availableModels}
-                  catalog={modelCatalog}
-                  onOpen={() => void loadAvailableModels()}
-                  onChange={setSelectedModel}
+                {/* 「这次要做什么」—— 能力选择的唯一下拉。
+                    未配置的能力照样在菜单里列着、点得动（点了去设置），
+                    不静默失败，也不再把四个「未配置」摊在首屏。 */}
+                <AbilityMenu
+                  mode={mode}
+                  options={ABILITY_CARDS.map((card) => ({
+                    key: card.key,
+                    label: card.label,
+                    hint: card.hint,
+                    icon: card.icon,
+                    ready: abilityReady(card.key, settings?.abilities),
+                  }))}
+                  onPick={(key) => {
+                    const card = ABILITY_CARDS.find((c) => c.key === key)
+                    if (card) pickMode(card)
+                  }}
+                  onOpenSettings={() => setSettingsOpen(true)}
                 />
-                {busy ? (
-                  <button className="send-btn stop" onClick={stop}>
-                    <IconStop size={14} />
-                    停止
-                  </button>
-                ) : (
-                  <button
-                    className="send-btn"
-                    onClick={() => void send()}
-                    disabled={!input.trim()}
-                  >
-                    发送
-                    <IconArrowUp size={14} />
-                  </button>
-                )}
+                <span className="composer-actions-right">
+                  <ModelPicker
+                    model={selectedModel || settings?.model || ''}
+                    models={availableModels}
+                    catalog={modelCatalog}
+                    onOpen={() => void loadAvailableModels()}
+                    onChange={setSelectedModel}
+                  />
+                  {busy ? (
+                    <button className="send-btn stop" onClick={stop}>
+                      <IconStop size={14} />
+                      停止
+                    </button>
+                  ) : (
+                    <button
+                      className="send-btn"
+                      onClick={() => void send()}
+                      disabled={!input.trim()}
+                    >
+                      发送
+                      <IconArrowUp size={14} />
+                    </button>
+                  )}
+                </span>
               </div>
             </div>
 
@@ -3593,28 +3590,31 @@ export default function App() {
               </div>
             )}
 
-            <div className="newchat-tools">
-              {/* 资料库检索开关：与底部 composer 保持一致行为，
-                  新建聊天页里同样允许「开检索」提问。 */}
-              <label className={`tool-toggle ${kb?.built ? '' : 'off'}`}>
-                <input
-                  type="checkbox"
-                  checked={useRetrieval && Boolean(kb?.built)}
-                  disabled={!kb?.built}
-                  onChange={(e) => setUseRetrieval(e.target.checked)}
-                  title={
-                    kb?.built
-                      ? '开启后只把命中的资料片段送进上下文，而不是整篇文档'
-                      : '先在左侧「资料库」点「建立索引」即可启用'
-                  }
-                />
-                <IconSearch size={12} />
-                <span>资料库检索</span>
-              </label>
-              {!inElectron && (
-                <span className="newchat-tools-note">浏览器预览模式 · 模型与文件能力需在桌面应用中运行</span>
-              )}
-            </div>
+            {/* 🔴 检索开关**只在索引可用时出现**。
+                原来它没建索引也照样画出来，灰着、点不动，还要靠悬停才知道「先去建索引」——
+                一个看得见却用不了的控件，是首屏上最没价值的一块。
+                发现路径没有丢：侧边栏「知识中心」页里有「建立索引」按钮与说明。
+                ⚠️ 因此这里**不出现**「渲染了但禁用」的中间态，
+                   冒烟里有一条断言盯着「开关存在 ⟺ 索引已建」（newchat_kb_toggle）。 */}
+            {(kb?.built || !inElectron) && (
+              <div className="newchat-tools">
+                {kb?.built && (
+                  <label className="tool-toggle">
+                    <input
+                      type="checkbox"
+                      checked={useRetrieval}
+                      onChange={(e) => setUseRetrieval(e.target.checked)}
+                      title="开启后只把命中的资料片段送进上下文，而不是整篇文档"
+                    />
+                    <IconSearch size={12} />
+                    <span>资料库检索</span>
+                  </label>
+                )}
+                {!inElectron && (
+                  <span className="newchat-tools-note">浏览器预览模式 · 模型与文件能力需在桌面应用中运行</span>
+                )}
+              </div>
+            )}
             <div className="composer-hint">内容由 AI 生成，请核实核心信息</div>
           </div>
         ) : (
@@ -3881,25 +3881,22 @@ export default function App() {
               }}
             />
           )}
-          <div className="composer-tools">
-            {/* 原来的两行说明文字已去掉：功能说明挪到悬停提示里，
-                输入框下方只留一句必要的提示。 */}
-            <label className={`tool-toggle ${kb?.built ? '' : 'off'}`}>
-              <input
-                type="checkbox"
-                checked={useRetrieval && Boolean(kb?.built)}
-                disabled={!kb?.built}
-                onChange={(e) => setUseRetrieval(e.target.checked)}
-                title={
-                  kb?.built
-                    ? '开启后只把命中的资料片段送进上下文，而不是整篇文档'
-                    : '先在左侧「资料库」点「建立索引」即可启用'
-                }
-              />
-              <IconSearch size={12} />
-              <span>资料库检索</span>
-            </label>
-          </div>
+          {/* 与落地页同一条规矩：**没建索引就不画这个开关**，
+              不留「看得见却点不动」的控件。见 newchat_kb_toggle 断言。 */}
+          {kb?.built && (
+            <div className="composer-tools">
+              <label className="tool-toggle">
+                <input
+                  type="checkbox"
+                  checked={useRetrieval}
+                  onChange={(e) => setUseRetrieval(e.target.checked)}
+                  title="开启后只把命中的资料片段送进上下文，而不是整篇文档"
+                />
+                <IconSearch size={12} />
+                <span>资料库检索</span>
+              </label>
+            </div>
+          )}
           <div className="composer-hint">内容由 AI 生成，请核实核心信息</div>
         </footer>
         )}
