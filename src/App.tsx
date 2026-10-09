@@ -3538,10 +3538,12 @@ export default function App() {
                 rows={2}
               />
               <div className="composer-actions">
-                {/* 动作行**左侧**放检索开关、右侧放模型与发送。
-                    把开关从输入框下面挪进来，是因为下面那一行要腾给
-                    「这是谁」（角色胶囊）—— 那一行只该有一件事。
-                    🔴 开关**只在索引可用时出现**：没建索引时灰着、点不动、
+                {/* 动作行分两组：**左边**「这次怎么取材」（资料库检索开关），
+                    **右边**「用什么发」（角色与能力 · 模型 · 发送）。
+                    右组内部顺序有讲究：角色与能力在最左、紧挨着模型，
+                    因为它们都属于「这次用谁、带什么」；发送在最右，是收尾动作。
+
+                    🔴 检索开关**只在索引可用时出现**：没建索引时灰着、点不动、
                        还要靠悬停才知道「先去建索引」，是首屏上最没价值的一块。
                        发现路径没丢：侧边栏「知识中心」页里有「建立索引」按钮与说明。
                        ⚠️ 因此这里**不出现**「渲染了但禁用」的中间态，
@@ -3560,6 +3562,41 @@ export default function App() {
                 )}
                 {!inElectron && (
                   <span className="newchat-tools-note">浏览器预览模式 · 模型与文件能力需在桌面应用中运行</span>
+                )}
+                {/* 「以谁的身份说话」——排在动作行**最右**，与模型选择器、发送按钮同一行。
+                    🔴 位置记一笔：它先是在输入框上面，又挪到下面**独占一行**，现在是同一行右侧。
+                       三种放法的取舍：
+                         · 上面 → 会被误读成「这次要发什么」的一部分（它其实是「用什么发」）；
+                         · 独占下面一行 → 事实正确，但那一行只有一个矮胶囊，
+                           下面凭空多出一条 30px 的横带，输入框不再是从页面浮起来的**唯一**主体；
+                         · 同一行右侧 → 归到「用什么发」那一组，且把那行右侧的空白用上了。
+                       ⚠️ 它仍必须是**一个**控件（`.cc-bar` 里只有 `.cc-trigger`）：
+                          总开关与技能清单都在 `.cc-panel` 里，折叠态不许露出来。 */}
+                {composerRole && (
+                  <ComposerContext
+                    role={composerRole}
+                    skills={composerSkills}
+                    selectedIds={sessionSkillIds}
+                    onSelectedChange={setSessionSkillIds}
+                    enabled={sessionEnabled}
+                    onEnabledChange={setSessionEnabled}
+                    includeProfile={sessionIncludeProfile}
+                    onIncludeProfileChange={setSessionIncludeProfile}
+                    preview={sessionPreview}
+                    loading={composerSkillsLoading}
+                    roleFallback={composerRoleFallback}
+                    libraryRole={
+                      sessionLibraryRoleId
+                        ? { id: sessionLibraryRoleId, name: sessionLibraryRoleName || '外部角色' }
+                        : null
+                    }
+                    libraryRoleMissing={sessionLibraryMissing}
+                    onOpenLibrary={() => setWorkspaceView('role-library')}
+                    onClearLibraryRole={() => {
+                      setSessionLibraryRoleId(null)
+                      setSessionLibraryMissing(false)
+                    }}
+                  />
                 )}
                 <span className="composer-actions-right">
                   <ModelPicker
@@ -3591,39 +3628,6 @@ export default function App() {
                 </span>
               </div>
             </div>
-
-            {/* 「以谁的身份说话」独占一行。
-                这一行**只有一个控件**：角色胶囊。原来的「未开启 / 调整」两个词
-                已经并进胶囊本身（状态用一个圆点表示），所以它才装得下一个。
-                与底部 composer 用的是同一份状态，两边不会各说各话。 */}
-            {composerRole && (
-              <div className="newchat-context">
-                <ComposerContext
-                  role={composerRole}
-                  skills={composerSkills}
-                  selectedIds={sessionSkillIds}
-                  onSelectedChange={setSessionSkillIds}
-                  enabled={sessionEnabled}
-                  onEnabledChange={setSessionEnabled}
-                  includeProfile={sessionIncludeProfile}
-                  onIncludeProfileChange={setSessionIncludeProfile}
-                  preview={sessionPreview}
-                  loading={composerSkillsLoading}
-                  roleFallback={composerRoleFallback}
-                  libraryRole={
-                    sessionLibraryRoleId
-                      ? { id: sessionLibraryRoleId, name: sessionLibraryRoleName || '外部角色' }
-                      : null
-                  }
-                  libraryRoleMissing={sessionLibraryMissing}
-                  onOpenLibrary={() => setWorkspaceView('role-library')}
-                  onClearLibraryRole={() => {
-                    setSessionLibraryRoleId(null)
-                    setSessionLibraryMissing(false)
-                  }}
-                />
-              </div>
-            )}
 
             {/* 免责声明是**脚注**，不是提示条：字号最小、颜色最淡，排在最后。
                 它必须存在（合规），但不该跟输入框抢注意力。 */}

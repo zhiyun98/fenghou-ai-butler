@@ -6090,6 +6090,17 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                abilityChips: 0,
                mark: 0,
                roleButtons: 0,
+               /* 角色与能力那一组在动作行里的位置（本次改动的核心约束，见下面的探针） */
+               ccInRow: 0,
+               sendAtRight: 0,
+               chompSameLine: 0,
+               modelBetween: 0,
+               sendTightAfterModel: 0,
+               rightGroupFlush: 0,
+               contextDetached: 0,
+               present: '',
+               geom: '',
+               geom: '',
                inputBox: 0,
                footer: 0,
                kb: '',
@@ -6104,6 +6115,75 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
                   还占掉首屏纵向 60px。这条是上一轮减法的可执行形式。 */
                newchatProbe.mark = document.querySelectorAll('.newchat-mark').length
                newchatProbe.roleButtons = document.querySelectorAll('.cc-bar .cc-trigger').length
+               /* 🔴 角色与能力 / 模型选择器 / 发送按钮必须在**同一条动作行**里，
+                  而且角色那组在最左、发送在最右。
+                  这条钉的是位置本身，不是「存在」——
+                  它先独占过一行（输入框下面），那时下面凭空多出一条横带、
+                  输入框不再是从页面上浮起来的唯一主体。位置回退不会让任何现有断言变红，
+                  所以必须单独量。判据用 getBoundingClientRect 的**实际几何**，
+                  不用 DOM 顺序 —— 「DOM 里在同一个父节点下」不等于「视觉上挨着」。 */
+               {
+                 const actEl = document.querySelector('.newchat-box .composer-actions')
+                 const ccEl = actEl ? actEl.querySelector('.cc-bar') : null
+                 const sendEl = actEl ? actEl.querySelector('.send-btn.circle') : null
+                 const mpEl = actEl ? actEl.querySelector('.composer-model') : null
+                 /* ⚠️ 先记「谁在不在场」——不记的话，下面任一个为 null 就只是几个 0，
+                    看起来跟「位置不对」一模一样，得靠反推才知道是探针自己写错了选择器。
+                    参见 0007：「在不在场」与「值是多少」必须分两条写。 */
+                 newchatProbe.present = [actEl, ccEl, sendEl, mpEl].map((el) => (el ? 1 : 0)).join('')
+                 /* 把实际几何也报出来（toFixed(0)，避免一长串小数）——
+                    判据写错时，这个字符串就是唯一的现场。 */
+                 if (actEl) {
+                   const f = (r) => [r.left, r.right, r.width, r.top].map((n) => Math.round(n)).join(',')
+                   newchatProbe.geom = [
+                     'act=' + f(actEl.getBoundingClientRect()),
+                     ccEl ? 'cc=' + f(ccEl.getBoundingClientRect()) : 'cc=none',
+                     sendEl ? 'send=' + f(sendEl.getBoundingClientRect()) : 'send=none',
+                     mpEl ? 'mp=' + f(mpEl.getBoundingClientRect()) : 'mp=none',
+                   ].join(' | ')
+                 }
+                 if (actEl && ccEl && sendEl) {
+                   const ar = actEl.getBoundingClientRect()
+                   const cr = ccEl.getBoundingClientRect()
+                   const sr = sendEl.getBoundingClientRect()
+                   const mr = mpEl ? mpEl.getBoundingClientRect() : null
+                   /* 🔴 判据必须**紧**。第一版只写「cc 在动作行左半」，反证时
+                      「整组被居中」也能过（cc.left 只是从 686 挪到 531，仍在左半）
+                      ⇒ 断言等于没写。收紧成「贴着上一行的左手边」：
+                      整条右侧组（上下文 + 模型 + 发送）必须是**连续**的，
+                      中间不许出现比一个 gap 更宽的缝。 */
+                   newchatProbe.ccInRow = cr.left < ar.left + ar.width / 2 ? 1 : 0
+                   newchatProbe.sendAtRight = sr.right > ar.right - 8 ? 1 : 0
+                   newchatProbe.chompSameLine =
+                     Math.abs(cr.top + cr.height / 2 - (sr.top + sr.height / 2)) < 6 ? 1 : 0
+                   // 顺序 + 紧挨：cc → 模型 → 发送，且相邻间距不超过 16px
+                   newchatProbe.modelBetween = mr && mr.left - cr.right <= 16 && mr.left >= cr.right - 2 ? 1 : 0
+                   newchatProbe.sendTightAfterModel = mr && sr.left - mr.right <= 16 ? 1 : 0
+                   /* 🔴 整组**贴右**：从 cc 的左边缘到动作行右边缘之间，
+                      除了这三个控件不该有别的东西。居中态下这段距离会明显变小，
+                      所以量「cc 左边到行右边的剩余宽度」是否 ≈ 三个控件的总宽 + 间距。 */
+                   const groupW = mr ? sr.right - cr.left : sr.right - cr.left
+                   newchatProbe.rightGroupFlush =
+                     Math.abs(sr.right - ar.right) <= 8 && groupW > ar.width * 0.35 ? 1 : 0
+                 }
+               }
+               /* 「独占一行」的旧形态不许回来：[.newchat-context] 曾经是 [.newchat] 的
+                  **直接子项**（独立一行、宽 100%）。现在它必须是动作行里的后代。
+
+                  ⚠️ 这条**没能反证成功**（试了三次桩都没生效），所以它只是个
+                  「形状保险」，不是经过验证的门禁 —— 真正的门禁是上面那几条**几何**断言
+                  （newchat_model_after_role / newchat_right_group_flush），
+                  它们已经反证过：把 margin-right 拿掉让整组居中，model_after_role 立刻红。
+                  留着这条是因为它零成本，且在有人**真的**把结构改回旧形态时会响。
+                  为什么桩难打：给 [.cc-wrap] 加 flex-basis:100% 会被同一条规则里
+                  写在后头的 flex: 0 1 auto 简写重置回 auto（又一次「后写的赢」，
+                  0004 第六节）；而改结构（搬回 [.newchat] 子级）时脚本又卡在
+                  ComposerContext 内部那个嵌套的右括号花括号上（我的块尾识别太浅，
+                  取到了 onClearLibraryRole 的闭合）。两次都记在这里，别重复踩。
+                  ⚠️ 本段**不许出现反引号**（它是模板字符串的一部分）。 */
+               newchatProbe.contextDetached = document.querySelectorAll(
+                 '.newchat > .newchat-context',
+               ).length
                newchatProbe.inputBox = document.querySelectorAll('.newchat-box').length
                // 空状态下底部 composer 必须隐藏 —— 避免出现两个输入框
                newchatProbe.footer = document.querySelectorAll('footer.composer').length
@@ -6754,6 +6834,24 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
             info.newchatProbe.roleButtons +
             ' bar_strays=' +
             info.newchatProbe.barStrays +
+            ' cc_in_row=' +
+            info.newchatProbe.ccInRow +
+            ' send_right=' +
+            info.newchatProbe.sendAtRight +
+            ' same_line=' +
+            info.newchatProbe.chompSameLine +
+            ' model_between=' +
+            info.newchatProbe.modelBetween +
+            ' send_tight=' +
+            info.newchatProbe.sendTightAfterModel +
+            ' group_flush=' +
+            info.newchatProbe.rightGroupFlush +
+            ' present=' +
+            info.newchatProbe.present +
+            ' GEOM[' + info.newchatProbe.geom + ']' +
+            ' GEOM[' + info.newchatProbe.geom + ']' +
+            ' ctx_detached=' +
+            info.newchatProbe.contextDetached +
             ' kb=' +
             info.newchatProbe.kb +
             ' ta_ratio=' +
@@ -7818,6 +7916,23 @@ const firstConvCreated = (document.querySelector('.conv-created')?.textContent |
              没有独立的总开关、也没有预览按钮（后两者都收进面板/按需出现）。 */
           ['newchat_role_one_button', info.newchatProbe.roleButtons === 1],
           ['newchat_role_bar_clean', info.newchatProbe.barStrays === 0],
+          /* 🔴 「用什么发」那一组必须在动作行**右侧**同一条线上：
+             角色与能力 · 模型选择器 · 发送按钮。
+             这条盯的是**位置**——它曾独占输入框下面一整行，回退成那样不会让任何
+             既有断言变红（元素都还在场），所以必须单独量几何。 */
+          ['newchat_cc_in_action_row', info.newchatProbe.ccInRow === 1],
+          ['newchat_send_at_right', info.newchatProbe.sendAtRight === 1],
+          ['newchat_actions_same_line', info.newchatProbe.chompSameLine === 1],
+          ['newchat_model_after_role', info.newchatProbe.modelBetween === 1],
+          ['newchat_send_tight_after_model', info.newchatProbe.sendTightAfterModel === 1],
+          /* 🔴 整组**贴右**且不被居中：这条是上面那几条能成立的核心。
+             判据曾经过松（只写「cc 在左半」）—— 反证时「整组居中」也能过，
+             等于没写。现在要求「发送右边缘 ≈ 动作行右边缘」**且**
+             「右侧组宽度 > 行宽 35%」（居中态下这个宽度不会变，
+             但发送就不再贴右了，两条联合起来才卡得住）。 */
+          ['newchat_right_group_flush', info.newchatProbe.rightGroupFlush === 1],
+          /* 反向：独占一行的旧形态不许回来（.newchat-context 不得是 .newchat 的直接子项） */
+          ['newchat_context_not_detached', info.newchatProbe.contextDetached === 0],
           ['newchat_input_box', info.newchatProbe.inputBox === 1],
           /* 🔴 输入框里那根 textarea 必须真的**占满**输入框的宽度。
              `.newchat-box` 曾被后面的 `.composer-box` 整段盖掉（同特异性、后写的赢）：

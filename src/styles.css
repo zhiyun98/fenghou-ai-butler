@@ -3615,9 +3615,60 @@ button.runtime-card { cursor: pointer; }
  *    `align-items:center` 居中 —— 角色那一行就会飘在输入框正下方中间，
  *    和输入框左边缘对不齐，看着像个没放好的挂件。
  *    给满 780px 之后，`.cc-bar` 的 flex 起点自然与输入框左边缘对齐。 */
-.newchat-context { width: 100%; max-width: 780px; }
-/* 与输入框之间就用 .newchat 自己的 gap，别再叠一层 margin —— 叠了会松成两截 */
-.newchat-context .cc-wrap { width: 100%; margin-top: 0; }
+/* 🔴 这一段是「同特异性覆盖」那个坑的**第三次**（0004 第六节）。
+ *    第一版我把规则写在 `.composer-box.newchat-box .newchat-context { … }` 上，
+ *    可 `.newchat-context` 那个包裹层已经被我删掉了 —— 规则挂在一个**不存在的元素**上，
+ *    既不报错、也不生效，表现和「样式被覆盖」一模一样：几何一个字节都没变。
+ *    ⇒ 改完样式**先确认目标元素真的在 DOM 里**，再怀疑特异性。
+ *
+ * 规则落在 `.cc-wrap` 上 —— 它是 `ComposerContext` 自己的根节点（不在 App 侧包一层）。
+ * 不包一层是有意的：多一个 div 就多一个「谁负责宽度」的模糊地带，
+ * 而 `.newchat` 是 align-items:center 的纵向 flex，宽度语义本来就容易出错。
+ *
+ * 🔴 `margin-left:auto` 不能省：`.newchat-box .composer-actions` 用的是
+ *    `justify-content: space-between` —— 它只在**恰好两个**子项时把两边推到两头；
+ *    现在这一行有**三个**子项（检索开关组 / `.composer-actions-right` / `.cc-wrap`），
+ *    space-between 会把第三个甩到**中间**：实测 cc 的左边缘 788 落在
+ *    发送按钮（627）右边一截，看着像「上下文跑到模型和发送中间还偏右」。
+ *    用 auto 外边距把它连同前面那组一起顶到右端，与子项个数解耦。 */
+/* 🔴 第三道坎：`.cc-wrap` 自身的基准规则写的是 `margin: 7px auto 0`
+ *    （见上面第 3435 行）——**左右都是 auto**。
+ *    在 `.composer-actions` 这个 flex 行里，左右 auto 外边距会把**剩余空间对半分**，
+ *    于是元素被**居中**而不是推到右边：实测 `cc.left=788`，
+ *    正好落在「居中后右半区间」的起点，看着像「上下文跑到了模型和发送中间还偏右」。
+ *    ⇒ 必须显式把 `margin-right` 收成 0，`margin-left:auto` 才能真正只吃左侧空白。
+ *    单独写 `margin-left:auto` 是**不够**的 —— 它不会抵消掉简写里那个 `auto`。
+ *
+ * 🔴 第四坎（顺序 + 谁负责顶到右边）：动作行里的顺序是
+ *      [检索开关组] … [角色与能力 .cc-wrap] [模型 + 发送 .composer-actions-right]
+ *    三个子项时，`justify-content: space-between` 会把中间那个甩到正中，
+ *    所以**不能靠 space-between 收尾**。改为：`.cc-wrap` 吃掉左侧全部空白，
+ *    它右边那两颗排到最右端 —— 于是整条动作行是「左组 … 右组」的常规布局，
+ *    与子项个数解耦（以后再加一个左组元素也不会乱）。 */
+.composer-box.newchat-box .cc-wrap {
+  width: auto;
+  max-width: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  margin-right: 0;
+  margin-top: 0;
+}
+/* 用 auto 边距顶开之后，space-between 已经没有意义（只剩一个空档），
+   留着它反而会在窄窗口下把两组拽开。显式收成 flex-start 更可预测。 */
+.composer-box.newchat-box .composer-actions { justify-content: flex-start; }
+
+/* 与模型选择器同一行 ⇒ 胶囊得收紧到 26px，否则整条动作行会比输入框的行高还高，
+ * 把 textarea 挤矮。这个是"跟着行高走"的尺寸，不是独立一行时的尺寸。 */
+.composer-box.newchat-box .cc-bar .cc-trigger {
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--fs-xs);
+  gap: 4px;
+}
+/* 同一行里左右两组都变矮了，gap 也跟着收一点 */
+.composer-box.newchat-box .composer-actions { gap: 6px; }
+.composer-box.newchat-box .composer-actions-right { gap: 6px; }
 
 /* ============================================================
  * 联合会话 · 执行记录（tr-*）
